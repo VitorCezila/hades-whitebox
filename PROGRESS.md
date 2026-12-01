@@ -32,6 +32,11 @@ the paper, before any code.
 - [ ] C runtime consuming the tables
 - [ ] Differential test closes: `whitebox(key, block) == reference(key, block)`
 
+## Open questions
+
+- Root direction: Phase 1 says the root does `unwrap` (AES-KW, RFC 3394), which needs the AES
+  *inverse* cipher, but Chow (2002) describes encryption. Decide in the Chow math plan.
+
 ## Latest numbers
 
 _(One line per metric, latest only. Filled in as things get measured.)_
