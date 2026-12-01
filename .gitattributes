@@ -1,0 +1,14 @@
+* text=auto
+
+# Shell scripts must keep LF or they fail on Linux CI runners.
+gradlew text eol=lf
+*.sh    text eol=lf
+
+# Windows scripts keep CRLF.
+*.bat   text eol=crlf
+*.cmd   text eol=crlf
+
+# Binaries.
+*.jar   binary
+*.webp  binary
+*.png   binary

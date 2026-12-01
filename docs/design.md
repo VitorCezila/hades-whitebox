@@ -1,0 +1,333 @@
+# Hades — Design Document
+
+White-box cryptography library for Android. This document is the source of truth for the project;
+`CLAUDE.md` and the code defer to it.
+
+_Last updated: 2026-12-01_
+
+---
+
+## 1. Overview and goals
+
+Hades is an open-source white-box cryptography (WBC) library for Android. It replicates, as
+closely as possible, the architecture of the leading commercial WBC libraries — keys that never
+exist in the clear, a protected domain where all operations happen, and a binary diversified per
+build — but with one differentiator: everything here is auditable, and every defense publishes its
+measured attack cost. The name comes from the helm of Hades, which made its wearer invisible.
+
+### Goals
+
+- Let an Android app use embedded or backend-delivered AES keys without those keys ever appearing
+  in the clear in the APK, on disk, or in memory.
+- Offer a Kotlin API built on opaque handles (`KeyHandle`), with no method that returns key bytes.
+- Generate, at build time, a native runtime that is unique per app (code and data diversification).
+- Ship, alongside the library, an attack suite (BGE, DCA, DFA) and the results against each
+  version.
+
+### Non-goals
+
+- Provable security: WBC is obfuscation and raises the cost of attack; it does not make it
+  impossible.
+- Replacing the Android Keystore when the key can be born on the device.
+- FIPS 140-3 certification (reference products hold level 1; Hades only follows the same
+  algorithms and self-check tests).
+- Algorithm parity with commercial products in v1: RSA, ECC, and DES are out of scope.
+
+---
+
+## 2. Threat model
+
+The attacker fully controls the device; Hades protects the keys against extraction, not the app
+against misuse.
+
+### Attacker capabilities
+
+- Root, debugger, Frida, emulator; reads and alters any byte of memory at any time.
+- Static reverse engineering of the APK and the `.so` (Ghidra, IDA).
+- Execution-trace capture for DCA and fault injection for DFA.
+- Access to multiple copies of the app (different versions, different apps using Hades).
+
+### Protected assets
+
+| Asset | Threat | Primary defense |
+| --- | --- | --- |
+| White-box root key | Table extraction (BGE, DCA, DFA) | Internal and external encodings, countermeasures |
+| Working keys (dynamic) | Reading them in the clear from memory | Always kept encoded inside the protected domain |
+| Build encoding | Blob reuse across apps or versions | Per-seed data diversification |
+| Runtime integrity | Patching to skip checks or leak values | HMAC of the `.so` on load + silent failure |
+
+### Out of scope
+
+- Oracle attack (code lifting): the attacker copies the whole library and calls it as a black box.
+  Hades mitigates with external encodings and `bindToDevice`, but does not prevent it.
+- Compromise of the build environment or the machine running `hades-keytool`.
+- Physical side-channel attacks (power, electromagnetic).
+
+**Honesty posture:** every version publishes what the attack suite managed to break and how long
+it took. No documentation uses the word "unbreakable."
+
+---
+
+## 3. Concepts
+
+Hades combines a **static** white-box (the root) with a **dynamic** white-box (the protected
+domain), and the root of trust for both is the diversified code generated at build time.
+
+| | Static white-box | Dynamic white-box |
+| --- | --- | --- |
+| Where the key is | Dissolved into tables at build time | An input at runtime, always encoded |
+| What is secret | The key, inside the tables | The encoding function, inside the code |
+| Key rotation | New build | Import another blob |
+| Role in Hades | Root key that unwraps backend keys | All working keys |
+
+**Protected domain (encrypted domain).** A key that enters Hades never leaves in the clear: it is
+represented by a `KeyHandle` whose contents are encoded, and every operation (encrypt, unwrap,
+derive) works over the encoded form. The only exit for a key is wrapped (`wrap`). This mirrors the
+design where the data stays encrypted during execution and the app never handles keys in the
+clear.
+
+**Code diversification.** A random seed per build defines the tables, the internal encodings, and
+the order of operations; no two apps have the same `.so`.
+
+**Data diversification.** The same seed defines the format and encoding of the stored key blobs. A
+blob extracted from one app (or version) is not usable in another.
+
+**Root ≠ Chow, in the long run.** v1 uses Chow et al. (2002) as the root because it is documented
+and attackable. Reference products claim not to have the characteristics exploited by the Billet
+attack (BGE); the Hades root sits behind an interface so it can be swapped for a bespoke design
+without changing the API. The product's strength comes from the stack of countermeasures, not from
+the root being unbreakable.
+
+---
+
+## 4. Architecture
+
+Hades splits into a generator that runs at build time and a native runtime that runs on the
+device, linked by the Kotlin API through JNI.
+
+```mermaid
+flowchart TB
+  subgraph build["Build-time — dev machine"]
+    plugin["Gradle plugin (generator)<br/>seed per build → tables, encodings, C runtime"]
+    keytool["hades-keytool<br/>encodes known keys (Model B)"]
+  end
+  subgraph runtime["Runtime — device"]
+    app["App (Kotlin)"] --> api["Hades API<br/>KeyHandle"]
+    api --> jni["JNI"]
+    jni --> so["Native runtime (.so)<br/>white-box root · protected domain"]
+  end
+  backend["Backend (network)<br/>wrapped key — AES-KW"]
+  plugin -->|"AAR: .so + Kotlin API"| api
+  keytool -->|"blobs in assets/"| so
+  backend -->|"Model A"| so
+```
+
+The cryptographic core lives in C (far harder to reverse than Dex bytecode). The Kotlin API never
+holds key logic — it only passes handles.
+
+---
+
+## 5. Key lifecycle
+
+There are three entry points into the protected domain, and none of them exposes the key in the
+clear on the device.
+
+### Model A — unwrap by the white-box root (backend keys)
+
+1. The backend generates the working key and wraps it with AES-KW (RFC 3394) using the root key.
+2. The app receives the blob and calls `hades.unwrap(blob)`.
+3. The unwrap runs inside the static white-box and writes the result already encoded; the
+   `KeyHandle` points to that form.
+
+### Model B — import of a pre-encoded key (keys known at build time)
+
+1. The developer runs `hades-keytool encode --seed <build> --key <file>` on their own machine; the
+   key never goes to third parties (on-premise flow).
+2. The encoded blob goes into `assets/` or the code.
+3. The app calls `hades.import(blob)`, which only validates and loads; there is no decoding.
+
+### Model C — on-device generation
+
+`hades.generate(AES_256)` uses a DRBG (Hash_DRBG SHA-256, seeded by `getrandom`) and writes the
+key directly in encoded form.
+
+### Protected blob format (draft)
+
+| Field | Size | Contents |
+| --- | --- | --- |
+| magic + version | 4 B | `HDS1` |
+| build tag | 8 B | Truncated hash of the seed; rejects blobs from another build |
+| type and usage | 2 B | Algorithm, size, permitted operations (e.g. `unwrap` only) |
+| encoded key | variable | Bytes in the build's encoding |
+| MAC | 16 B | White-box CMAC over the preceding fields |
+
+A key carries its permitted operations: an `unwrap` key cannot be used for `decrypt`, which keeps
+the app from becoming a generic oracle.
+
+---
+
+## 6. Public API
+
+The Kotlin API exposes only handles and operations; there is no call that returns key bytes in the
+clear.
+
+```kotlin
+val hades = Hades.init(context)                  // HMAC of the .so + KATs; failure disables all calls
+
+// Model A: session key from the backend
+val session: KeyHandle = hades.unwrap(wrappedFromBackend)
+
+// Model B: key encoded at build time
+val content: KeyHandle = hades.import(assets.open("content.hds").readBytes())
+
+val plain = hades.decrypt(session, AesGcm(iv, aad), ciphertext)
+val tag   = hades.mac(session, HmacSha256, payload)
+val child = hades.derive(session, Kdf.Sp800108Cmac, label = "db")
+val out   = hades.wrap(child, wrappingKey = content)   // the only way to export
+
+session.close()                                  // zeroizes the native memory
+```
+
+### API rules
+
+- `KeyHandle` is opaque, `AutoCloseable`, and does not implement `toString` with contents.
+- Usage errors (closed handle, operation not permitted) throw; detected tampering does **not**
+  throw anything (see Protections).
+- Single-thread per instance; the app creates one instance per thread if needed.
+
+### Internal C API
+
+Prefix `HDS_`, used by the JNI layer and testable on host:
+
+```c
+HDS_Result HDS_Engine_Init(HDS_Engine** engine);
+HDS_Result HDS_Key_Unwrap(HDS_Engine*, const uint8_t* blob, size_t len, HDS_Key** out);
+HDS_Result HDS_Key_Import(HDS_Engine*, const uint8_t* blob, size_t len, HDS_Key** out);
+HDS_Result HDS_Cipher_Decrypt(HDS_Key*, HDS_CipherParams*, const uint8_t* in, size_t len, uint8_t* out, size_t* out_len);
+HDS_Result HDS_Key_Wrap(HDS_Key* key, HDS_Key* kek, uint8_t* out, size_t* out_len);
+void       HDS_Key_Release(HDS_Key*);
+```
+
+---
+
+## 7. Algorithms and scope by version
+
+v1 covers the symmetric core; asymmetric algorithms come after v2.
+
+| Algorithm / mode | Use in Hades | Version |
+| --- | --- | --- |
+| AES-128 white-box (Chow) | Static root | v0.1 |
+| AES-KW (RFC 3394) | Unwrap / wrap | v0.1 |
+| AES-128/256 over encoded key | ECB, CTR, CBC | v0.2 |
+| AES-GCM | Authenticated encryption | v0.2 |
+| AES-CMAC | MAC and blob integrity | v0.2 |
+| HMAC-SHA-256 | MAC | v0.3 |
+| KDF SP 800-108 (CMAC, counter) | `derive` | v0.3 |
+| Hash_DRBG SHA-256 | `generate` | v0.3 |
+| ECDSA P-256 / ECDH | Signature, key agreement | Future |
+| RSA PKCS#1 v1.5 / PSS | Signature | Out of roadmap |
+
+---
+
+## 8. Protections
+
+Each layer answers a specific attack; heavy obfuscation applies only to the critical code, to
+contain the performance cost.
+
+| Layer | Against | How |
+| --- | --- | --- |
+| Internal encodings | Reading the tables directly | Non-linear 4-bit bijections plus linear mixing bijections (Chow) |
+| External encodings | Code lifting, known-plaintext | Root input and output encoded; the backend applies the matching encoding |
+| Masking | DCA | Intermediate values split into random shares, dummy rounds, operation order varied per run |
+| Redundancy | DFA | Duplicated computation of the last rounds; divergence contaminates the output |
+| Binary obfuscation | Static reverse engineering | Control-flow flattening and opaque predicates (O-LLVM fork), encrypted strings, stripped symbols |
+| Self-check on load | Patching the `.so` | HMAC-SHA-256 over code and read-only data plus KATs for each algorithm |
+| Anti-instrumentation | Frida, debugger | Detection of `ptrace` and of trampolines in the library's functions |
+| `bindToDevice` | Library copied to another device | External encoding combined with an Android Keystore key |
+
+**Silent failure.** When the self-check or the anti-DFA check detects something, Hades does not
+throw a `TamperDetectedException` (that would show the attacker where the check is). Instead it
+produces incorrect results non-deterministically. The developer validates with known inputs in
+tests; in production, a tampered device simply cannot decrypt.
+
+---
+
+## 9. Validation and attacks
+
+The `attacks/` suite is part of the repository and runs in CI against every build; it is what
+separates the project from a tutorial implementation.
+
+### Correctness
+
+- FIPS-197 vectors for AES and RFC 3394 vectors for AES-KW.
+- Round-trip tests: `wrap` then `unwrap`, `encrypt` then `decrypt`.
+- Differential: Hades output equals a reference (BoringSSL) output for the same key and input.
+
+### Attacks (reproducing the literature against the library itself)
+
+- **BGE:** recovers the key from plain Chow via the tables; serves as the baseline (breaks in
+  minutes).
+- **DCA:** collects memory-access traces with emulator instrumentation and runs correlation
+  analysis, supported by the Side-Channel Marvels tools (Deadpool, Daredevil).
+- **DFA:** injects faults into the last rounds and attempts differential analysis.
+
+### Metrics published per version
+
+| Metric | How to measure |
+| --- | --- |
+| Attack cost | Traces or time to recover the key, per defense layer |
+| Size | Bytes of the tables in the APK (Chow takes hundreds of KB) |
+| Latency | Microseconds per block, root vs native AES |
+| Test coverage | Vectors passing, per algorithm |
+
+External benchmark: the CHES WhibOx challenges serve as a reference for what the community
+considers hard.
+
+---
+
+## 10. Roadmap
+
+Each phase starts only when the previous one passes its definition of done; the attack phase comes
+before hardening on purpose, so that each countermeasure has a before/after number.
+
+| Phase | Deliverable | Definition of done |
+| --- | --- | --- |
+| 0 — Study | Notes on Chow, BGE, DCA, and the reference model | Written summary and test vectors gathered |
+| 1 — Core | AES-128 Chow root, `unwrap` only, plus AES-KW, in C | Passes FIPS-197 and RFC 3394 on host |
+| 2 — Key domain | `KeyHandle`, `unwrap`/`wrap`/`import`, AES-GCM over encoded key, diversified blobs | Round-trip and differential against BoringSSL |
+| 3 — Android | Gradle plugin with DSL and per-build seed, AAR with JNI, self-check on load | Demo app decrypts a backend payload |
+| 4 — Break | `attacks/` suite with BGE, DCA, and DFA against phases 1 and 2 | Report with attack cost per layer |
+| 5 — Harden | External encodings, masking, anti-DFA, obfuscation, silent failure, `bindToDevice` | Each countermeasure with a before/after metric |
+| 6 — Product | Threat model, benchmarks, `hades-keytool`, Maven Central release | Honest README and demo backend delivering wrapped keys |
+
+---
+
+## 11. Open questions and risks
+
+- **Dynamic keys do not become tables on the device.** Generating tables at runtime is expensive
+  and would expose the key. v2 uses masking as the encoding for working keys, which is weaker than
+  the static root. Document this asymmetry in the threat model.
+- **Root strength.** Plain Chow falls fast. It is deliberate in v1 (it serves as a teaching
+  target), but the root must evolve before any serious use. Remember: the product's strength comes
+  from the stack of countermeasures, not from the root alone.
+- **Code lifting is not solved by WBC.** Only `bindToDevice` with the Keystore truly mitigates it;
+  without secure hardware, the risk remains.
+- **Performance.** Chow's tables and masking make the cipher much slower than native AES. Measure
+  early to decide what stays only in the root.
+- **APK size.** Hundreds of KB per static key; set a limit on embedded keys.
+- **Obfuscation maintenance.** An O-LLVM fork has to track the NDK; weigh the cost of maintaining
+  that in a solo project.
+
+---
+
+## 12. References
+
+- Chow, Eisen, Johnson, van Oorschot. _White-Box Cryptography and an AES Implementation_ (2002).
+- Billet, Gilbert, Ech-Chatbi. _Cryptanalysis of a White Box AES Implementation_ (2004) — the BGE
+  attack.
+- Bos, Hubain, Michiels, Teuwen. _Differential Computation Analysis_ (2016).
+- James Muir. _A Tutorial on White-box AES_ (2013).
+- Side-Channel Marvels (https://github.com/SideChannelMarvels) and the CHES WhibOx challenges
+  (https://whibox.io/contests/).
+- NIST CMVP non-proprietary security policies (https://csrc.nist.gov/projects/cryptographic-module-validation-program)
+  for reference on the algorithm set and self-check tests.
