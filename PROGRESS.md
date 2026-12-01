@@ -7,9 +7,10 @@
 
 ## Current focus
 
-**Phase 1 — Core.** Next concrete step: in plan mode, write the Chow math plan (4-bit non-linear
-bijections, linear mixing bijections, table composition) for review against the paper, before any
-code. Then build the reference AES (the oracle) and validate it against FIPS-197.
+**Phase 1 — Core.** The oracle is done: reference AES-128 in C (`reference/`) passes FIPS-197 and the
+NIST AESAVS KATs on the host, and runs in CI. Next concrete step: in plan mode, write the Chow math
+plan (4-bit non-linear bijections, linear mixing bijections, table composition) for review against
+the paper, before any code.
 
 ## Milestones
 
@@ -25,8 +26,8 @@ code. Then build the reference AES (the oracle) and validate it against FIPS-197
 
 ## Next up (Phase 1)
 
+- [x] Reference AES in C, validated against FIPS-197 (the oracle)
 - [ ] Chow math plan written and reviewed against the paper (plan mode)
-- [ ] Reference AES in C, validated against FIPS-197 (the oracle)
 - [ ] Chow table generator (JVM/Kotlin or Python)
 - [ ] C runtime consuming the tables
 - [ ] Differential test closes: `whitebox(key, block) == reference(key, block)`
@@ -35,6 +36,7 @@ code. Then build the reference AES (the oracle) and validate it against FIPS-197
 
 _(One line per metric, latest only. Filled in as things get measured.)_
 
+- Reference AES-128 KATs: FIPS-197 A.1/B/C.1 + AESAVS ECB GFSbox/KeySbox/VarKey/VarTxt (568 AESAVS cases) — all pass in CI (ASan/UBSan); negative control confirms a flipped byte is caught
 - BGE on plain Chow root: _not run yet_
 - DCA traces to recover root key: _not run yet_
 - Per-block latency (root vs native AES): _not measured_
