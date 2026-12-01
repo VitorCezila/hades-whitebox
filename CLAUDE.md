@@ -122,6 +122,10 @@ holds key logic — it only passes handles.
   the code it attacks, so do not hand it the countermeasure's implementation details — let it work
   from the interface and the compiled `.so`.
 
+### Skills (`.claude/skills/`)
+- **`/next-step`** picks the first unchecked item in `PROGRESS.md` and drives it through plan →
+  implement → oracles → PR → PROGRESS update. It's the default way to advance the roadmap.
+
 ### Progress tracking (`PROGRESS.md`)
 - When a milestone's status changes, or an attack/vector produces a number worth keeping, update
   `PROGRESS.md`. **Overwrite** its sections; never let it grow into a journal. Detailed history
