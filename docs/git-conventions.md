@@ -33,7 +33,7 @@ cannot be reviewed safely). These rules keep every commit and branch self-descri
 | `chore` | Anything else (gitignore, housekeeping) |
 
 **Scopes** — the repo areas from CLAUDE.md §6: `reference`, `generator`, `runtime`, `jni`,
-`hades`, `keytool`, `attacks`, `demo`, plus `ci` and `git`. Omit the scope only when a change
+`hades`, `keytool`, `attacks`, `demo`, plus `ci`, `git` and `claude` (`.claude/` agents and skills). Omit the scope only when a change
 genuinely spans the repo (e.g. `docs: ...`).
 
 **Trailers (required where they apply)**
