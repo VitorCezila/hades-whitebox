@@ -12,3 +12,7 @@ gradlew text eol=lf
 *.jar   binary
 *.webp  binary
 *.png   binary
+
+# NIST test-vector files are vendored byte-for-byte (CRLF); never normalize them,
+# so their SHA-256 matches reference/vectors/README.md.
+*.rsp   -text
