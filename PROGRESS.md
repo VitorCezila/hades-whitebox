@@ -7,10 +7,10 @@
 
 ## Current focus
 
-**Phase 1 — Core.** The oracle is done: reference AES-128 in C (`reference/`) passes FIPS-197 and the
-NIST AESAVS KATs on the host, and runs in CI. Next concrete step: in plan mode, write the Chow math
-plan (4-bit non-linear bijections, linear mixing bijections, table composition) for review against
-the paper, before any code.
+**Phase 1 — Core.** The oracle (`reference/`) and the Chow math plan (`docs/chow-math.md`, a
+white-boxed AES-128 *equivalent inverse cipher*) are done. Next concrete step: the Kotlin Chow table
+generator, implementing `docs/chow-math.md` §3–§10 and passing its §11 oracle checks (key schedule
+against A.1/C.1, HMAC_DRBG against CAVP, stages A/B/C).
 
 ## Milestones
 
@@ -27,15 +27,17 @@ the paper, before any code.
 ## Next up (Phase 1)
 
 - [x] Reference AES in C, validated against FIPS-197 (the oracle)
-- [ ] Chow math plan written and reviewed against the paper (plan mode)
-- [ ] Chow table generator (JVM/Kotlin or Python)
+- [x] Chow math plan written and reviewed against the paper (`docs/chow-math.md`; root = inverse cipher)
+- [ ] Chow table generator (Kotlin/JVM)
 - [ ] C runtime consuming the tables
 - [ ] Differential test closes: `whitebox(key, block) == reference(key, block)`
+- [ ] AES-KW unwrap over the white-box root, RFC 3394 §4.1 (128-bit KEK)
 
 ## Open questions
 
-- Root direction: Phase 1 says the root does `unwrap` (AES-KW, RFC 3394), which needs the AES
-  *inverse* cipher, but Chow (2002) describes encryption. Decide in the Chow math plan.
+- Table serialization format (generator → runtime): decide in the generator step.
+- Mixing bijections: Phase 1 samples uniform GL(n,2); check whether Chow requires full-rank 4×4
+  sub-blocks in MB (`docs/chow-math.md` §6) before Phase 5 hardening.
 
 ## Latest numbers
 
@@ -45,4 +47,4 @@ _(One line per metric, latest only. Filled in as things get measured.)_
 - BGE on plain Chow root: _not run yet_
 - DCA traces to recover root key: _not run yet_
 - Per-block latency (root vs native AES): _not measured_
-- Table size in APK: _not measured_
+- Table size in APK: _not measured_ (derived in `docs/chow-math.md` §9: 520,192 B packed)
