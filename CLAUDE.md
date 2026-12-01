@@ -102,7 +102,8 @@ holds key logic — it only passes handles.
   the formulas before a line of code, for review against the paper. Normal mode is for scaffolding
   and plumbing.
 - **Small, frequent commits**, each with the vectors passing. In crypto, a large diff cannot be
-  reviewed safely.
+  reviewed safely. Branches, commits and PR titles follow `docs/git-conventions.md`
+  (Conventional Commits, `<type>/<scope>-<desc>` branches, `Vectors:`/`Attack:` trailers).
 - **Countermeasures in a measurable loop:** implement → the attack measures → the traces-to-break
   number rises → the commit records the number. This is TDD for security.
 - **Adversarial separation:** the attack suite should be written/run by an agent that has not seen
