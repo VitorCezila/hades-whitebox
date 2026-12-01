@@ -208,7 +208,9 @@ static void rstrip(char *s)
 
 enum { DIR_NONE, DIR_ENCRYPT, DIR_DECRYPT };
 
-static void run_rsp_file(const char *dir, const char *filename)
+/* `expected` = cases per direction, from reference/vectors/README.md. An exact count means a file
+ * truncated at a record boundary cannot pass. */
+static void run_rsp_file(const char *dir, const char *filename, unsigned expected)
 {
     char path[1024];
     char line[512];
@@ -315,8 +317,9 @@ static void run_rsp_file(const char *dir, const char *filename)
         g_fatal = 1;
     }
     /* A truncated or empty file must never pass silently. */
-    if (n_enc == 0 || n_dec == 0) {
-        printf("FATAL [%s] no %s vectors read\n", filename, n_enc == 0 ? "ENCRYPT" : "DECRYPT");
+    if (n_enc != expected || n_dec != expected) {
+        printf("FATAL [%s] read %u ENCRYPT + %u DECRYPT cases, expected %u + %u\n", filename,
+               n_enc, n_dec, expected, expected);
         g_fatal = 1;
     }
     printf("  %s: %u ENCRYPT + %u DECRYPT cases\n", filename, n_enc, n_dec);
@@ -366,11 +369,14 @@ static void test_round_trip(unsigned iterations)
 
 int main(int argc, char **argv)
 {
-    static const char *const RSP_FILES[] = {
-        "ECBGFSbox128.rsp",
-        "ECBKeySbox128.rsp",
-        "ECBVarKey128.rsp",
-        "ECBVarTxt128.rsp",
+    static const struct {
+        const char *file;
+        unsigned cases_per_direction;
+    } RSP_FILES[] = {
+        {"ECBGFSbox128.rsp", 7},
+        {"ECBKeySbox128.rsp", 21},
+        {"ECBVarKey128.rsp", 128},
+        {"ECBVarTxt128.rsp", 128},
     };
     unsigned total_pass = 0, total_fail = 0;
     size_t i;
@@ -390,7 +396,7 @@ int main(int argc, char **argv)
                         FIPS197_C1_PLAINTEXT, FIPS197_C1_CIPHERTEXT);
     test_unsupported_key_lengths();
     for (i = 0; i < sizeof(RSP_FILES) / sizeof(RSP_FILES[0]); i++) {
-        run_rsp_file(argv[1], RSP_FILES[i]);
+        run_rsp_file(argv[1], RSP_FILES[i].file, RSP_FILES[i].cases_per_direction);
     }
     test_round_trip(10000);
 
