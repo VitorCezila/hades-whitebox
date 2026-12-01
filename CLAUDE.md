@@ -1,0 +1,169 @@
+# CLAUDE.md — Hades
+
+Open-source **white-box cryptography (WBC) library for Android**. It gives other apps
+cryptographic primitives whose key never exists in the clear — not in the APK, not on disk, not
+in memory — even when the attacker fully controls the device.
+
+This file is the project's constitution. Read it at the start of every session and obey the
+invariants below over any one-off request. The full design lives in `docs/design.md` — that is
+the source of truth; diverging from it is a bug.
+
+---
+
+## 1. Core principle: everything anchored to verifiable truth
+
+Cryptography is not validated by opinion, and least of all by trusting freshly written code. Two
+golden oracles govern this repository:
+
+1. **Test vectors** decide correctness — FIPS-197 (AES) and RFC 3394 (AES-KW). It either matches
+   the vector or it does not.
+2. **The attack suite** (`attacks/`) decides security — the attack either recovers the key in N
+   traces or it does not.
+
+Golden rule: **no claim of "correct" or "secure" counts without the oracle.** If the assistant
+says something is secure, the next step is to run the attack and watch the number. Security
+claims are hypotheses to be tested, never conclusions.
+
+---
+
+## 2. Non-negotiable invariants
+
+These are never violated. If a request conflicts with one of them, refuse and explain.
+
+- **`KeyHandle` is opaque.** Never add a method, field, or conversion that returns raw key bytes
+  (`toByteArray`, `getKey`, a `toString` with contents, serialization, etc.). The only way a key
+  leaves the domain is wrapped (`wrap`).
+- **No key in logs, exceptions, error messages, or `toString`.** Not even in debug builds.
+- **Test vectors are never weakened to pass.** If a FIPS/RFC vector fails, the code is wrong —
+  never the test. Never `skip` it, loosen a tolerance, or edit the expected value to make the
+  build go green. That is a red flag.
+- **The correctness loop closes before moving on.** `whitebox(key, block) == reference(key, block)`
+  must pass for thousands of pairs before any later phase begins.
+- **Detected tampering does not throw.** Fail silently: the runtime produces an incorrect result
+  non-deterministically (see §4). Throwing a `TamperDetectedException` tells the attacker exactly
+  where the check is.
+- **Secrets never enter the repo.** Real keys, build seeds, and production blobs stay out of
+  version control. Test fixtures use example keys that are explicitly marked as such.
+- **No "unbreakable."** No doc, README, commit, or comment promises absolute security. WBC is
+  obfuscation that raises the cost of attack.
+
+---
+
+## 3. What we want (target properties)
+
+The product is measured by these properties — drawn from the commercial reference libraries in
+this space, but with one differentiator: everything here is auditable, and every defense
+publishes its measured attack cost.
+
+- **Protected domain (encrypted domain).** Every operation runs over the already-encoded key; the
+  app never handles a key in the clear. The API exposes only opaque `KeyHandle`s.
+- **Two key-entry models:**
+  - *Model A* — a key from the backend, wrapped with AES-KW, unwrapped by the static white-box
+    root into the protected domain (enables key rotation without a new build).
+  - *Model B* — a key known at build time, encoded offline by a tool on the developer's machine
+    (the key never leaves for third parties) and imported as a blob.
+- **Per-build diversification.** A random seed per build defines the tables, encodings, and blob
+  format. No two apps share the same `.so`, and a blob from one app/version does not work in
+  another.
+- **Self-check on load.** HMAC-SHA-256 over code and read-only data, plus KATs for each algorithm
+  at init. Failure disables all operations.
+- **Strength is the stack, not the root.** The product's security comes from the layered
+  countermeasures (external encodings, anti-DCA, anti-DFA, obfuscation, diversification,
+  `bindToDevice`), not from a supposedly perfect table construction. The root sits behind an
+  interface so it can be swapped without changing the API.
+
+---
+
+## 4. Architecture
+
+| Component | Runs at | Responsible for |
+| --- | --- | --- |
+| Generator (Gradle plugin) | build, dev machine | Per-build seed → tables, encodings, diversified C runtime bundled in the AAR |
+| `hades-keytool` | build, dev machine | Encodes build-time-known keys (Model B) into blobs |
+| Native runtime (`.so`, C/NDK) | device | White-box root, protected domain, all cryptographic operations |
+| JNI layer + Kotlin API | device | `KeyHandle`, `unwrap`/`import`/`wrap`/`decrypt`/`mac`/`derive` |
+
+The cryptographic core lives in C (far harder to reverse than Dex bytecode). The Kotlin API never
+holds key logic — it only passes handles.
+
+---
+
+## 5. Workflow
+
+### Build order
+1. **Oracle first.** A reference AES validated against FIPS-197 (or BoringSSL as an external
+   reference). The white-box output is checked against it.
+2. **The Chow generator** (JVM/Kotlin or Python) emitting the tables.
+3. **The C runtime** consuming the tables.
+4. **The differential test** closing the loop. Only then move on.
+
+### How the assistant should work here
+- **Plan mode for anything cryptographic** (Chow, encodings, countermeasures): write the plan and
+  the formulas before a line of code, for review against the paper. Normal mode is for scaffolding
+  and plumbing.
+- **Small, frequent commits**, each with the vectors passing. In crypto, a large diff cannot be
+  reviewed safely.
+- **Countermeasures in a measurable loop:** implement → the attack measures → the traces-to-break
+  number rises → the commit records the number. This is TDD for security.
+- **Adversarial separation:** the attack suite should be written/run by an agent that has not seen
+  the countermeasure code. Review of critical code is done "as an attacker who wants to extract
+  the key," not to approve it.
+- **Distrust the assistant's security claims by default.** It implements Chow from the paper and
+  writes the scaffolding competently, but it may introduce a side channel without noticing. The
+  verdict always comes from the vector and the attack, never from the assistant.
+
+### Agents (`.claude/agents/`)
+- **`vector-check`** is the correctness oracle. Invoke it after any change to the cipher, the
+  generator, or the runtime. It runs the test vectors and reports pass/fail; it never edits code
+  or tests.
+- **`wbc-attacker`** is the security oracle. Invoke it after a root or countermeasure is
+  implemented. It tries to extract the key and reports the measured cost. It must not have written
+  the code it attacks, so do not hand it the countermeasure's implementation details — let it work
+  from the interface and the compiled `.so`.
+
+### Progress tracking (`PROGRESS.md`)
+- When a milestone's status changes, or an attack/vector produces a number worth keeping, update
+  `PROGRESS.md`. **Overwrite** its sections; never let it grow into a journal. Detailed history
+  belongs in git commits and in `docs/` reports, not there.
+
+---
+
+## 6. Repository layout (by phase)
+
+```
+docs/            design.md (source of truth), threat model, attack reports
+reference/       reference AES in C + FIPS-197 / RFC 3394 vectors
+generator/       table generator (Chow) and encodings; Gradle plugin
+runtime/         native core in C/NDK (white-box root + protected domain)
+jni/             JNI bridge
+hades/           public Kotlin API (KeyHandle, operations)  → packaged as an AAR
+keytool/         hades-keytool (Model B)
+attacks/         BGE, DCA, DFA — run in CI against every build
+demo/            Android app + example backend (wrapped keys)
+```
+
+Milestones follow the roadmap phases in `docs/design.md`: core → key domain → Android → break →
+harden → product.
+
+---
+
+## 7. Commands
+
+> Fill in as the build takes shape. Keep the real build, test, and attack commands here so the
+> assistant uses them instead of guessing.
+
+```
+# build
+# vector tests (correctness)
+# attack suite (security)
+```
+
+---
+
+## 8. Honesty posture
+
+Every release publishes what the attack suite managed to break, and in how much time/how many
+traces. That is the project's differentiator: it is the only Android WBC that shows the real cost
+of each attack, rather than promising security the whole field does not yet know how to deliver.
+The documentation is precise about limits — including what is *not* protected (code lifting
+without `bindToDevice`, compromise of the build environment, physical side-channel attacks).
