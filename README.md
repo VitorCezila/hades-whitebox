@@ -27,8 +27,9 @@ side-channel attacks (power, EM).
 
 ## Status
 
-**Early — Phase 1 (core).** Nothing here is usable yet. The reference AES, the Chow white-box root
-and the test-vector suite are being built; no attack results have been published yet. Progress is
+**Early — Phase 1 (core).** Nothing here is usable yet. The reference AES (the test oracle, in
+`reference/`) passes the FIPS-197 and NIST AESAVS known-answer tests on the host; the Chow white-box
+root is next. No attack results have been published yet. Progress is
 tracked in [`PROGRESS.md`](PROGRESS.md).
 
 ## Design
