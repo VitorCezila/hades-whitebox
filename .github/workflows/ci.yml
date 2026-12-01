@@ -1,0 +1,82 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+# Least privilege: CI only reads the repo. No secrets are used anywhere in this workflow.
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # Keep in sync with hades/build.gradle.kts and gradle/gradle-daemon-jvm.properties.
+  JAVA_VERSION: "21"
+  ANDROID_PLATFORM: "platforms;android-37"
+  ANDROID_NDK: "ndk;28.2.13676358"
+  ANDROID_CMAKE: "cmake;3.22.1"
+
+jobs:
+  # -------------------------------------------------------------------------
+  # Build + correctness. Later: the host-side FIPS-197 / RFC 3394 vector task
+  # goes here as its own step (see placeholder below).
+  # -------------------------------------------------------------------------
+  build:
+    name: Build & host tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up JDK
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: ${{ env.JAVA_VERSION }}
+
+      # Caches Gradle and validates the wrapper JAR checksum.
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install SDK platform, NDK and CMake
+        run: sdkmanager --install "$ANDROID_PLATFORM" "$ANDROID_NDK" "$ANDROID_CMAKE"
+
+      # Builds the app and the hades AAR (debug + release), including the native .so for every ABI.
+      - name: Build (incl. native library)
+        run: ./gradlew assemble --stacktrace
+
+      - name: Unit / host tests
+        run: ./gradlew testDebugUnitTest --stacktrace
+
+      # Correctness oracle (next session). Must never be skipped or made non-blocking.
+      # - name: Test vectors (FIPS-197 / RFC 3394)
+      #   run: ./gradlew vectorTest --stacktrace
+
+      - name: Upload test reports
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-reports
+          path: "**/build/reports/tests/"
+          if-no-files-found: ignore
+
+  # -------------------------------------------------------------------------
+  # Security oracle (Phase 4). Runs BGE / DCA / DFA against the built .so and
+  # records the measured attack cost. Separate job so it can run in parallel
+  # with future jobs and publish its own report artifact.
+  # -------------------------------------------------------------------------
+  # attacks:
+  #   name: Attack suite
+  #   needs: build
+  #   runs-on: ubuntu-latest
+  #   steps:
+  #     - uses: actions/checkout@v4
+  #     - ...
+  #     - run: ./gradlew attackSuite
