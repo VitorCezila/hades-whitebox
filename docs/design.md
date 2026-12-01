@@ -137,7 +137,9 @@ clear on the device.
 1. The backend generates the working key and wraps it with AES-KW (RFC 3394) using the root key.
 2. The app receives the blob and calls `hades.unwrap(blob)`.
 3. The unwrap runs inside the static white-box and writes the result already encoded; the
-   `KeyHandle` points to that form.
+   `KeyHandle` points to that form. Unwrap needs only AES *decryption* with the root key, so the
+   root white-boxes the inverse cipher (`docs/chow-math.md`); root-key encryption (wrap) runs only
+   on the backend.
 
 ### Model B — import of a pre-encoded key (keys known at build time)
 
@@ -216,7 +218,7 @@ v1 covers the symmetric core; asymmetric algorithms come after v2.
 
 | Algorithm / mode | Use in Hades | Version |
 | --- | --- | --- |
-| AES-128 white-box (Chow) | Static root | v0.1 |
+| AES-128 white-box (Chow, equivalent inverse cipher — decryption only) | Static root | v0.1 |
 | AES-KW (RFC 3394) | Unwrap / wrap | v0.1 |
 | AES-128/256 over encoded key | ECB, CTR, CBC | v0.2 |
 | AES-GCM | Authenticated encryption | v0.2 |
@@ -327,6 +329,9 @@ before hardening on purpose, so that each countermeasure has a before/after numb
   attack.
 - Bos, Hubain, Michiels, Teuwen. _Differential Computation Analysis_ (2016).
 - James Muir. _A Tutorial on White-box AES_ (2013).
+- Lepoint, Rivain, De Mulder, Roelse, Preneel. _Two Attacks on a White-Box AES Implementation_
+  (2013) — improved BGE.
+- `docs/chow-math.md` — the Phase 1 root's formulas.
 - Side-Channel Marvels (https://github.com/SideChannelMarvels) and the CHES WhibOx challenges
   (https://whibox.io/contests/).
 - NIST CMVP non-proprietary security policies (https://csrc.nist.gov/projects/cryptographic-module-validation-program)
