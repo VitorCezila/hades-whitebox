@@ -153,9 +153,19 @@ harden → product.
 > assistant uses them instead of guessing.
 
 ```
-# build
-# vector tests (correctness)
+# build (Android: app + hades AAR incl. native .so)
+./gradlew assemble
+
+# vector tests (correctness) — reference AES vs FIPS-197 + NIST AESAVS, host-only, no SDK/NDK
+cmake -S reference -B build/reference            # CI adds: -DCMAKE_BUILD_TYPE=Debug -DHADES_REF_SANITIZE=ON
+cmake --build build/reference
+ctest --test-dir build/reference --output-on-failure
+#   Windows dev box: llvm-mingw clang + the Android SDK's CMake/Ninja:
+#   cmake -S reference -B build/reference -G Ninja -DCMAKE_C_COMPILER=clang
+#   (endpoint security on some dev boxes blocks unsigned test binaries; CI is the authoritative run)
+
 # attack suite (security)
+# (Phase 4)
 ```
 
 ---
