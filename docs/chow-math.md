@@ -317,6 +317,31 @@ number goes into PROGRESS.md.
   produce the same tables, so a failing differential case reproduces exactly.
 - The DRBG implementation is itself checked against the NIST CAVP HMAC_DRBG vectors (SHA-256,
   no reseed, no prediction resistance) before the generator uses it.
+
+**Draw order and byte mapping (normative; any change bumps the blob version in
+`docs/table-format.md`).**
+
+- **Byte stream:** `Generate` is called with fixed 1,024-byte requests and no additional input. The
+  bytes are consumed in order.
+- **Matrices:** each draw reads `n·n/8` bytes. For 8×8, byte `r` is row `r`. For 32×32, row `r` is
+  the little-endian u32 of bytes `4r..4r+3`. Bit `b` of a row is column `b`, so
+  `y_r = parity(row_r & x)`. A singular draw is rejected and the next draw starts at the next unused
+  byte.
+- **Nibble bijections:** Fisher–Yates over `{0..15}` for `i = 15` down to `1`. Each attempt reads
+  one byte `b`. If `b ≥ 256 − (256 mod (i+1))` it is rejected; otherwise `j = b mod (i+1)` and
+  entries `i` and `j` are swapped. A wire encoding is 8 bijections for nibbles 0..7.
+- **Order:** for each round `i = 1..9`:
+  1. `MB_i^c` for `c = 0..3`;
+  2. `L_{i+1}^p` for `p = 0..15`;
+  3. the wire encodings `a_i^j` for `j = 0..15`;
+  4. for each `c = 0..3`, the A, B and U encodings;
+  5. `m_i^{c,t}` for `c = 0..3`, then `t = 0..3`;
+  6. for each `c = 0..3`, the A′, B′ and V encodings.
+
+  Round 10 draws nothing.
+- **Stages:** everything is always drawn in this order. Stage A then uses the identity for `L`,
+  `MB` and the nibble encodings. Stage B uses the identity only for the nibble encodings. So for one
+  seed, stages B and C share the same `L`/`MB`.
 - The production seed comes from `SecureRandom` at build time and is never committed. Seeds in test
   fixtures are explicitly marked as examples (CLAUDE.md §2).
 - The generator handles the root key only on the developer's machine, and never writes it to logs
@@ -367,7 +392,8 @@ None of these is a claim. Phase 4 runs each attack and records the number.
 - AES-192/256 roots. Only AES-128 is covered, which is why only RFC 3394 §4.1 (128-bit KEK) applies
   to the Phase 1 AES-KW step.
 - AES-KW itself: this document defines only the block function `D_root(ct)` that unwrap calls.
-- The table serialization format and the generator → runtime file layout (generator step).
+- The table serialization format and the generator → runtime file layout: see
+  `docs/table-format.md`.
 - The C runtime API and constant-time or memory-layout concerns (runtime step).
 
 ## 14. References

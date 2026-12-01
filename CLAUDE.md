@@ -169,6 +169,12 @@ ctest --test-dir build/reference --output-on-failure
 #   cmake -S reference -B build/reference -G Ninja -DCMAKE_C_COMPILER=clang
 #   (endpoint security on some dev boxes blocks unsigned test binaries; CI is the authoritative run)
 
+# Chow table generator (JVM; runs locally too): FIPS-197 A.1/C.1, CAVP HMAC_DRBG, stages A/B/C,
+# AESAVS DECRYPT, 10,200-block differential vs JDK AES, negative controls
+./gradlew :generator:test
+#   CLI (stage C only; key = 32 hex chars, seed = 32 raw bytes; never commit either):
+./gradlew :generator:run --args="--key-file <k.hex> --seed-file <s.bin> --out root.hdsr [--emit-c hades_root_blob.c]"
+
 # attack suite (security)
 # (Phase 4)
 ```
