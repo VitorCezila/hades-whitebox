@@ -21,8 +21,8 @@ env:
 
 jobs:
   # -------------------------------------------------------------------------
-  # Build + correctness. Later: the host-side FIPS-197 / RFC 3394 vector task
-  # goes here as its own step (see placeholder below).
+  # Build + correctness. The host-side test vectors run first (fast, no SDK);
+  # RFC 3394 (AES-KW) vectors join the same CTest run when AES-KW lands.
   # -------------------------------------------------------------------------
   build:
     name: Build & host tests
@@ -31,6 +31,15 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v7
+
+      # Correctness oracle: reference AES vs FIPS-197 + NIST AESAVS KATs, on the host,
+      # under ASan/UBSan. Runs before the slow SDK/NDK install so a wrong cipher fails fast.
+      # Must never be skipped or made non-blocking.
+      - name: Test vectors - reference AES (FIPS-197, host)
+        run: |
+          cmake -S reference -B build/reference -DCMAKE_BUILD_TYPE=Debug -DHADES_REF_SANITIZE=ON
+          cmake --build build/reference
+          ctest --test-dir build/reference --output-on-failure
 
       - name: Set up JDK
         uses: actions/setup-java@v6
@@ -55,10 +64,6 @@ jobs:
 
       - name: Unit / host tests
         run: ./gradlew testDebugUnitTest --stacktrace
-
-      # Correctness oracle (next session). Must never be skipped or made non-blocking.
-      # - name: Test vectors (FIPS-197 / RFC 3394)
-      #   run: ./gradlew vectorTest --stacktrace
 
       - name: Upload test reports
         if: failure()
