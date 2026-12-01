@@ -40,6 +40,9 @@ Thumbs.db
 *.p12
 *.pfx
 *.seed
+# Generated white-box table blobs (and their C wrappers) are build outputs, never committed.
+*.hdsr
+hades_root_blob.c
 secrets/
 .env
 .env.*

@@ -51,6 +51,13 @@ jobs:
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v6
 
+      # Correctness oracle for the Chow table generator (docs/chow-math.md §11, JVM side):
+      # key schedule vs FIPS-197 A.1/C.1, HMAC_DRBG vs NIST CAVP, stages A/B/C, AESAVS DECRYPT,
+      # 10,200-block differential vs the JDK's AES, and the three negative controls.
+      # Must never be skipped or made non-blocking.
+      - name: Test vectors - Chow generator (JVM)
+        run: ./gradlew :generator:test --stacktrace
+
       # ubuntu-latest ships the Android SDK + cmdline-tools at $ANDROID_HOME; no third-party action needed.
       - name: Install SDK platform, NDK and CMake
         run: |

@@ -25,3 +25,5 @@ dependencyResolutionManagement {
 rootProject.name = "hades-whitebox"
 include(":app")
 include(":hades")
+// Build-time Chow table generator (JVM only; never packaged into the AAR).
+include(":generator")
