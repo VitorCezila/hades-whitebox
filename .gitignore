@@ -1,0 +1,47 @@
+# ---------------------------------------------------------------------------
+# Build outputs
+# ---------------------------------------------------------------------------
+build/
+.gradle/
+.kotlin/
+.cxx/
+.externalNativeBuild/
+captures/
+*.apk
+*.aab
+*.ap_
+*.dex
+*.class
+
+# ---------------------------------------------------------------------------
+# Local machine / IDE
+# ---------------------------------------------------------------------------
+local.properties
+.idea/
+*.iml
+*.ipr
+*.iws
+.vscode/
+.DS_Store
+Thumbs.db
+*.log
+.claude/settings.local.json
+
+# ---------------------------------------------------------------------------
+# SECRETS — never commit (CLAUDE.md §2: "Secrets never enter the repo")
+# Real keys, signing keystores, per-build seeds and production blobs stay out
+# of version control. Test fixtures must use explicitly-marked example keys in
+# a non-secret format (e.g. .txt / .rsp vector files), NOT the extensions below.
+# ---------------------------------------------------------------------------
+*.jks
+*.keystore
+*.key
+*.pem
+*.p12
+*.pfx
+*.seed
+secrets/
+.env
+.env.*
+keystore.properties
+signing.properties
