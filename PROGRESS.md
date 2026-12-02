@@ -37,6 +37,8 @@ step: the C runtime that reads the v1 blob and evaluates the root (chow-math §8
 
 - Mixing bijections: Phase 1 samples uniform GL(n,2); check whether Chow requires full-rank 4×4
   sub-blocks in MB (`docs/chow-math.md` §6) before Phase 5 hardening.
+- Persistence vs per-build diversification (`docs/design.md` §11): pick data-seed split, upgrade
+  path, or re-provisioning before Phase 2 freezes the blob format.
 
 ## Latest numbers
 
