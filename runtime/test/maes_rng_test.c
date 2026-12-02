@@ -6,9 +6,12 @@
  * For 2 sizes x 50 keys x 20 blocks x {enc, dec} = 4,000 blocks, the unmasked output must be equal
  * under stream A, stream B and the OS RNG, and equal to the reference AES. The output SHARES must
  * differ between A and B on every block — a check that fails if the masks were not applied
- * (negative control: proves randomness actually reaches the shares).
+ * (proves randomness actually reaches the shares).
  *
- * Usage: maes_rng_test <domain-dir>
+ * --same-stream (negative control): stream B is seeded like stream A, so the shares coincide and
+ * the shares check must fail; ctest requires "shares differ between streams A and B: 0/4000".
+ *
+ * Usage: maes_rng_test <domain-dir> [--same-stream]
  */
 #include <stdio.h>
 #include <string.h>
@@ -54,10 +57,11 @@ int main(int argc, char **argv) {
     hds_domain dom[MAES_DOMAINS];
     uint64_t inputs = 0x4e6e6e0ull, sa = 0xaaaa0001ull, sb = 0xbbbb0002ull;
     int d, s, k, b, dec, blocks = 0, bad_out = 0, same_shares = 0;
-    if (argc != 2) {
-        printf("usage: %s <domain-dir>\n", argv[0]);
+    if (argc < 2 || argc > 3 || (argc == 3 && strcmp(argv[2], "--same-stream") != 0)) {
+        printf("usage: %s <domain-dir> [--same-stream]\n", argv[0]);
         return 2;
     }
+    if (argc == 3) sb = sa;
     for (d = 0; d < MAES_DOMAINS; d++)
         if (maes_load_domain(argv[1], d, &dom[d]) != 0) return 1;
     for (s = 0; s < 2; s++) {

@@ -156,6 +156,12 @@ add_executable(maes_rng_test test/maes_rng_test.c test/maes_support.c)
 target_link_libraries(maes_rng_test PRIVATE hades_runtime_testhooks hades_test_aes_ref)
 add_test(NAME maes_rng_test COMMAND maes_rng_test ${_domain_dir})
 
+# Negative control: with stream B seeded like stream A, the shares check must fail.
+add_test(NAME maes_rng_detects_same_stream COMMAND maes_rng_test ${_domain_dir} --same-stream)
+set_tests_properties(maes_rng_detects_same_stream PROPERTIES
+  PASS_REGULAR_EXPRESSION "shares differ between streams A and B: 0/4000 blocks"
+  FAIL_REGULAR_EXPRESSION "AddressSanitizer|UndefinedBehaviorSanitizer|runtime error:")
+
 # Leak scan of the core's buffers at every probe point (100 keys per size, enc + dec): zero hits.
 add_executable(maes_leak_scan test/maes_leak_scan.c test/maes_support.c)
 target_link_libraries(maes_leak_scan PRIVATE hades_runtime_testhooks hades_test_aes_ref)
