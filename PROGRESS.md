@@ -47,6 +47,8 @@ encoding, `unwrap`/`wrap`/`import`) — starting with routing `hds_kw_unwrap`'s 
   degrades silently (it is not tamper detection in the design.md §8 sense, but it is an oracle).
 - Mixing bijections: Phase 1 samples uniform GL(n,2); check whether Chow requires full-rank 4×4
   sub-blocks in MB (`docs/chow-math.md` §6) before Phase 5 hardening.
+- Persistence vs per-build diversification (`docs/design.md` §11): pick data-seed split, upgrade
+  path, or re-provisioning before Phase 2 freezes the blob format.
 
 ## Latest numbers
 
