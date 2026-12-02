@@ -8,10 +8,9 @@
 ## Current focus
 
 **Phase 1 — Core.** The oracle (`reference/`), the Chow math plan (`docs/chow-math.md`), the
-Kotlin table generator (`generator/`, blob format `docs/table-format.md`) and the C root evaluator
-(`runtime/`, `hds_root`) are done. Next concrete step: the full C differential (chow-math §11:
-≥100 keys over ≥3 seeds × ≥100 ct, plus the 284 AESAVS DECRYPT cases) against
-`aes_ref_decrypt_block`.
+Kotlin table generator (`generator/`, blob format `docs/table-format.md`), the C root evaluator
+(`runtime/`, `hds_root`) and the C differential (chow-math §11) are done. Next concrete step:
+AES-KW unwrap over the white-box root, RFC 3394 §2.2.2 / §4.1 (128-bit KEK).
 
 ## Milestones
 
@@ -31,7 +30,7 @@ Kotlin table generator (`generator/`, blob format `docs/table-format.md`) and th
 - [x] Chow math plan written and reviewed against the paper (`docs/chow-math.md`; root = inverse cipher)
 - [x] Chow table generator (Kotlin/JVM): blob format v1 in `docs/table-format.md`
 - [x] C runtime consuming the tables (`runtime/`: v1 blob loader + chow-math §8 evaluator)
-- [ ] Differential test closes: `whitebox(key, block) == reference(key, block)`
+- [x] Differential test closes: `whitebox(key, block) == reference(key, block)` (`runtime/test/differential_test.c`)
 - [ ] AES-KW unwrap over the white-box root, RFC 3394 §4.1 (128-bit KEK)
 
 ## Open questions
@@ -48,6 +47,6 @@ _(One line per metric, latest only. Filled in as things get measured.)_
 - BGE on plain Chow root: _not run yet_
 - DCA traces to recover root key: _not run yet_
 - Per-block latency (root vs native AES): _not measured_
-- C runtime root (host, ASan/UBSan): C.1 example key, stages A/B/C × 3 example seeds — FIPS-197 C.1 + 9,000-block differential vs reference AES pass in CI (run 46899030515); 3 negative controls caught
+- C runtime root (host, ASan/UBSan): C.1 (stages A/B/C × 3 seeds, 9,000 blocks) + chow-math §11 differential — 102 example keys over 3 seeds × 100 = 10,200 blocks vs reference AES and AESAVS DECRYPT 284/284 (150 table generations) — all pass in CI (run 46928110221); 7 negative controls caught
 - Chow root blob: 520,208 B (16 B header + 520,192 B tables, XOR packed), measured by the generator; ~30 ms to generate on JVM (CI run 46742267175)
 - Table size in APK: _not measured_ (blob not yet embedded in the .so)
