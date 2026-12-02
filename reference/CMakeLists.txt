@@ -161,7 +161,8 @@ endif()
 file(WRITE ${_corrupt_dir}/ECBGFSbox128.rsp "${_gfs_bad}")
 add_test(NAME fips197_kat_detects_corruption COMMAND fips197_kat ${_corrupt_dir})
 set_tests_properties(fips197_kat_detects_corruption PROPERTIES
-  PASS_REGULAR_EXPRESSION "first diverging byte: index 0 \\(expected 13, actual 03\\)")
+  PASS_REGULAR_EXPRESSION "first diverging byte: index 0 \\(expected 13, actual 03\\)"
+  FAIL_REGULAR_EXPRESSION "AddressSanitizer|UndefinedBehaviorSanitizer|runtime error:")
 
 # AES-256 negative control: a second build-dir copy flips ECBGFSbox256 COUNT=0's expected
 # ciphertext (5c.. -> 4c..). The runner must report that ENCRYPT divergence at byte 0, which proves
