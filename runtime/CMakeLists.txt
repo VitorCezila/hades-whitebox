@@ -80,4 +80,6 @@ add_test(NAME differential_detects_corrupt_vector
          COMMAND differential_test ${HADES_TEST_BLOB_DIR}/diff ${_corrupt_dir})
 set_tests_properties(differential_detects_corrupt_vector PROPERTIES
   PASS_REGULAR_EXPRESSION
-  "ECBGFSbox128\\.rsp DECRYPT COUNT=0: first diverging byte: index 0 \\(expected 03, actual f3\\)")
+  "ECBGFSbox128\\.rsp DECRYPT COUNT=0: first diverging byte: index 0 \\(expected 03, actual f3\\)"
+  # PASS_REGULAR_EXPRESSION ignores the exit code: a sanitizer abort must still fail this test.
+  FAIL_REGULAR_EXPRESSION "AddressSanitizer|UndefinedBehaviorSanitizer|runtime error:")
