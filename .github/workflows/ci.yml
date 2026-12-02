@@ -32,10 +32,14 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v7
 
-      # Correctness oracle: reference AES vs FIPS-197 + NIST AESAVS KATs, and reference AES-KW vs
-      # RFC 3394 §4.1 + CAVP KW_AE_128/KW_AD_128 (1,000 cases), on the host, under ASan/UBSan. Runs before the slow SDK/NDK install so a wrong cipher fails fast.
+      # Correctness oracle, on the host, under ASan/UBSan:
+      # - reference AES-128/256 vs FIPS-197 A.1/A.3/B/C.1/C.3 + NIST AESAVS ECB 128/256;
+      # - reference AES-KW vs RFC 3394 §4.1 + CAVP KW_AE_128/KW_AD_128 (1,000 cases);
+      # - reference AES-CMAC vs SP 800-38B App. D + CAVP CMACGen/CMACVer AES-128/256 (672 cases);
+      # - reference AES-GCM vs CAVP gcmEncryptExtIV/gcmDecrypt 128/256 (31,500 cases, none skipped);
+      # - negative controls for each. Runs before the slow SDK/NDK install so a wrong cipher fails fast.
       # Must never be skipped or made non-blocking.
-      - name: Test vectors - reference AES + AES-KW (FIPS-197, RFC 3394, host)
+      - name: Test vectors - reference AES, AES-KW, CMAC, GCM (FIPS-197, RFC 3394, SP 800-38B/D, host)
         run: |
           cmake -S reference -B build/reference -DCMAKE_BUILD_TYPE=Debug -DHADES_REF_SANITIZE=ON
           cmake --build build/reference

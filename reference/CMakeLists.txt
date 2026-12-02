@@ -30,6 +30,18 @@ foreach(_pin
     "ECBKeySbox128.rsp=f23ae1259a894fcabe955c42904e0d09394dceb17b8a3dc150767fa2a6482aa7"
     "ECBVarKey128.rsp=81ce3d0f80b57c4cfcacdde88e2ff9bc609050a1d80a0beb92fda30acdd98598"
     "ECBVarTxt128.rsp=447001742e5576da2213888f2187258bdd07c120106792c509786d46da2464f1"
+    "ECBGFSbox256.rsp=6b0800d4d666d57abaaa4ede64c9dbdbf5ab2239a13adcac5ce516516dedf526"
+    "ECBKeySbox256.rsp=010a648bfc725f0ea2bd6e9892c88498cd71d805bac84c3f93199e1d919aba03"
+    "ECBVarKey256.rsp=41026476e854b2e941804726300da7222c5f7ee5b28490a1e52c4ebfbb9dfc11"
+    "ECBVarTxt256.rsp=0be3b50f6b3e28e34e16f72d1acbcea4e3c240d725a32b30917b9e560e8ef24e"
+    "CMACGenAES128.rsp=2a4b71021698d70a790a17d279d429cd728519473615dd53ac449cc21810350f"
+    "CMACGenAES256.rsp=b7bbc0e72324efa5155b33c525850e967abf4cea2a078089262bf628a96bc0ea"
+    "CMACVerAES128.rsp=8c8e0f065f893aede1f465a4bb3219b15b90e2f65efb8e0049b9987055b18b65"
+    "CMACVerAES256.rsp=d6e1fd72aa32d188bfcaba1afeaa018f6757fb384af17f10823b787889d79a05"
+    "gcmEncryptExtIV128.rsp=30156236f768b0d81e58a3e5bd3bd79ce294cf9ef0ba0a84cf7b869c89ebd9fd"
+    "gcmEncryptExtIV256.rsp=4448b4998c3f58cd9f5542ddf7c573189a721ff3d3ac24cd5177bb4910a787f8"
+    "gcmDecrypt128.rsp=0d1f98d0c9e176ede1f3e85484dd13de92c3436ca97df378ec3481e04c19a732"
+    "gcmDecrypt256.rsp=ed318735a517d5a85c82d2846c23dcf56e57a352fb0f0a163d9e7617a7bd12ad"
     "KW_AD_128.txt=45af11e9bcbbace141a46c014bde3eb872f666e48dcb0298201f0f47926304e4"
     "KW_AE_128.txt=ede25239dc6c6e6d045e35783bca1c46b93630272980ba3eea8eaaf3216203d3")
   string(REPLACE "=" ";" _pin "${_pin}")
@@ -41,7 +53,7 @@ foreach(_pin
   endif()
 endforeach()
 
-add_library(hades_aes_ref STATIC src/aes_ref.c src/kw_ref.c)
+add_library(hades_aes_ref STATIC src/aes_ref.c src/kw_ref.c src/cmac_ref.c src/gcm_ref.c)
 target_include_directories(hades_aes_ref PUBLIC include)
 
 add_executable(fips197_kat test/kat_main.c)
@@ -52,9 +64,86 @@ add_executable(kw_kat test/kw_kat.c test/kw_vectors.c)
 target_include_directories(kw_kat PRIVATE test)
 target_link_libraries(kw_kat PRIVATE hades_aes_ref)
 
+# Reference AES-CMAC (SP 800-38B) vs App. D.1/D.3 + NIST CAVP CMACGen/CMACVer AES-128/256.
+add_executable(cmac_kat test/cmac_kat.c test/rsp_reader.c)
+target_include_directories(cmac_kat PRIVATE test)
+target_link_libraries(cmac_kat PRIVATE hades_aes_ref)
+
+# Reference AES-GCM (SP 800-38D) vs NIST CAVP gcmEncryptExtIV / gcmDecrypt 128/256.
+add_executable(gcm_kat test/gcm_kat.c test/rsp_reader.c)
+target_include_directories(gcm_kat PRIVATE test)
+target_link_libraries(gcm_kat PRIVATE hades_aes_ref)
+
 enable_testing()
 add_test(NAME fips197_kat COMMAND fips197_kat ${CMAKE_CURRENT_SOURCE_DIR}/vectors)
 add_test(NAME kw_kat COMMAND kw_kat ${CMAKE_CURRENT_SOURCE_DIR}/vectors)
+add_test(NAME cmac_kat COMMAND cmac_kat ${CMAKE_CURRENT_SOURCE_DIR}/vectors)
+add_test(NAME gcm_kat COMMAND gcm_kat ${CMAKE_CURRENT_SOURCE_DIR}/vectors)
+
+# GCM negative controls (build-dir copies; the vendored files are never touched):
+#  - gcmEncryptExtIV128 first group, Count 0: Tag 25.. -> 35..; the runner must report it;
+#  - gcmDecrypt128 Count 0 of the first group with a non-empty PT (PT 28286a32...) turned into
+#    FAIL; the decrypt accepts it and the runner must report "FAIL vector was accepted".
+set(_gcm_corrupt_dir ${CMAKE_CURRENT_BINARY_DIR}/gcm_vectors_corrupted)
+file(COPY ${CMAKE_CURRENT_SOURCE_DIR}/vectors/gcmEncryptExtIV128.rsp
+          ${CMAKE_CURRENT_SOURCE_DIR}/vectors/gcmEncryptExtIV256.rsp
+          ${CMAKE_CURRENT_SOURCE_DIR}/vectors/gcmDecrypt128.rsp
+          ${CMAKE_CURRENT_SOURCE_DIR}/vectors/gcmDecrypt256.rsp
+     DESTINATION ${_gcm_corrupt_dir})
+file(READ ${_gcm_corrupt_dir}/gcmEncryptExtIV128.rsp _gcmenc)
+string(REPLACE "Tag = 250327c674aaf477aef2675748cf6971" "Tag = 350327c674aaf477aef2675748cf6971"
+       _gcmenc_bad "${_gcmenc}")
+if(_gcmenc_bad STREQUAL _gcmenc)
+  message(FATAL_ERROR "negative control: target vector not found in gcmEncryptExtIV128.rsp")
+endif()
+file(WRITE ${_gcm_corrupt_dir}/gcmEncryptExtIV128.rsp "${_gcmenc_bad}")
+file(READ ${_gcm_corrupt_dir}/gcmDecrypt128.rsp _gcmdec)
+string(REPLACE "PT = 28286a321293253c3e0aa2704a278032" "FAIL" _gcmdec_bad "${_gcmdec}")
+if(_gcmdec_bad STREQUAL _gcmdec)
+  message(FATAL_ERROR "negative control: target vector not found in gcmDecrypt128.rsp")
+endif()
+file(WRITE ${_gcm_corrupt_dir}/gcmDecrypt128.rsp "${_gcmdec_bad}")
+add_test(NAME gcm_kat_detects_corruption COMMAND gcm_kat ${_gcm_corrupt_dir})
+set_tests_properties(gcm_kat_detects_corruption PROPERTIES
+  PASS_REGULAR_EXPRESSION "Tag first diverging byte: index 0 \\(expected 35, actual 25\\)"
+  FAIL_REGULAR_EXPRESSION "AddressSanitizer|UndefinedBehaviorSanitizer|runtime error:")
+add_test(NAME gcm_kat_detects_accepted_fail COMMAND gcm_kat ${_gcm_corrupt_dir})
+set_tests_properties(gcm_kat_detects_accepted_fail PROPERTIES
+  PASS_REGULAR_EXPRESSION
+  "gcmDecrypt128\\.rsp \\[Keylen = 128, IVlen = 96, PTlen = 128, AADlen = 0, Taglen = 128\\] Count=0: FAIL vector was accepted"
+  FAIL_REGULAR_EXPRESSION "AddressSanitizer|UndefinedBehaviorSanitizer|runtime error:")
+
+# CMAC negative controls (build-dir copies; the vendored files are never touched):
+#  - CMACGenAES128 Count 0: Mac f266a187 -> 0266a187; the runner must report that divergence;
+#  - CMACVerAES128 Count 2 (the first Result = P case) turned into Result = F; verify accepts it
+#    and the runner must report "F vector was accepted".
+set(_cmac_corrupt_dir ${CMAKE_CURRENT_BINARY_DIR}/cmac_vectors_corrupted)
+file(COPY ${CMAKE_CURRENT_SOURCE_DIR}/vectors/CMACGenAES128.rsp
+          ${CMAKE_CURRENT_SOURCE_DIR}/vectors/CMACGenAES256.rsp
+          ${CMAKE_CURRENT_SOURCE_DIR}/vectors/CMACVerAES128.rsp
+          ${CMAKE_CURRENT_SOURCE_DIR}/vectors/CMACVerAES256.rsp
+     DESTINATION ${_cmac_corrupt_dir})
+file(READ ${_cmac_corrupt_dir}/CMACGenAES128.rsp _cmacgen)
+string(REPLACE "Mac = f266a187" "Mac = 0266a187" _cmacgen_bad "${_cmacgen}")
+if(_cmacgen_bad STREQUAL _cmacgen)
+  message(FATAL_ERROR "negative control: target vector not found in CMACGenAES128.rsp")
+endif()
+file(WRITE ${_cmac_corrupt_dir}/CMACGenAES128.rsp "${_cmacgen_bad}")
+file(READ ${_cmac_corrupt_dir}/CMACVerAES128.rsp _cmacver)
+string(REGEX REPLACE "(Mac = d4d7fcc5f979230f\r?\n)Result = P" "\\1Result = F" _cmacver_bad "${_cmacver}")
+if(_cmacver_bad STREQUAL _cmacver)
+  message(FATAL_ERROR "negative control: target vector not found in CMACVerAES128.rsp")
+endif()
+file(WRITE ${_cmac_corrupt_dir}/CMACVerAES128.rsp "${_cmacver_bad}")
+add_test(NAME cmac_kat_detects_corruption COMMAND cmac_kat ${_cmac_corrupt_dir})
+set_tests_properties(cmac_kat_detects_corruption PROPERTIES
+  PASS_REGULAR_EXPRESSION
+  "first diverging byte: index 0 \\(expected 02, actual f2\\)"
+  FAIL_REGULAR_EXPRESSION "AddressSanitizer|UndefinedBehaviorSanitizer|runtime error:")
+add_test(NAME cmac_kat_detects_accepted_fail COMMAND cmac_kat ${_cmac_corrupt_dir})
+set_tests_properties(cmac_kat_detects_accepted_fail PROPERTIES
+  PASS_REGULAR_EXPRESSION "CMACVerAES128\\.rsp Count=2: F vector was accepted"
+  FAIL_REGULAR_EXPRESSION "AddressSanitizer|UndefinedBehaviorSanitizer|runtime error:")
 
 # Negative control: proves the oracle CAN fail. A build-dir copy of the vectors has one expected
 # byte flipped (ECBGFSbox128 COUNT=0 ciphertext 03.. -> 13..; this hits the ENCRYPT expected value
@@ -72,7 +161,26 @@ endif()
 file(WRITE ${_corrupt_dir}/ECBGFSbox128.rsp "${_gfs_bad}")
 add_test(NAME fips197_kat_detects_corruption COMMAND fips197_kat ${_corrupt_dir})
 set_tests_properties(fips197_kat_detects_corruption PROPERTIES
-  PASS_REGULAR_EXPRESSION "first diverging byte: index 0 \\(expected 13, actual 03\\)")
+  PASS_REGULAR_EXPRESSION "first diverging byte: index 0 \\(expected 13, actual 03\\)"
+  FAIL_REGULAR_EXPRESSION "AddressSanitizer|UndefinedBehaviorSanitizer|runtime error:")
+
+# AES-256 negative control: a second build-dir copy flips ECBGFSbox256 COUNT=0's expected
+# ciphertext (5c.. -> 4c..). The runner must report that ENCRYPT divergence at byte 0, which proves
+# the 256-bit files are actually checked.
+set(_corrupt256_dir ${CMAKE_CURRENT_BINARY_DIR}/vectors_corrupted_256)
+file(COPY ${_rsp_files} DESTINATION ${_corrupt256_dir})
+file(READ ${_corrupt256_dir}/ECBGFSbox256.rsp _gfs256)
+string(REPLACE "CIPHERTEXT = 5c9d844ed46f9885085e5d6a4f94c7d7"
+               "CIPHERTEXT = 4c9d844ed46f9885085e5d6a4f94c7d7" _gfs256_bad "${_gfs256}")
+if(_gfs256_bad STREQUAL _gfs256)
+  message(FATAL_ERROR "negative control: target vector not found in ECBGFSbox256.rsp")
+endif()
+file(WRITE ${_corrupt256_dir}/ECBGFSbox256.rsp "${_gfs256_bad}")
+add_test(NAME fips197_kat_detects_corruption_256 COMMAND fips197_kat ${_corrupt256_dir})
+set_tests_properties(fips197_kat_detects_corruption_256 PROPERTIES
+  PASS_REGULAR_EXPRESSION
+  "first diverging byte: index 0 \\(expected 4c, actual 5c\\)"
+  FAIL_REGULAR_EXPRESSION "AddressSanitizer|UndefinedBehaviorSanitizer|runtime error:")
 
 # Negative control for kw_kat: a build-dir copy of the KW vectors has one expected byte flipped
 # (KW_AE_128 [PLAINTEXT LENGTH = 128] COUNT=0, C 03.. -> 13..). The runner must report that exact

@@ -9,8 +9,9 @@
 
 **Phase 2 — Key domain.** The plan is written (`docs/key-domain.md`): data/code seed split,
 byte-wise affine domain encoding folded into root v2, a masked AES core, handle refs, AES-GCM, KW
-under a KEK handle, and HDS1. Next: extend the `reference/` oracle with AES-256, GCM and CMAC plus
-their NIST vectors (key-domain §10, row 2.2), as the oracle comes before the code that uses it.
+under a KEK handle, and HDS1. The `reference/` oracle now covers AES-256, CMAC and GCM. Next: 2.3,
+the domain encoding E (data seed) and the masked AES-128/256 core, with the leak scan
+(key-domain §3, §5, §10 row 2.3). Crypto step: plan mode first.
 
 ## Milestones
 
@@ -38,7 +39,7 @@ their NIST vectors (key-domain §10, row 2.2), as the oracle comes before the co
 Each item is one PR; its oracle and negative control are in `docs/key-domain.md` §10.
 
 - [x] Key-domain plan (`docs/key-domain.md`; persistence, KW failure, ext. reference, scopes decided)
-- [ ] 2.2 Reference AES-256, GCM, CMAC in `reference/` + FIPS-197 C.3, AESAVS 256, CAVP GCM/CMAC
+- [x] 2.2 Reference AES-256, GCM, CMAC in `reference/` + FIPS-197 C.3, AESAVS 256, CAVP GCM/CMAC
 - [ ] 2.3 Domain encoding E (data seed) + masked AES-128/256 core, enc + dec, with leak scan
 - [ ] 2.4 Root format v2 (E on bytes 8..15); KW unwrap writes ê, raw path internal only
 - [ ] 2.5 Engine, handle table, `HDS_Key_Unwrap` (Model A `H ‖ k` envelope), usage, result codes
@@ -53,14 +54,14 @@ Each item is one PR; its oracle and negative control are in `docs/key-domain.md`
   (key-domain §4); it must never be reachable from JNI.
 - Mixing bijections: Phase 1 samples uniform GL(n,2); check whether Chow requires full-rank 4×4
   sub-blocks in MB (`docs/chow-math.md` §6) before Phase 5 hardening.
-- CAVP GCM vectors are large; confirm the vendored size is acceptable when 2.2 vendors them
-  (verbatim only; filtering happens in the runner).
 
 ## Latest numbers
 
 _(One line per metric, latest only. Filled in as things get measured.)_
 
-- Reference AES-128 KATs: FIPS-197 A.1/B/C.1 + AESAVS ECB GFSbox/KeySbox/VarKey/VarTxt (568 AESAVS cases) — all pass in CI (ASan/UBSan); negative control confirms a flipped byte is caught
+- Reference AES-128/256 KATs: FIPS-197 A.1/A.3/B/C.1/C.3 + AESAVS ECB GFSbox/KeySbox/VarKey/VarTxt 128 (568) and 256 (810) — all pass in CI (ASan/UBSan, run 46968015997); 2 negative controls caught
+- Reference AES-CMAC: SP 800-38B App. D.1/D.3 + CAVP CMACGenAES128/256 (192) + CMACVerAES128/256 (480, 384 F rejected) — all pass in CI (run 46968015997); 2 negative controls caught
+- Reference AES-GCM: CAVP gcmEncryptExtIV128/256 (15,750) + gcmDecrypt128/256 (15,750, 7,930 FAIL rejected and zeroed), every IV/tag length, none skipped — all pass in CI (run 46968015997); 2 negative controls caught
 - Reference AES-KW: RFC 3394 §4.1 + CAVP SP 800-38F KW_AE_128 (500) + KW_AD_128 (500, 100 FAIL) — all pass in CI (run 46933808194); 2 negative controls caught (wrong C, accepted FAIL); vector files SHA-256-pinned at configure
 - White-box AES-KW unwrap (host, ASan/UBSan): RFC 3394 §4.1 (stages A/B/C × 3 seeds + emit-c) + CAVP KW_AD_128 500/500 (400 P, 100 FAIL rejected and zeroed) + round-trip vs reference KW, 102 keys × 6 lengths with bit-flip rejection — all pass in CI (run 46933808194); 5 negative controls caught
 - Chow generator (JVM, stage C): FIPS-197 A.1/C.1 + CAVP HMAC_DRBG SHA-256 (240) + AESAVS DECRYPT (284) + 10,200-block differential vs JDK AES — all pass in CI; 3 negative controls caught

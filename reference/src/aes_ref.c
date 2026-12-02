@@ -95,11 +95,10 @@ int aes_ref_init(aes_ref_ctx *ctx, const uint8_t *key, size_t key_len)
         return -1;
     }
     /*
-     * Only AES-128 is implemented. AES-192/256 need Nk = 6/8 and, for Nk > 6, the extra
-     * "i mod Nk == 4 -> SubWord" step. That step is deliberately absent and gets added together
-     * with its vectors, so that no untested path exists.
+     * AES-128 (Nk = 4) and AES-256 (Nk = 8). AES-192 (Nk = 6) is rejected: Hades has no use for
+     * it, and no vectors for it are vendored, so no untested path exists.
      */
-    if (key_len != 16) {
+    if (key_len != 16 && key_len != 32) {
         return -1;
     }
     nk = (int)(key_len / 4);
@@ -114,6 +113,8 @@ int aes_ref_init(aes_ref_ctx *ctx, const uint8_t *key, size_t key_len)
         if (i % nk == 0) {
             temp = sub_word(rot_word(temp)) ^ ((uint32_t)rc << 24);
             rc = xtime(rc);
+        } else if (nk > 6 && i % nk == 4) { /* §5.2, Nk = 8 only */
+            temp = sub_word(temp);
         }
         ctx->w[i] = ctx->w[i - nk] ^ temp;
     }

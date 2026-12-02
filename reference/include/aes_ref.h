@@ -10,8 +10,7 @@
  *   - the S-box lookups are NOT constant-time (key-dependent memory access);
  *   - the expanded key sits in the clear in aes_ref_ctx.
  *
- * Scope: AES-128 only for now. The context and key schedule are parameterized by Nk/Nr so that
- * AES-256 can be added later (together with its vectors) without changing this API.
+ * Scope: AES-128 and AES-256 (FIPS-197 §5.2, Nk = 4 / 8). AES-192 is rejected.
  */
 #ifndef HADES_AES_REF_H
 #define HADES_AES_REF_H
@@ -29,10 +28,10 @@ extern "C" {
 typedef struct {
     /* Expanded key as FIPS-197 words: w[i] = (b0 << 24) | (b1 << 16) | (b2 << 8) | b3. */
     uint32_t w[4 * (AES_REF_MAX_ROUNDS + 1)];
-    int nr; /* number of rounds (10 for AES-128) */
+    int nr; /* number of rounds (10 for AES-128, 14 for AES-256) */
 } aes_ref_ctx;
 
-/* Expands `key`. Returns 0 on success, -1 if key_len is unsupported (only 16 for now). */
+/* Expands `key`. Returns 0 on success, -1 if key_len is unsupported (only 16 and 32). */
 int aes_ref_init(aes_ref_ctx *ctx, const uint8_t *key, size_t key_len);
 
 /* FIPS-197 §5.1 Cipher. `in` and `out` may alias. */

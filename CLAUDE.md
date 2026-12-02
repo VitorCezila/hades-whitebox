@@ -161,8 +161,9 @@ harden → product.
 # build (Android: app + hades AAR incl. native .so)
 ./gradlew assemble
 
-# vector tests (correctness) — reference AES vs FIPS-197 + NIST AESAVS, reference AES-KW vs
-# RFC 3394 §4.1 + NIST CAVP KW_AE/AD_128; host-only, no SDK/NDK
+# vector tests (correctness) — reference AES-128/256 vs FIPS-197 + NIST AESAVS, reference AES-KW
+# vs RFC 3394 §4.1 + NIST CAVP KW_AE/AD_128, reference CMAC vs SP 800-38B App. D + CAVP CMACGen/Ver,
+# reference GCM vs CAVP gcmEncryptExtIV/gcmDecrypt (128/256); host-only, no SDK/NDK
 cmake -S reference -B build/reference            # CI adds: -DCMAKE_BUILD_TYPE=Debug -DHADES_REF_SANITIZE=ON
 cmake --build build/reference
 ctest --test-dir build/reference --output-on-failure
