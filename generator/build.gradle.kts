@@ -25,7 +25,7 @@ dependencies {
 // only — never a real key or seed.
 val exportTestBlobs by tasks.registering(JavaExec::class) {
     group = "verification"
-    description = "Writes example-key blobs (C.1 stages A/B/C + the chow-math §11 differential set) for the C runtime tests."
+    description = "Writes example-key blobs (C.1 stages A/B/C, the chow-math §11 differential set, the CAVP KW_AD_128 key set) for the C runtime tests."
     val outDir = layout.buildDirectory.dir("test-blobs")
     val aesavsDir = rootProject.file("reference/vectors")
     classpath = sourceSets["test"].runtimeClasspath
