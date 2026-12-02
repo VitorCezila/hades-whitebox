@@ -38,6 +38,10 @@ foreach(_pin
     "CMACGenAES256.rsp=b7bbc0e72324efa5155b33c525850e967abf4cea2a078089262bf628a96bc0ea"
     "CMACVerAES128.rsp=8c8e0f065f893aede1f465a4bb3219b15b90e2f65efb8e0049b9987055b18b65"
     "CMACVerAES256.rsp=d6e1fd72aa32d188bfcaba1afeaa018f6757fb384af17f10823b787889d79a05"
+    "gcmEncryptExtIV128.rsp=30156236f768b0d81e58a3e5bd3bd79ce294cf9ef0ba0a84cf7b869c89ebd9fd"
+    "gcmEncryptExtIV256.rsp=4448b4998c3f58cd9f5542ddf7c573189a721ff3d3ac24cd5177bb4910a787f8"
+    "gcmDecrypt128.rsp=0d1f98d0c9e176ede1f3e85484dd13de92c3436ca97df378ec3481e04c19a732"
+    "gcmDecrypt256.rsp=ed318735a517d5a85c82d2846c23dcf56e57a352fb0f0a163d9e7617a7bd12ad"
     "KW_AD_128.txt=45af11e9bcbbace141a46c014bde3eb872f666e48dcb0298201f0f47926304e4"
     "KW_AE_128.txt=ede25239dc6c6e6d045e35783bca1c46b93630272980ba3eea8eaaf3216203d3")
   string(REPLACE "=" ";" _pin "${_pin}")
@@ -49,7 +53,7 @@ foreach(_pin
   endif()
 endforeach()
 
-add_library(hades_aes_ref STATIC src/aes_ref.c src/kw_ref.c src/cmac_ref.c)
+add_library(hades_aes_ref STATIC src/aes_ref.c src/kw_ref.c src/cmac_ref.c src/gcm_ref.c)
 target_include_directories(hades_aes_ref PUBLIC include)
 
 add_executable(fips197_kat test/kat_main.c)
@@ -65,10 +69,49 @@ add_executable(cmac_kat test/cmac_kat.c test/rsp_reader.c)
 target_include_directories(cmac_kat PRIVATE test)
 target_link_libraries(cmac_kat PRIVATE hades_aes_ref)
 
+# Reference AES-GCM (SP 800-38D) vs NIST CAVP gcmEncryptExtIV / gcmDecrypt 128/256.
+add_executable(gcm_kat test/gcm_kat.c test/rsp_reader.c)
+target_include_directories(gcm_kat PRIVATE test)
+target_link_libraries(gcm_kat PRIVATE hades_aes_ref)
+
 enable_testing()
 add_test(NAME fips197_kat COMMAND fips197_kat ${CMAKE_CURRENT_SOURCE_DIR}/vectors)
 add_test(NAME kw_kat COMMAND kw_kat ${CMAKE_CURRENT_SOURCE_DIR}/vectors)
 add_test(NAME cmac_kat COMMAND cmac_kat ${CMAKE_CURRENT_SOURCE_DIR}/vectors)
+add_test(NAME gcm_kat COMMAND gcm_kat ${CMAKE_CURRENT_SOURCE_DIR}/vectors)
+
+# GCM negative controls (build-dir copies; the vendored files are never touched):
+#  - gcmEncryptExtIV128 first group, Count 0: Tag 25.. -> 35..; the runner must report it;
+#  - gcmDecrypt128 Count 0 of the first group with a non-empty PT (PT 28286a32...) turned into
+#    FAIL; the decrypt accepts it and the runner must report "FAIL vector was accepted".
+set(_gcm_corrupt_dir ${CMAKE_CURRENT_BINARY_DIR}/gcm_vectors_corrupted)
+file(COPY ${CMAKE_CURRENT_SOURCE_DIR}/vectors/gcmEncryptExtIV128.rsp
+          ${CMAKE_CURRENT_SOURCE_DIR}/vectors/gcmEncryptExtIV256.rsp
+          ${CMAKE_CURRENT_SOURCE_DIR}/vectors/gcmDecrypt128.rsp
+          ${CMAKE_CURRENT_SOURCE_DIR}/vectors/gcmDecrypt256.rsp
+     DESTINATION ${_gcm_corrupt_dir})
+file(READ ${_gcm_corrupt_dir}/gcmEncryptExtIV128.rsp _gcmenc)
+string(REPLACE "Tag = 250327c674aaf477aef2675748cf6971" "Tag = 350327c674aaf477aef2675748cf6971"
+       _gcmenc_bad "${_gcmenc}")
+if(_gcmenc_bad STREQUAL _gcmenc)
+  message(FATAL_ERROR "negative control: target vector not found in gcmEncryptExtIV128.rsp")
+endif()
+file(WRITE ${_gcm_corrupt_dir}/gcmEncryptExtIV128.rsp "${_gcmenc_bad}")
+file(READ ${_gcm_corrupt_dir}/gcmDecrypt128.rsp _gcmdec)
+string(REPLACE "PT = 28286a321293253c3e0aa2704a278032" "FAIL" _gcmdec_bad "${_gcmdec}")
+if(_gcmdec_bad STREQUAL _gcmdec)
+  message(FATAL_ERROR "negative control: target vector not found in gcmDecrypt128.rsp")
+endif()
+file(WRITE ${_gcm_corrupt_dir}/gcmDecrypt128.rsp "${_gcmdec_bad}")
+add_test(NAME gcm_kat_detects_corruption COMMAND gcm_kat ${_gcm_corrupt_dir})
+set_tests_properties(gcm_kat_detects_corruption PROPERTIES
+  PASS_REGULAR_EXPRESSION "Tag first diverging byte: index 0 \\(expected 35, actual 25\\)"
+  FAIL_REGULAR_EXPRESSION "AddressSanitizer|UndefinedBehaviorSanitizer|runtime error:")
+add_test(NAME gcm_kat_detects_accepted_fail COMMAND gcm_kat ${_gcm_corrupt_dir})
+set_tests_properties(gcm_kat_detects_accepted_fail PROPERTIES
+  PASS_REGULAR_EXPRESSION
+  "gcmDecrypt128\\.rsp \\[Keylen = 128, IVlen = 96, PTlen = 128, AADlen = 0, Taglen = 128\\] Count=0: FAIL vector was accepted"
+  FAIL_REGULAR_EXPRESSION "AddressSanitizer|UndefinedBehaviorSanitizer|runtime error:")
 
 # CMAC negative controls (build-dir copies; the vendored files are never touched):
 #  - CMACGenAES128 Count 0: Mac f266a187 -> 0266a187; the runner must report that divergence;
