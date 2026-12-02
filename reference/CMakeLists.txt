@@ -23,6 +23,24 @@ if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
   endif()
 endif()
 
+# The vendored vectors are pinned: an edited file stops the configure, not just review
+# (hashes from reference/vectors/README.md).
+foreach(_pin
+    "ECBGFSbox128.rsp=62f17126e870b9700234cc5b592b5bb50b295320b9844f341ee58a33eae735e6"
+    "ECBKeySbox128.rsp=f23ae1259a894fcabe955c42904e0d09394dceb17b8a3dc150767fa2a6482aa7"
+    "ECBVarKey128.rsp=81ce3d0f80b57c4cfcacdde88e2ff9bc609050a1d80a0beb92fda30acdd98598"
+    "ECBVarTxt128.rsp=447001742e5576da2213888f2187258bdd07c120106792c509786d46da2464f1"
+    "KW_AD_128.txt=45af11e9bcbbace141a46c014bde3eb872f666e48dcb0298201f0f47926304e4"
+    "KW_AE_128.txt=ede25239dc6c6e6d045e35783bca1c46b93630272980ba3eea8eaaf3216203d3")
+  string(REPLACE "=" ";" _pin "${_pin}")
+  list(GET _pin 0 _vf)
+  list(GET _pin 1 _vh)
+  file(SHA256 ${CMAKE_CURRENT_SOURCE_DIR}/vectors/${_vf} _actual)
+  if(NOT _actual STREQUAL _vh)
+    message(FATAL_ERROR "reference/vectors/${_vf}: SHA-256 ${_actual} does not match the pinned ${_vh}")
+  endif()
+endforeach()
+
 add_library(hades_aes_ref STATIC src/aes_ref.c src/kw_ref.c)
 target_include_directories(hades_aes_ref PUBLIC include)
 
@@ -73,4 +91,21 @@ add_test(NAME kw_kat_detects_corruption COMMAND kw_kat ${_kw_corrupt_dir})
 set_tests_properties(kw_kat_detects_corruption PROPERTIES
   PASS_REGULAR_EXPRESSION
   "KW_AE_128\\.txt \\[PLAINTEXT LENGTH = 128\\] COUNT=0: first diverging byte: index 0 \\(expected 13, actual 03\\)"
+  FAIL_REGULAR_EXPRESSION "AddressSanitizer|UndefinedBehaviorSanitizer|runtime error:")
+
+# Second KW negative control: proves the FAIL check CAN fail. A build-dir copy of KW_AD_128 turns
+# a valid case ([PLAINTEXT LENGTH = 128] COUNT=0) into an expected FAIL; the unwrap accepts it and
+# the runner must report exactly that.
+set(_kw_failctl_dir ${CMAKE_CURRENT_BINARY_DIR}/kw_vectors_fail_control)
+file(COPY ${CMAKE_CURRENT_SOURCE_DIR}/vectors/KW_AE_128.txt ${CMAKE_CURRENT_SOURCE_DIR}/vectors/KW_AD_128.txt DESTINATION ${_kw_failctl_dir})
+file(READ ${_kw_failctl_dir}/KW_AD_128.txt _kwad)
+string(REPLACE "P = 9c4e675277a3bdc3a071048b327a011e" "FAIL" _kwad_bad "${_kwad}")
+if(_kwad_bad STREQUAL _kwad)
+  message(FATAL_ERROR "negative control: target vector not found in KW_AD_128.txt")
+endif()
+file(WRITE ${_kw_failctl_dir}/KW_AD_128.txt "${_kwad_bad}")
+add_test(NAME kw_kat_detects_accepted_fail COMMAND kw_kat ${_kw_failctl_dir})
+set_tests_properties(kw_kat_detects_accepted_fail PROPERTIES
+  PASS_REGULAR_EXPRESSION
+  "KW_AD_128\\.txt \\[PLAINTEXT LENGTH = 128\\] COUNT=0: FAIL vector was accepted"
   FAIL_REGULAR_EXPRESSION "AddressSanitizer|UndefinedBehaviorSanitizer|runtime error:")

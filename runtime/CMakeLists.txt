@@ -108,3 +108,20 @@ set_tests_properties(kw_detects_corrupt_vector PROPERTIES
   PASS_REGULAR_EXPRESSION
   "KW_AD_128\\.txt \\[PLAINTEXT LENGTH = 128\\] COUNT=0: first diverging byte: index 0 \\(expected 8c, actual 9c\\)"
   FAIL_REGULAR_EXPRESSION "AddressSanitizer|UndefinedBehaviorSanitizer|runtime error:")
+
+# kw_test N5: proves the FAIL check CAN fail. A build-dir copy of KW_AD_128 turns a valid case
+# ([PLAINTEXT LENGTH = 128] COUNT=0) into an expected FAIL; the white-box unwrap accepts it and
+# the runner must report exactly that.
+set(_kw_failctl_dir ${CMAKE_CURRENT_BINARY_DIR}/kw_vectors_fail_control)
+file(COPY ${_ref_dir}/vectors/KW_AD_128.txt DESTINATION ${_kw_failctl_dir})
+file(READ ${_kw_failctl_dir}/KW_AD_128.txt _kwad)
+string(REPLACE "P = 9c4e675277a3bdc3a071048b327a011e" "FAIL" _kwad_bad "${_kwad}")
+if(_kwad_bad STREQUAL _kwad)
+  message(FATAL_ERROR "negative control: target vector not found in KW_AD_128.txt")
+endif()
+file(WRITE ${_kw_failctl_dir}/KW_AD_128.txt "${_kwad_bad}")
+add_test(NAME kw_detects_accepted_fail COMMAND kw_test ${HADES_TEST_BLOB_DIR} ${_kw_failctl_dir})
+set_tests_properties(kw_detects_accepted_fail PROPERTIES
+  PASS_REGULAR_EXPRESSION
+  "KW_AD_128\\.txt \\[PLAINTEXT LENGTH = 128\\] COUNT=0: FAIL vector was accepted"
+  FAIL_REGULAR_EXPRESSION "AddressSanitizer|UndefinedBehaviorSanitizer|runtime error:")

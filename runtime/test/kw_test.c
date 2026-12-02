@@ -19,7 +19,8 @@
  *   N1 a root with round-1 TyiTable column 0 corrupted fails RFC 3394 §4.1;
  *   N2 RFC 3394 §4.1 under a root for another key (diff/ random key #0) is rejected;
  *   N3 a wrap under random key #1 unwrapped by the root of random key #0 is detected;
- *   N4 (CMake) a build-dir copy of KW_AD_128 with one expected byte flipped must be reported.
+ *   N4 (CMake) a build-dir copy of KW_AD_128 with one expected byte flipped must be reported;
+ *   N5 (CMake) a build-dir copy that marks a valid case as FAIL must be reported as accepted.
  *
  * All keys are public test keys (RFC 3394, NIST CAVP, public-seed test DRBG). Keys are never
  * printed.

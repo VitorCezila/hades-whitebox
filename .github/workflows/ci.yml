@@ -39,7 +39,7 @@ jobs:
         run: |
           cmake -S reference -B build/reference -DCMAKE_BUILD_TYPE=Debug -DHADES_REF_SANITIZE=ON
           cmake --build build/reference
-          ctest --test-dir build/reference --output-on-failure
+          ctest --test-dir build/reference --output-on-failure --verbose
 
       - name: Set up JDK
         uses: actions/setup-java@v6
