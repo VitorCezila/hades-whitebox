@@ -3,7 +3,7 @@
 White-box cryptography library for Android. This document is the source of truth for the project;
 `CLAUDE.md` and the code defer to it.
 
-_Last updated: 2026-12-01_
+_Last updated: 2026-12-02_
 
 ---
 
@@ -166,6 +166,21 @@ key directly in encoded form.
 A key carries its permitted operations: an `unwrap` key cannot be used for `decrypt`, which keeps
 the app from becoming a generic oracle.
 
+### Export scope
+
+`wrap` takes an explicit scope, so the caller states how long and where the exported blob must
+stay valid:
+
+| Scope | Valid across | Use |
+| --- | --- | --- |
+| `SESSION` | The same process only; bound to a per-process secret, never persisted | Handing a key between engines/threads |
+| `PERSISTENT` | Restarts and reboots, same app | Keys the app stores on disk |
+| `DEVICE` | Restarts, same app **and** same device | `bindToDevice` (combined with an Android Keystore key) |
+
+A blob carries its format version. Importing an older-version `PERSISTENT` blob returns a distinct
+"needs upgrade" result, and an explicit upgrade call re-encodes it inside the protected domain
+(never through plaintext). See §11 for the open question on persistence across builds.
+
 ---
 
 ## 6. Public API
@@ -196,6 +211,13 @@ session.close()                                  // zeroizes the native memory
 - Usage errors (closed handle, operation not permitted) throw; detected tampering does **not**
   throw anything (see Protections).
 - Single-thread per instance; the app creates one instance per thread if needed.
+- No raw mode that turns the library into a block oracle: ECB is not exposed to apps, and padding
+  is never done on the Kotlin side.
+- For AEAD encryption the native side generates the IV; the caller cannot choose one.
+- Key material never crosses the Kotlin heap: no `ByteArray` parameter carries a key in the clear,
+  including configuration keys.
+- Every native buffer that held plaintext or intermediate key state is zeroized before release, on
+  success and on error paths alike.
 
 ### Internal C API
 
@@ -209,6 +231,23 @@ HDS_Result HDS_Cipher_Decrypt(HDS_Key*, HDS_CipherParams*, const uint8_t* in, si
 HDS_Result HDS_Key_Wrap(HDS_Key* key, HDS_Key* kek, uint8_t* out, size_t* out_len);
 void       HDS_Key_Release(HDS_Key*);
 ```
+
+Hardening rules for the internal API:
+
+- **Diversified result codes.** `HDS_Result` values and every enum (algorithm, key type, usage,
+  scope) are random 32-bit constants drawn from the build seed, with a minimum pairwise Hamming
+  distance (target ≥ 12). A single bit flip or a skipped `cmp r0, #0` cannot turn a failure into
+  success, and no constant is shared between two apps to search for. The generator emits them as a
+  header; code compares only against the named constant, never against zero.
+- **Diversified symbols.** The generator emits a per-build header that renames every non-static
+  symbol to a seed-derived name, and the `.so` exports only `JNI_OnLoad`: natives are bound with
+  `RegisterNatives`, so no `Java_<package>_<class>_<method>` symbol names the API.
+- **Handles are not pointers.** Kotlin holds an opaque index into a native handle table, checked
+  together with a generation counter; a closed, forged or stale handle is a usage error, never a
+  dereference. There is no getter for the native value.
+- **No plaintext helpers in any shipped artifact.** Test-only code that reads a key back in the
+  clear lives in a host-only test target and is never compiled into the AAR, debug variant
+  included.
 
 ---
 
@@ -243,7 +282,8 @@ contain the performance cost.
 | Masking | DCA | Intermediate values split into random shares, dummy rounds, operation order varied per run |
 | Redundancy | DFA | Duplicated computation of the last rounds; divergence contaminates the output |
 | Binary obfuscation | Static reverse engineering | Control-flow flattening and opaque predicates (O-LLVM fork), encrypted strings, stripped symbols |
-| Self-check on load | Patching the `.so` | HMAC-SHA-256 over code and read-only data plus KATs for each algorithm |
+| Self-check on load | Patching the `.so` | HMAC-SHA-256 over code and read-only data plus KATs for each algorithm; the expected MAC is written into the linked `.so` by a post-link step of the Gradle plugin (it cannot exist before linking) |
+| Diversified constants | Fault injection and patching of checks; cross-app signatures | Seed-derived result codes and enums with high Hamming distance; seed-derived symbol names (§6) |
 | Anti-instrumentation | Frida, debugger | Detection of `ptrace` and of trampolines in the library's functions |
 | `bindToDevice` | Library copied to another device | External encoding combined with an Android Keystore key |
 
@@ -251,6 +291,11 @@ contain the performance cost.
 throw a `TamperDetectedException` (that would show the attacker where the check is). Instead it
 produces incorrect results non-deterministically. The developer validates with known inputs in
 tests; in production, a tampered device simply cannot decrypt.
+
+**Secure by default.** Every protection above is on in the default configuration; turning one off
+is an explicit, visible opt-out in the Gradle DSL. Each published attack report states the exact
+configuration it measured. Only release builds of the runtime are ever published; a logging or
+debug variant of the `.so` is never distributed.
 
 ---
 
@@ -315,7 +360,16 @@ before hardening on purpose, so that each countermeasure has a before/after numb
 - **Code lifting is not solved by WBC.** Only `bindToDevice` with the Keystore truly mitigates it;
   without secure hardware, the risk remains.
 - **Performance.** Chow's tables and masking make the cipher much slower than native AES. Measure
-  early to decide what stays only in the root.
+  early to decide what stays only in the root. Consider a per-operation profile (e.g. `FAST` vs
+  `HARDENED`, i.e. unmasked vs masked path) so bulk data does not pay the full cost; each profile
+  gets its own attack-cost number.
+- **Persistence vs per-build diversification.** If the blob encoding changes every build, a
+  `PERSISTENT` key stored by the app becomes unreadable after an app update. Options: (a) split the
+  seed into a stable per-app *data seed* (blob encoding) and a per-build *code seed* (tables,
+  symbols, constants); (b) keep one seed and ship an upgrade path that re-encodes old blobs inside
+  the protected domain, which requires the new build to carry the old decoding; (c) declare
+  persisted keys re-provisioned from the backend after each update. Decide before Phase 2 freezes
+  the blob format.
 - **APK size.** Hundreds of KB per static key; set a limit on embedded keys.
 - **Obfuscation maintenance.** An O-LLVM fork has to track the NDK; weigh the cost of maintaining
   that in a solo project.
