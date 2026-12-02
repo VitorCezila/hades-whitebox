@@ -17,6 +17,17 @@ object ExampleSeeds {
     val ALL = listOf(EXAMPLE_SEED_1, EXAMPLE_SEED_2, EXAMPLE_SEED_3)
 }
 
+/**
+ * Example DATA seeds (docs/key-domain.md §1) for tests ONLY (CLAUDE.md §2): fixed, public, never
+ * used for a real build. Distinct from ExampleSeeds, which play the code-seed role.
+ */
+object ExampleDataSeeds {
+    val EXAMPLE_DATA_SEED_1: ByteArray = ByteArray(32) { (0xd0 + it).toByte() }
+    val EXAMPLE_DATA_SEED_2: ByteArray = ByteArray(32) { (0x5a xor (3 * it)).toByte() }
+    val EXAMPLE_DATA_SEED_3: ByteArray = ByteArray(32) { (0x81 + 11 * it).toByte() }
+    val ALL = listOf(EXAMPLE_DATA_SEED_1, EXAMPLE_DATA_SEED_2, EXAMPLE_DATA_SEED_3)
+}
+
 /** Minimal CAVP .rsp parser: sections of `[k = v]` headers followed by `COUNT = n` records. */
 object Rsp {
     class Record(val section: Map<String, String>, val fields: List<Pair<String, String>>) {

@@ -63,9 +63,15 @@ internal class DrbgStream(private val drbg: HmacDrbg) {
         val PERSONALIZATION: ByteArray = "hades/chow-root/v1".toByteArray(Charsets.US_ASCII)
 
         /** docs/chow-math.md §10: entropy = 32-byte seed, empty nonce, fixed personalization. */
-        fun fromSeed(seed: ByteArray): DrbgStream {
+        fun fromSeed(seed: ByteArray): DrbgStream = fromSeed(seed, PERSONALIZATION)
+
+        /**
+         * Same instantiation with another personalization string (e.g. the data-seed streams of
+         * docs/key-domain.md §3, §9).
+         */
+        fun fromSeed(seed: ByteArray, personalization: ByteArray): DrbgStream {
             require(seed.size == 32) { "seed must be 32 bytes" }
-            return DrbgStream(HmacDrbg(seed, ByteArray(0), PERSONALIZATION))
+            return DrbgStream(HmacDrbg(seed, ByteArray(0), personalization))
         }
     }
 }
