@@ -30,6 +30,10 @@ foreach(_pin
     "ECBKeySbox128.rsp=f23ae1259a894fcabe955c42904e0d09394dceb17b8a3dc150767fa2a6482aa7"
     "ECBVarKey128.rsp=81ce3d0f80b57c4cfcacdde88e2ff9bc609050a1d80a0beb92fda30acdd98598"
     "ECBVarTxt128.rsp=447001742e5576da2213888f2187258bdd07c120106792c509786d46da2464f1"
+    "ECBGFSbox256.rsp=6b0800d4d666d57abaaa4ede64c9dbdbf5ab2239a13adcac5ce516516dedf526"
+    "ECBKeySbox256.rsp=010a648bfc725f0ea2bd6e9892c88498cd71d805bac84c3f93199e1d919aba03"
+    "ECBVarKey256.rsp=41026476e854b2e941804726300da7222c5f7ee5b28490a1e52c4ebfbb9dfc11"
+    "ECBVarTxt256.rsp=0be3b50f6b3e28e34e16f72d1acbcea4e3c240d725a32b30917b9e560e8ef24e"
     "KW_AD_128.txt=45af11e9bcbbace141a46c014bde3eb872f666e48dcb0298201f0f47926304e4"
     "KW_AE_128.txt=ede25239dc6c6e6d045e35783bca1c46b93630272980ba3eea8eaaf3216203d3")
   string(REPLACE "=" ";" _pin "${_pin}")
@@ -73,6 +77,24 @@ file(WRITE ${_corrupt_dir}/ECBGFSbox128.rsp "${_gfs_bad}")
 add_test(NAME fips197_kat_detects_corruption COMMAND fips197_kat ${_corrupt_dir})
 set_tests_properties(fips197_kat_detects_corruption PROPERTIES
   PASS_REGULAR_EXPRESSION "first diverging byte: index 0 \\(expected 13, actual 03\\)")
+
+# AES-256 negative control: a second build-dir copy flips ECBGFSbox256 COUNT=0's expected
+# ciphertext (5c.. -> 4c..). The runner must report that ENCRYPT divergence at byte 0, which proves
+# the 256-bit files are actually checked.
+set(_corrupt256_dir ${CMAKE_CURRENT_BINARY_DIR}/vectors_corrupted_256)
+file(COPY ${_rsp_files} DESTINATION ${_corrupt256_dir})
+file(READ ${_corrupt256_dir}/ECBGFSbox256.rsp _gfs256)
+string(REPLACE "CIPHERTEXT = 5c9d844ed46f9885085e5d6a4f94c7d7"
+               "CIPHERTEXT = 4c9d844ed46f9885085e5d6a4f94c7d7" _gfs256_bad "${_gfs256}")
+if(_gfs256_bad STREQUAL _gfs256)
+  message(FATAL_ERROR "negative control: target vector not found in ECBGFSbox256.rsp")
+endif()
+file(WRITE ${_corrupt256_dir}/ECBGFSbox256.rsp "${_gfs256_bad}")
+add_test(NAME fips197_kat_detects_corruption_256 COMMAND fips197_kat ${_corrupt256_dir})
+set_tests_properties(fips197_kat_detects_corruption_256 PROPERTIES
+  PASS_REGULAR_EXPRESSION
+  "first diverging byte: index 0 \\(expected 4c, actual 5c\\)"
+  FAIL_REGULAR_EXPRESSION "AddressSanitizer|UndefinedBehaviorSanitizer|runtime error:")
 
 # Negative control for kw_kat: a build-dir copy of the KW vectors has one expected byte flipped
 # (KW_AE_128 [PLAINTEXT LENGTH = 128] COUNT=0, C 03.. -> 13..). The runner must report that exact

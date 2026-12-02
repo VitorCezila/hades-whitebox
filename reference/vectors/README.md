@@ -4,7 +4,7 @@ All keys in this directory are **public NIST example/test keys**, not secrets. T
 check the reference AES and AES-KW (and, through them, the white-box root) against published
 known answers.
 
-## AESAVS known-answer tests (AES-128, ECB)
+## AESAVS known-answer tests (AES-128 and AES-256, ECB)
 
 Copied **verbatim and unmodified** (CRLF line endings preserved; see `.gitattributes`) from the NIST
 CAVP archive:
@@ -19,6 +19,13 @@ CAVP archive:
 | `ECBKeySbox128.rsp` | `f23ae1259a894fcabe955c42904e0d09394dceb17b8a3dc150767fa2a6482aa7` | 21 + 21 |
 | `ECBVarKey128.rsp`  | `81ce3d0f80b57c4cfcacdde88e2ff9bc609050a1d80a0beb92fda30acdd98598` | 128 + 128 |
 | `ECBVarTxt128.rsp`  | `447001742e5576da2213888f2187258bdd07c120106792c509786d46da2464f1` | 128 + 128 |
+| `ECBGFSbox256.rsp`  | `6b0800d4d666d57abaaa4ede64c9dbdbf5ab2239a13adcac5ce516516dedf526` | 5 + 5 |
+| `ECBKeySbox256.rsp` | `010a648bfc725f0ea2bd6e9892c88498cd71d805bac84c3f93199e1d919aba03` | 16 + 16 |
+| `ECBVarKey256.rsp`  | `41026476e854b2e941804726300da7222c5f7ee5b28490a1e52c4ebfbb9dfc11` | 256 + 256 |
+| `ECBVarTxt256.rsp`  | `0be3b50f6b3e28e34e16f72d1acbcea4e3c240d725a32b30917b9e560e8ef24e` | 128 + 128 |
+
+The 256-bit files come from the same `KAT_AES.zip` (archive hash re-checked 2026-12-02). AES-192 is
+not vendored: the reference rejects 24-byte keys.
 
 Verify: `sha256sum reference/vectors/*.rsp`. **Never edit these files.** If a vector fails, the
 implementation is wrong (CLAUDE.md §2).
@@ -51,10 +58,11 @@ transcribed with its citation into `reference/test/kw_kat.c` and `runtime/test/k
 
 Transcribed into `reference/test/fips197_appendix.h`, with section citations:
 
-- Appendix A.1 (key expansion, all 44 words) and Appendix B (cipher example): FIPS 197-upd1 (2023),
+- Appendix A.1 (128-bit key expansion, all 44 words), A.3 (256-bit key expansion, all 60 words)
+  and Appendix B (cipher example): FIPS 197-upd1 (2023),
   <https://nvlpubs.nist.gov/nistpubs/FIPS/NIST.FIPS.197-upd1.pdf>,
   SHA-256 `62c86eb567f13edb8f71826e985da870b04ef6381634f303cdb16e84d47becd1`.
-- Appendix C.1 (AES-128 example vector): original FIPS 197 (2001). upd1 removed it in favour of a
+- Appendix C.1 (AES-128) and C.3 (AES-256) example vectors: original FIPS 197 (2001). upd1 removed it in favour of a
   link to the CSRC example values. Source:
   <https://csrc.nist.gov/files/pubs/fips/197/final/docs/fips-197.pdf>,
   SHA-256 `89c6da9e6cb81ffb7c115752b789ff3dc205acb2b13d6a36ff55acc79e87f61e`.
