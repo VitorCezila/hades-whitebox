@@ -1,0 +1,277 @@
+/*
+ * root_test.c — host correctness tests for the C Chow root (hds_root), against two oracles:
+ *   - FIPS-197 (2001) Appendix C.1: 69c4e0d8…c55a decrypts to 00112233…eeff under key 000102…0f;
+ *   - the reference AES (reference/, aes_ref_decrypt_block) on pseudo-random ciphertexts.
+ *
+ * Blobs come from `./gradlew :generator:exportTestBlobs` (C.1 PUBLISHED EXAMPLE KEY, example seeds
+ * only). argv[1] is that directory. The stage C / seed 1 blob is also linked in as C source
+ * (hades_test_blob) to cover the --emit-c hand-off.
+ *
+ * Negative controls (each must make its check fail, proving the check can fail):
+ *   N1 a flipped bit in the round-1 TyiTable entry the C.1 block reads breaks C.1;
+ *   N2 every corrupted header field is rejected by hds_root_init;
+ *   N3 the differential against a WRONG reference key reports a mismatch.
+ *
+ * Scope: the C.1 key only. The multi-key differential and AESAVS DECRYPT are the next step.
+ */
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "aes_ref.h"
+#include "hds_root.h"
+
+extern const uint8_t hades_test_blob[];
+extern const size_t hades_test_blob_len;
+
+/* FIPS-197 (2001) Appendix C.1 — published example values, not secrets. */
+static const uint8_t C1_KEY[16] = {0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07,
+                                   0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f};
+static const uint8_t C1_CT[16] = {0x69, 0xc4, 0xe0, 0xd8, 0x6a, 0x7b, 0x04, 0x30,
+                                  0xd8, 0xcd, 0xb7, 0x80, 0x70, 0xb4, 0xc5, 0x5a};
+static const uint8_t C1_PT[16] = {0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77,
+                                  0x88, 0x99, 0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff};
+
+#define DIFF_BLOCKS 1000
+
+static int failures = 0;
+
+static void fail(const char *what) {
+    printf("FAIL: %s\n", what);
+    failures++;
+}
+
+static uint8_t *read_blob(const char *dir, const char *name) {
+    char path[4096];
+    FILE *f;
+    uint8_t *buf;
+    size_t n;
+    if (snprintf(path, sizeof path, "%s/%s", dir, name) >= (int)sizeof path) return NULL;
+    f = fopen(path, "rb");
+    if (f == NULL) {
+        printf("cannot open %s\n", path);
+        return NULL;
+    }
+    buf = malloc(HDS_ROOT_BLOB_LEN + 1);
+    if (buf == NULL) {
+        fclose(f);
+        return NULL;
+    }
+    n = fread(buf, 1, HDS_ROOT_BLOB_LEN + 1, f);
+    fclose(f);
+    if (n != HDS_ROOT_BLOB_LEN) {
+        printf("%s: expected %u bytes, read %zu\n", path, (unsigned)HDS_ROOT_BLOB_LEN, n);
+        free(buf);
+        return NULL;
+    }
+    return buf;
+}
+
+/* Returns 1 if `root` decrypts C.1 correctly (and in place), 0 otherwise; prints the divergence. */
+static int check_c1(const hds_root *root, const char *label) {
+    uint8_t out[16], inplace[16];
+    int i;
+    hds_root_decrypt_block(root, C1_CT, out);
+    for (i = 0; i < 16; i++) {
+        if (out[i] != C1_PT[i]) {
+            printf("%s: C.1 first diverging byte: index %d (expected %02x, actual %02x)\n", label, i,
+                   C1_PT[i], out[i]);
+            return 0;
+        }
+    }
+    memcpy(inplace, C1_CT, 16);
+    hds_root_decrypt_block(root, inplace, inplace);
+    if (memcmp(inplace, C1_PT, 16) != 0) {
+        printf("%s: in-place decryption differs\n", label);
+        return 0;
+    }
+    return 1;
+}
+
+static uint64_t splitmix64(uint64_t *x) {
+    uint64_t z = (*x += 0x9E3779B97F4A7C15ull);
+    z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ull;
+    z = (z ^ (z >> 27)) * 0x94D049BB133111EBull;
+    return z ^ (z >> 31);
+}
+
+/*
+ * Differential: DIFF_BLOCKS pseudo-random ciphertexts (fixed stream, test-only) through the root
+ * and through aes_ref_decrypt_block(ref_key). Returns 1 if all match; on the first mismatch prints
+ * block and byte (when `verbose`) and returns 0.
+ */
+static int differential(const hds_root *root, const uint8_t ref_key[16], int verbose,
+                        const char *label) {
+    aes_ref_ctx ref;
+    uint64_t state = 0x48414445535F5254ull; /* fixed: reproducible failures */
+    int b, i;
+    if (aes_ref_init(&ref, ref_key, 16) != 0) return 0;
+    for (b = 0; b < DIFF_BLOCKS; b++) {
+        uint8_t ct[16], wb[16], exp[16];
+        uint64_t lo = splitmix64(&state), hi = splitmix64(&state);
+        for (i = 0; i < 8; i++) {
+            ct[i] = (uint8_t)(lo >> (8 * i));
+            ct[8 + i] = (uint8_t)(hi >> (8 * i));
+        }
+        hds_root_decrypt_block(root, ct, wb);
+        aes_ref_decrypt_block(&ref, ct, exp);
+        for (i = 0; i < 16; i++) {
+            if (wb[i] != exp[i]) {
+                if (verbose) {
+                    printf("%s: differential block %d, first diverging byte %d (expected %02x, "
+                           "actual %02x)\n",
+                           label, b, i, exp[i], wb[i]);
+                }
+                return 0;
+            }
+        }
+    }
+    return 1;
+}
+
+static void test_blob_files(const char *dir) {
+    static const char stages[3] = {'A', 'B', 'C'};
+    int s, seed;
+    for (s = 0; s < 3; s++) {
+        for (seed = 1; seed <= 3; seed++) {
+            char name[64];
+            uint8_t *blob;
+            hds_root root;
+            snprintf(name, sizeof name, "c1_stage%c_seed%d.hdsr", stages[s], seed);
+            blob = read_blob(dir, name);
+            if (blob == NULL) {
+                fail(name);
+                continue;
+            }
+            if (hds_root_init(&root, blob, HDS_ROOT_BLOB_LEN) != 0 || root.stage != s + 1) {
+                fail(name);
+            } else if (!check_c1(&root, name)) {
+                fail(name);
+            } else if (!differential(&root, C1_KEY, 1, name)) {
+                fail(name);
+            } else {
+                printf("ok: %s (C.1 + %d-block differential)\n", name, DIFF_BLOCKS);
+            }
+            free(blob);
+        }
+    }
+}
+
+static void test_embedded(const char *dir) {
+    hds_root root;
+    uint8_t *file = read_blob(dir, "c1_stageC_seed1.hdsr");
+    if (hades_test_blob_len != HDS_ROOT_BLOB_LEN ||
+        hds_root_init(&root, hades_test_blob, hades_test_blob_len) != 0 ||
+        root.stage != HDS_ROOT_STAGE_C || !check_c1(&root, "embedded")) {
+        fail("embedded hades_test_blob");
+    } else if (file == NULL || memcmp(file, hades_test_blob, HDS_ROOT_BLOB_LEN) != 0) {
+        fail("embedded hades_test_blob differs from c1_stageC_seed1.hdsr");
+    } else {
+        printf("ok: embedded C array (--emit-c) matches the .hdsr and decrypts C.1\n");
+    }
+    free(file);
+}
+
+/* N1: flip bit 0 of round-1 TyiTable entry (j = 0, x = ct[src(0)] = ct[0]). */
+static void negative_flipped_tyi(const char *dir) {
+    hds_root root;
+    uint8_t *blob = read_blob(dir, "c1_stageC_seed1.hdsr");
+    size_t off = HDS_ROOT_HEADER_LEN + 4u * (0u * 256u + C1_CT[0]);
+    if (blob == NULL) {
+        fail("N1: cannot load blob");
+        return;
+    }
+    if (hds_root_init(&root, blob, HDS_ROOT_BLOB_LEN) != 0 || !check_c1(&root, "N1 unfaulted")) {
+        fail("N1: unfaulted blob must pass");
+    } else {
+        blob[off] ^= 0x01;
+        if (check_c1(&root, "N1 faulted")) {
+            fail("N1: flipped TyiTable bit was NOT detected");
+        } else {
+            printf("ok: N1 flipped TyiTable bit is detected\n");
+        }
+    }
+    free(blob);
+}
+
+/* N2: each corrupted header field (and wrong lengths) must be rejected. */
+static void negative_header(const char *dir) {
+    struct {
+        size_t off;
+        uint8_t val;
+        const char *what;
+    } cases[] = {
+        {0, 'X', "magic"},          {4, 0, "version 0"},         {4, 2, "version 2"},
+        {5, 1, "version high byte"}, {6, 0, "stage 0"},           {6, 4, "stage 4"},
+        {7, 1, "reserved byte"},    {8, 0x01, "body_len"},       {11, 0x01, "body_len high"},
+        {12, 1, "reserved word"},   {15, 0x80, "reserved word high"},
+    };
+    hds_root root;
+    uint8_t *blob = read_blob(dir, "c1_stageC_seed1.hdsr");
+    size_t i;
+    int ok = 1;
+    if (blob == NULL) {
+        fail("N2: cannot load blob");
+        return;
+    }
+    if (hds_root_init(&root, blob, HDS_ROOT_BLOB_LEN) != 0) {
+        fail("N2: pristine blob must be accepted");
+        free(blob);
+        return;
+    }
+    for (i = 0; i < sizeof cases / sizeof cases[0]; i++) {
+        uint8_t saved = blob[cases[i].off];
+        blob[cases[i].off] = cases[i].val;
+        if (blob[cases[i].off] == saved) blob[cases[i].off] ^= 0xFF; /* ensure it changed */
+        if (hds_root_init(&root, blob, HDS_ROOT_BLOB_LEN) != -1 || root.body != NULL) {
+            printf("N2: corrupted %s was accepted\n", cases[i].what);
+            ok = 0;
+        }
+        blob[cases[i].off] = saved;
+    }
+    if (hds_root_init(&root, blob, HDS_ROOT_BLOB_LEN - 1) != -1 ||
+        hds_root_init(&root, blob, HDS_ROOT_BLOB_LEN + 1) != -1 ||
+        hds_root_init(&root, NULL, HDS_ROOT_BLOB_LEN) != -1 ||
+        hds_root_init(NULL, blob, HDS_ROOT_BLOB_LEN) != -1) {
+        printf("N2: wrong length / NULL was accepted\n");
+        ok = 0;
+    }
+    if (ok) printf("ok: N2 every corrupted header field and wrong length is rejected\n");
+    else fail("N2: header validation");
+    free(blob);
+}
+
+/* N3: the comparator must catch a wrong reference key. */
+static void negative_wrong_ref_key(const char *dir) {
+    hds_root root;
+    uint8_t wrong[16];
+    uint8_t *blob = read_blob(dir, "c1_stageC_seed1.hdsr");
+    memcpy(wrong, C1_KEY, 16);
+    wrong[0] ^= 0x01;
+    if (blob == NULL || hds_root_init(&root, blob, HDS_ROOT_BLOB_LEN) != 0) {
+        fail("N3: cannot load blob");
+    } else if (differential(&root, wrong, 0, "N3")) {
+        fail("N3: differential against a wrong reference key did NOT report a mismatch");
+    } else {
+        printf("ok: N3 differential reports a mismatch for a wrong reference key\n");
+    }
+    free(blob);
+}
+
+int main(int argc, char **argv) {
+    if (argc != 2) {
+        printf("usage: %s <test-blob-dir>\n", argv[0]);
+        return 2;
+    }
+    test_blob_files(argv[1]);
+    test_embedded(argv[1]);
+    negative_flipped_tyi(argv[1]);
+    negative_header(argv[1]);
+    negative_wrong_ref_key(argv[1]);
+    if (failures) {
+        printf("%d check(s) FAILED\n", failures);
+        return 1;
+    }
+    printf("all root checks passed\n");
+    return 0;
+}
