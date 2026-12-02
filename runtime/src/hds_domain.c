@@ -1,0 +1,87 @@
+/* hds_domain.c — see hds_domain.h. Spec: docs/key-domain.md §3, §5.1; docs/table-format.md HDSE. */
+#include "hds_domain.h"
+
+#include <string.h>
+
+#include "hds_rng.h"
+
+static void wipe(void *p, size_t n) {
+    volatile uint8_t *v = (volatile uint8_t *)p;
+    while (n--) *v++ = 0;
+}
+
+uint8_t hds_gf2_mul8(const uint8_t rows[8], uint8_t x) {
+    unsigned y = 0;
+    int r;
+    for (r = 0; r < 8; r++) {
+        unsigned v = (unsigned)(rows[r] & x);
+        v ^= v >> 4;
+        v ^= v >> 2;
+        v ^= v >> 1;
+        y |= (v & 1u) << r;
+    }
+    return (uint8_t)y;
+}
+
+/* M·N = I, checked on the 8 unit vectors. */
+static int is_inverse(const uint8_t m[8], const uint8_t n[8]) {
+    int b;
+    for (b = 0; b < 8; b++) {
+        if (hds_gf2_mul8(m, hds_gf2_mul8(n, (uint8_t)(1u << b))) != (uint8_t)(1u << b)) return 0;
+    }
+    return 1;
+}
+
+static uint32_t le32(const uint8_t *p) {
+    return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+}
+
+int hds_domain_load(hds_domain *d, const uint8_t *buf, size_t len) {
+    int p;
+    if (d == NULL) return -1;
+    memset(d, 0, sizeof *d);
+    if (buf == NULL || len != HDS_DOMAIN_FILE_LEN) return -1;
+    if (memcmp(buf, "HDSE", 4) != 0) return -1;
+    if (buf[4] != 1u || buf[5] != 0u) return -1; /* version 1, LE u16 */
+    if (buf[6] != 0u || buf[7] != 0u) return -1;
+    if (le32(buf + 8) != HDS_DOMAIN_BODY_LEN) return -1;
+    if (le32(buf + 12) != 0u) return -1;
+    for (p = 0; p < HDS_DOMAIN_POSITIONS; p++) {
+        const uint8_t *q = buf + HDS_DOMAIN_HEADER_LEN + 17u * (unsigned)p;
+        memcpy(d->a[p], q, 8);
+        memcpy(d->a_inv[p], q + 8, 8);
+        d->c[p] = q[16];
+        if (!is_inverse(d->a[p], d->a_inv[p]) || !is_inverse(d->a_inv[p], d->a[p])) {
+            wipe(d, sizeof *d);
+            return -1;
+        }
+    }
+    return 0;
+}
+
+int hds_domain_to_shares(const hds_domain *d, const uint8_t *e, size_t n, uint8_t *s0, uint8_t *s1) {
+    size_t j;
+    if (hds_rng_fill(s1, n) != 0) {
+        wipe(s0, n);
+        wipe(s1, n);
+        return -1;
+    }
+    for (j = 0; j < n; j++) {
+        size_t p = j % HDS_DOMAIN_POSITIONS;
+        /* x = (ê ⊕ c) ⊕ A·r = A·(k ⊕ r); then m = A⁻¹·x = k ⊕ r. k itself is never formed. */
+        uint8_t x = (uint8_t)(e[j] ^ d->c[p]);
+        x = (uint8_t)(x ^ hds_gf2_mul8(d->a[p], s1[j]));
+        s0[j] = hds_gf2_mul8(d->a_inv[p], x);
+    }
+    return 0;
+}
+
+void hds_domain_from_shares(const hds_domain *d, const uint8_t *s0, const uint8_t *s1, size_t n,
+                            uint8_t *e) {
+    size_t j;
+    for (j = 0; j < n; j++) {
+        size_t p = j % HDS_DOMAIN_POSITIONS;
+        uint8_t x = (uint8_t)(hds_gf2_mul8(d->a[p], s0[j]) ^ d->c[p]);
+        e[j] = (uint8_t)(x ^ hds_gf2_mul8(d->a[p], s1[j]));
+    }
+}

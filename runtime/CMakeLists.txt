@@ -27,16 +27,31 @@ if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
 endif()
 
 # --- The runtime itself. Never links the reference oracle. ---
-add_library(hades_runtime STATIC src/hds_root.c src/hds_kw.c)
+set(_runtime_sources src/hds_root.c src/hds_kw.c src/hds_rng.c src/hds_domain.c src/hds_maes.c)
+add_library(hades_runtime STATIC ${_runtime_sources})
 target_include_directories(hades_runtime PUBLIC include)
+if(WIN32)
+  target_link_libraries(hades_runtime PUBLIC bcrypt)
+endif()
+
+# TEST-ONLY twin of hades_runtime, compiled with HADES_TEST_HOOKS: the RNG override and the masked
+# core's probe callback (docs/key-domain.md §6, §10 row 2.3). Never shipped; hades_runtime itself
+# never contains the hooks.
+add_library(hades_runtime_testhooks STATIC ${_runtime_sources})
+target_include_directories(hades_runtime_testhooks PUBLIC include)
+target_compile_definitions(hades_runtime_testhooks PUBLIC HADES_TEST_HOOKS)
+if(WIN32)
+  target_link_libraries(hades_runtime_testhooks PUBLIC bcrypt)
+endif()
 
 # --- Tests ---
 # The tests are mandatory: refuse to configure without blobs rather than skip silently.
 if(NOT HADES_TEST_BLOB_DIR OR NOT EXISTS "${HADES_TEST_BLOB_DIR}/c1_stageC_seed1.c"
    OR NOT EXISTS "${HADES_TEST_BLOB_DIR}/diff/manifest.txt"
-   OR NOT EXISTS "${HADES_TEST_BLOB_DIR}/kw/manifest.txt")
+   OR NOT EXISTS "${HADES_TEST_BLOB_DIR}/kw/manifest.txt"
+   OR NOT EXISTS "${HADES_TEST_BLOB_DIR}/domain/manifest.txt")
   message(FATAL_ERROR "HADES_TEST_BLOB_DIR must point at the output of "
-                      "'./gradlew :generator:exportTestBlobs' (missing c1_stageC_seed1.c, diff/ or kw/ manifest)")
+                      "'./gradlew :generator:exportTestBlobs' (missing c1_stageC_seed1.c, diff/, kw/ or domain/ manifest)")
 endif()
 
 # Reference AES oracle, TEST-ONLY: it takes raw keys and is not constant-time. It must never be
@@ -124,4 +139,48 @@ add_test(NAME kw_detects_accepted_fail COMMAND kw_test ${HADES_TEST_BLOB_DIR} ${
 set_tests_properties(kw_detects_accepted_fail PROPERTIES
   PASS_REGULAR_EXPRESSION
   "KW_AD_128\\.txt \\[PLAINTEXT LENGTH = 128\\] COUNT=0: FAIL vector was accepted"
+  FAIL_REGULAR_EXPRESSION "AddressSanitizer|UndefinedBehaviorSanitizer|runtime error:")
+
+# --- Domain encoding E + masked AES-128/256 core (docs/key-domain.md §10 row 2.3) ---
+set(_domain_dir ${HADES_TEST_BLOB_DIR}/domain)
+
+# Vectors through the PRODUCTION library (OS RNG): generator ê agreement, FIPS-197 C.1/C.3, AESAVS
+# ECB 128/256 enc+dec under 3 example-data-seed domains, 12,000-block differential vs the reference,
+# shares round trip, and the wrong-domain negative control.
+add_executable(maes_kat_test test/maes_kat_test.c test/maes_support.c ${_ref_dir}/test/rsp_reader.c)
+target_link_libraries(maes_kat_test PRIVATE hades_runtime hades_test_support hades_test_aes_ref)
+add_test(NAME maes_kat_test COMMAND maes_kat_test ${_domain_dir} ${_ref_dir}/vectors)
+
+# Same output under two deterministic RNG streams and the OS RNG; shares differ between streams.
+add_executable(maes_rng_test test/maes_rng_test.c test/maes_support.c)
+target_link_libraries(maes_rng_test PRIVATE hades_runtime_testhooks hades_test_aes_ref)
+add_test(NAME maes_rng_test COMMAND maes_rng_test ${_domain_dir})
+
+# Leak scan of the core's buffers at every probe point (100 keys per size, enc + dec): zero hits.
+add_executable(maes_leak_scan test/maes_leak_scan.c test/maes_support.c)
+target_link_libraries(maes_leak_scan PRIVATE hades_runtime_testhooks hades_test_aes_ref)
+add_test(NAME maes_leak_scan COMMAND maes_leak_scan ${_domain_dir})
+
+# Negative control: a zero-mask RNG must trip the leak scan.
+add_test(NAME maes_leak_scan_detects_zero_mask COMMAND maes_leak_scan ${_domain_dir} --zero-mask)
+set_tests_properties(maes_leak_scan_detects_zero_mask PROPERTIES
+  PASS_REGULAR_EXPRESSION "leak scan: [1-9][0-9]* hits \\(zero-mask RNG\\)"
+  FAIL_REGULAR_EXPRESSION "AddressSanitizer|UndefinedBehaviorSanitizer|runtime error:|probe count mismatch")
+
+# Negative control: proves the AESAVS-256 comparison CAN fail. A build-dir copy of ECBVarKey256 has
+# the COUNT=0 CIPHERTEXT flipped (e3.. -> f3..; it appears in both ENCRYPT and DECRYPT, and the
+# ENCRYPT divergence is the one required). The vendored files are never touched.
+set(_maes_corrupt_dir ${CMAKE_CURRENT_BINARY_DIR}/maes_vectors_corrupted)
+file(COPY ${_rsp_files} DESTINATION ${_maes_corrupt_dir})
+file(READ ${_maes_corrupt_dir}/ECBVarKey256.rsp _vk)
+string(REPLACE "CIPHERTEXT = e35a6dcb19b201a01ebcfa8aa22b5759"
+               "CIPHERTEXT = f35a6dcb19b201a01ebcfa8aa22b5759" _vk_bad "${_vk}")
+if(_vk_bad STREQUAL _vk)
+  message(FATAL_ERROR "negative control: target vector not found in ECBVarKey256.rsp")
+endif()
+file(WRITE ${_maes_corrupt_dir}/ECBVarKey256.rsp "${_vk_bad}")
+add_test(NAME maes_detects_corrupt_vector COMMAND maes_kat_test ${_domain_dir} ${_maes_corrupt_dir})
+set_tests_properties(maes_detects_corrupt_vector PROPERTIES
+  PASS_REGULAR_EXPRESSION
+  "ECBVarKey256\\.rsp ENCRYPT COUNT=0: first diverging byte: index 0 \\(expected f3, actual e3\\) \\[d1\\]"
   FAIL_REGULAR_EXPRESSION "AddressSanitizer|UndefinedBehaviorSanitizer|runtime error:")
