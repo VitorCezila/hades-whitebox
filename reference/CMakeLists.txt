@@ -34,6 +34,10 @@ foreach(_pin
     "ECBKeySbox256.rsp=010a648bfc725f0ea2bd6e9892c88498cd71d805bac84c3f93199e1d919aba03"
     "ECBVarKey256.rsp=41026476e854b2e941804726300da7222c5f7ee5b28490a1e52c4ebfbb9dfc11"
     "ECBVarTxt256.rsp=0be3b50f6b3e28e34e16f72d1acbcea4e3c240d725a32b30917b9e560e8ef24e"
+    "CMACGenAES128.rsp=2a4b71021698d70a790a17d279d429cd728519473615dd53ac449cc21810350f"
+    "CMACGenAES256.rsp=b7bbc0e72324efa5155b33c525850e967abf4cea2a078089262bf628a96bc0ea"
+    "CMACVerAES128.rsp=8c8e0f065f893aede1f465a4bb3219b15b90e2f65efb8e0049b9987055b18b65"
+    "CMACVerAES256.rsp=d6e1fd72aa32d188bfcaba1afeaa018f6757fb384af17f10823b787889d79a05"
     "KW_AD_128.txt=45af11e9bcbbace141a46c014bde3eb872f666e48dcb0298201f0f47926304e4"
     "KW_AE_128.txt=ede25239dc6c6e6d045e35783bca1c46b93630272980ba3eea8eaaf3216203d3")
   string(REPLACE "=" ";" _pin "${_pin}")
@@ -45,7 +49,7 @@ foreach(_pin
   endif()
 endforeach()
 
-add_library(hades_aes_ref STATIC src/aes_ref.c src/kw_ref.c)
+add_library(hades_aes_ref STATIC src/aes_ref.c src/kw_ref.c src/cmac_ref.c)
 target_include_directories(hades_aes_ref PUBLIC include)
 
 add_executable(fips197_kat test/kat_main.c)
@@ -56,9 +60,47 @@ add_executable(kw_kat test/kw_kat.c test/kw_vectors.c)
 target_include_directories(kw_kat PRIVATE test)
 target_link_libraries(kw_kat PRIVATE hades_aes_ref)
 
+# Reference AES-CMAC (SP 800-38B) vs App. D.1/D.3 + NIST CAVP CMACGen/CMACVer AES-128/256.
+add_executable(cmac_kat test/cmac_kat.c test/rsp_reader.c)
+target_include_directories(cmac_kat PRIVATE test)
+target_link_libraries(cmac_kat PRIVATE hades_aes_ref)
+
 enable_testing()
 add_test(NAME fips197_kat COMMAND fips197_kat ${CMAKE_CURRENT_SOURCE_DIR}/vectors)
 add_test(NAME kw_kat COMMAND kw_kat ${CMAKE_CURRENT_SOURCE_DIR}/vectors)
+add_test(NAME cmac_kat COMMAND cmac_kat ${CMAKE_CURRENT_SOURCE_DIR}/vectors)
+
+# CMAC negative controls (build-dir copies; the vendored files are never touched):
+#  - CMACGenAES128 Count 0: Mac f266a187 -> 0266a187; the runner must report that divergence;
+#  - CMACVerAES128 Count 2 (the first Result = P case) turned into Result = F; verify accepts it
+#    and the runner must report "F vector was accepted".
+set(_cmac_corrupt_dir ${CMAKE_CURRENT_BINARY_DIR}/cmac_vectors_corrupted)
+file(COPY ${CMAKE_CURRENT_SOURCE_DIR}/vectors/CMACGenAES128.rsp
+          ${CMAKE_CURRENT_SOURCE_DIR}/vectors/CMACGenAES256.rsp
+          ${CMAKE_CURRENT_SOURCE_DIR}/vectors/CMACVerAES128.rsp
+          ${CMAKE_CURRENT_SOURCE_DIR}/vectors/CMACVerAES256.rsp
+     DESTINATION ${_cmac_corrupt_dir})
+file(READ ${_cmac_corrupt_dir}/CMACGenAES128.rsp _cmacgen)
+string(REPLACE "Mac = f266a187" "Mac = 0266a187" _cmacgen_bad "${_cmacgen}")
+if(_cmacgen_bad STREQUAL _cmacgen)
+  message(FATAL_ERROR "negative control: target vector not found in CMACGenAES128.rsp")
+endif()
+file(WRITE ${_cmac_corrupt_dir}/CMACGenAES128.rsp "${_cmacgen_bad}")
+file(READ ${_cmac_corrupt_dir}/CMACVerAES128.rsp _cmacver)
+string(REGEX REPLACE "(Mac = d4d7fcc5f979230f\r?\n)Result = P" "\\1Result = F" _cmacver_bad "${_cmacver}")
+if(_cmacver_bad STREQUAL _cmacver)
+  message(FATAL_ERROR "negative control: target vector not found in CMACVerAES128.rsp")
+endif()
+file(WRITE ${_cmac_corrupt_dir}/CMACVerAES128.rsp "${_cmacver_bad}")
+add_test(NAME cmac_kat_detects_corruption COMMAND cmac_kat ${_cmac_corrupt_dir})
+set_tests_properties(cmac_kat_detects_corruption PROPERTIES
+  PASS_REGULAR_EXPRESSION
+  "first diverging byte: index 0 \\(expected 02, actual f2\\)"
+  FAIL_REGULAR_EXPRESSION "AddressSanitizer|UndefinedBehaviorSanitizer|runtime error:")
+add_test(NAME cmac_kat_detects_accepted_fail COMMAND cmac_kat ${_cmac_corrupt_dir})
+set_tests_properties(cmac_kat_detects_accepted_fail PROPERTIES
+  PASS_REGULAR_EXPRESSION "CMACVerAES128\\.rsp Count=2: F vector was accepted"
+  FAIL_REGULAR_EXPRESSION "AddressSanitizer|UndefinedBehaviorSanitizer|runtime error:")
 
 # Negative control: proves the oracle CAN fail. A build-dir copy of the vectors has one expected
 # byte flipped (ECBGFSbox128 COUNT=0 ciphertext 03.. -> 13..; this hits the ENCRYPT expected value
