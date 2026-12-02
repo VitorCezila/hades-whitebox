@@ -86,11 +86,13 @@ derive) works over the encoded form. The only exit for a key is wrapped (`wrap`)
 design where the data stays encrypted during execution and the app never handles keys in the
 clear.
 
-**Code diversification.** A random seed per build defines the tables, the internal encodings, and
+**Code diversification.** A random *code seed* per build defines the tables, the internal encodings, and
 the order of operations; no two apps have the same `.so`.
 
-**Data diversification.** The same seed defines the format and encoding of the stored key blobs. A
-blob extracted from one app (or version) is not usable in another.
+**Data diversification.** A separate per-app *data seed*, stable across that app's builds, defines
+the encoding of working keys and of the stored key blobs. A blob extracted from one app is not
+usable in another, and a `PERSISTENT` blob survives the app's updates (§11;
+`docs/key-domain.md` §1).
 
 **Root ≠ Chow, in the long run.** v1 uses Chow et al. (2002) as the root because it is documented
 and attackable. Reference products claim not to have the characteristics exploited by the Billet
@@ -135,6 +137,8 @@ clear on the device.
 ### Model A — unwrap by the white-box root (backend keys)
 
 1. The backend generates the working key and wraps it with AES-KW (RFC 3394) using the root key.
+   The wrapped data are `H ‖ key`, where the 8-byte header `H` carries the algorithm and the
+   permitted operations, so KW integrity authenticates the usage (`docs/key-domain.md` §7).
 2. The app receives the blob and calls `hades.unwrap(blob)`.
 3. The unwrap runs inside the static white-box and writes the result already encoded; the
    `KeyHandle` points to that form. Unwrap needs only AES *decryption* with the root key, so the
@@ -153,15 +157,17 @@ clear on the device.
 `hades.generate(AES_256)` uses a DRBG (Hash_DRBG SHA-256, seeded by `getrandom`) and writes the
 key directly in encoded form.
 
-### Protected blob format (draft)
+### Protected blob format (HDS1)
+
+Frozen in `docs/key-domain.md` §9.2; summary:
 
 | Field | Size | Contents |
 | --- | --- | --- |
 | magic + version | 4 B | `HDS1` |
-| build tag | 8 B | Truncated hash of the seed; rejects blobs from another build |
-| type and usage | 2 B | Algorithm, size, permitted operations (e.g. `unwrap` only) |
-| encoded key | variable | Bytes in the build's encoding |
-| MAC | 16 B | White-box CMAC over the preceding fields |
+| app tag | 8 B | Derived from the data seed; rejects blobs from another app |
+| alg, usage, scope, reserved | 4 B | Algorithm and size, permitted operations (e.g. `unwrap` only), export scope |
+| encoded key | 16 or 32 B | Bytes in the app's domain encoding |
+| MAC | 16 B | AES-CMAC, computed through the masked cipher, over the preceding fields |
 
 A key carries its permitted operations: an `unwrap` key cannot be used for `decrypt`, which keeps
 the app from becoming a generic oracle.
@@ -179,7 +185,9 @@ stay valid:
 
 A blob carries its format version. Importing an older-version `PERSISTENT` blob returns a distinct
 "needs upgrade" result, and an explicit upgrade call re-encodes it inside the protected domain
-(never through plaintext). See §11 for the open question on persistence across builds.
+(never through plaintext). Persistence across builds is resolved by the data/code seed split (§11).
+Phase 2 ships `wrap(key, kek)` (RFC 3394) and `PERSISTENT`; `SESSION` comes in Phase 3 and
+`DEVICE` in Phase 5.
 
 ---
 
@@ -225,12 +233,15 @@ Prefix `HDS_`, used by the JNI layer and testable on host:
 
 ```c
 HDS_Result HDS_Engine_Init(HDS_Engine** engine);
-HDS_Result HDS_Key_Unwrap(HDS_Engine*, const uint8_t* blob, size_t len, HDS_Key** out);
-HDS_Result HDS_Key_Import(HDS_Engine*, const uint8_t* blob, size_t len, HDS_Key** out);
-HDS_Result HDS_Cipher_Decrypt(HDS_Key*, HDS_CipherParams*, const uint8_t* in, size_t len, uint8_t* out, size_t* out_len);
-HDS_Result HDS_Key_Wrap(HDS_Key* key, HDS_Key* kek, uint8_t* out, size_t* out_len);
-void       HDS_Key_Release(HDS_Key*);
+HDS_Result HDS_Key_Unwrap(HDS_Engine*, const uint8_t* blob, size_t len, HDS_KeyRef* out);
+HDS_Result HDS_Key_Import(HDS_Engine*, const uint8_t* blob, size_t len, HDS_KeyRef* out);
+HDS_Result HDS_Cipher_Decrypt(HDS_Engine*, HDS_KeyRef, HDS_CipherParams*, const uint8_t* in, size_t len, uint8_t* out, size_t* out_len);
+HDS_Result HDS_Key_Wrap(HDS_Engine*, HDS_KeyRef key, HDS_KeyRef kek, uint8_t* out, size_t* out_len);
+void       HDS_Key_Release(HDS_Engine*, HDS_KeyRef);
 ```
+
+`HDS_KeyRef` is a `uint32_t` slot index plus generation, not a pointer (see "Handles are not
+pointers" below; `docs/key-domain.md` §6).
 
 Hardening rules for the internal API:
 
@@ -363,13 +374,12 @@ before hardening on purpose, so that each countermeasure has a before/after numb
   early to decide what stays only in the root. Consider a per-operation profile (e.g. `FAST` vs
   `HARDENED`, i.e. unmasked vs masked path) so bulk data does not pay the full cost; each profile
   gets its own attack-cost number.
-- **Persistence vs per-build diversification.** If the blob encoding changes every build, a
-  `PERSISTENT` key stored by the app becomes unreadable after an app update. Options: (a) split the
-  seed into a stable per-app *data seed* (blob encoding) and a per-build *code seed* (tables,
-  symbols, constants); (b) keep one seed and ship an upgrade path that re-encodes old blobs inside
-  the protected domain, which requires the new build to carry the old decoding; (c) declare
-  persisted keys re-provisioned from the backend after each update. Decide before Phase 2 freezes
-  the blob format.
+- **Persistence vs per-build diversification — resolved (2026-12-02): seed split.** A stable
+  per-app *data seed* drives the working-key encoding, the blob MAC key and the app tag; a
+  per-build *code seed* drives the tables, symbols and constants. `PERSISTENT` blobs survive
+  updates. Accepted cost: whoever lifts the encoding from one version decodes that app's blobs in
+  every version (not another app's). The alternatives (an upgrade path carrying old decoders;
+  re-provisioning after each update) were rejected. See `docs/key-domain.md` §1.
 - **APK size.** Hundreds of KB per static key; set a limit on embedded keys.
 - **Obfuscation maintenance.** An O-LLVM fork has to track the NDK; weigh the cost of maintaining
   that in a solo project.
@@ -386,6 +396,7 @@ before hardening on purpose, so that each countermeasure has a before/after numb
 - Lepoint, Rivain, De Mulder, Roelse, Preneel. _Two Attacks on a White-Box AES Implementation_
   (2013) — improved BGE.
 - `docs/chow-math.md` — the Phase 1 root's formulas.
+- `docs/key-domain.md` — the Phase 2 protected domain, handles and HDS1 blob.
 - Side-Channel Marvels (https://github.com/SideChannelMarvels) and the CHES WhibOx challenges
   (https://whibox.io/contests/).
 - NIST CMVP non-proprietary security policies (https://csrc.nist.gov/projects/cryptographic-module-validation-program)

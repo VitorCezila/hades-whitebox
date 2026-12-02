@@ -28,7 +28,9 @@ oracle.
   mixing bijections and 4-bit non-linear bijections. It is the Phase 4 attack baseline and is
   expected to fall to BGE and DCA (§12). The root sits behind an interface (`design.md` §3).
 - **External encodings are the identity in Phase 1.** Round 1 reads raw ciphertext bytes; round 10
-  writes raw plaintext bytes. External encodings arrive in Phase 5.
+  writes raw plaintext bytes. External encodings arrive in Phase 5. Exception, from Phase 2: root
+  format v2 folds the working-key domain encoding into bytes 8..15 of round 1 and T10, so AES-KW
+  unwrap writes its output already encoded (`docs/key-domain.md` §4).
 - No security claim is made here. Security numbers come only from `attacks/`.
 
 ## 2. Notation and conventions
