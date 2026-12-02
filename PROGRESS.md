@@ -7,10 +7,11 @@
 
 ## Current focus
 
-**Phase 1 — Core.** The oracle (`reference/`), the Chow math plan (`docs/chow-math.md`) and the
-Kotlin table generator (`generator/`, blob format `docs/table-format.md`) are done. Next concrete
-step: the C runtime that reads the v1 blob and evaluates the root (chow-math §8; the test-only
-`ChowEvaluator.kt` is its model), then the C differential against `aes_ref_decrypt_block`.
+**Phase 1 — Core.** The oracle (`reference/`), the Chow math plan (`docs/chow-math.md`), the
+Kotlin table generator (`generator/`, blob format `docs/table-format.md`) and the C root evaluator
+(`runtime/`, `hds_root`) are done. Next concrete step: the full C differential (chow-math §11:
+≥100 keys over ≥3 seeds × ≥100 ct, plus the 284 AESAVS DECRYPT cases) against
+`aes_ref_decrypt_block`.
 
 ## Milestones
 
@@ -29,7 +30,7 @@ step: the C runtime that reads the v1 blob and evaluates the root (chow-math §8
 - [x] Reference AES in C, validated against FIPS-197 (the oracle)
 - [x] Chow math plan written and reviewed against the paper (`docs/chow-math.md`; root = inverse cipher)
 - [x] Chow table generator (Kotlin/JVM): blob format v1 in `docs/table-format.md`
-- [ ] C runtime consuming the tables
+- [x] C runtime consuming the tables (`runtime/`: v1 blob loader + chow-math §8 evaluator)
 - [ ] Differential test closes: `whitebox(key, block) == reference(key, block)`
 - [ ] AES-KW unwrap over the white-box root, RFC 3394 §4.1 (128-bit KEK)
 
@@ -47,5 +48,6 @@ _(One line per metric, latest only. Filled in as things get measured.)_
 - BGE on plain Chow root: _not run yet_
 - DCA traces to recover root key: _not run yet_
 - Per-block latency (root vs native AES): _not measured_
+- C runtime root (host, ASan/UBSan): C.1 example key, stages A/B/C × 3 example seeds — FIPS-197 C.1 + 9,000-block differential vs reference AES pass in CI (run 46899030515); 3 negative controls caught
 - Chow root blob: 520,208 B (16 B header + 520,192 B tables, XOR packed), measured by the generator; ~30 ms to generate on JVM (CI run 46742267175)
 - Table size in APK: _not measured_ (blob not yet embedded in the .so)
