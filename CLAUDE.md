@@ -175,6 +175,13 @@ ctest --test-dir build/reference --output-on-failure
 #   CLI (stage C only; key = 32 hex chars, seed = 32 raw bytes; never commit either):
 ./gradlew :generator:run --args="--key-file <k.hex> --seed-file <s.bin> --out root.hdsr [--emit-c hades_root_blob.c]"
 
+# C runtime root (host): C.1 example-key blobs (stages A/B/C x 3 example seeds) vs FIPS-197 C.1 +
+# 1,000-block differential vs reference AES each, the --emit-c array, 3 negative controls
+./gradlew :generator:exportTestBlobs                # writes generator/build/test-blobs
+cmake -S runtime -B build/runtime -DHADES_TEST_BLOB_DIR=$PWD/generator/build/test-blobs   # CI adds: -DCMAKE_BUILD_TYPE=Debug -DHADES_RUNTIME_SANITIZE=ON
+cmake --build build/runtime
+ctest --test-dir build/runtime --output-on-failure --verbose
+
 # attack suite (security)
 # (Phase 4)
 ```

@@ -58,6 +58,18 @@ jobs:
       - name: Test vectors - Chow generator (JVM)
         run: ./gradlew :generator:test --stacktrace
 
+      # Correctness oracle for the C Chow root (runtime/): blobs from the generator for the
+      # FIPS-197 C.1 example key (stages A/B/C x 3 example seeds) must decrypt C.1 and match the
+      # reference AES on 1,000 blocks each, plus three negative controls. ASan/UBSan.
+      # Must never be skipped or made non-blocking.
+      - name: Test vectors - C runtime root (host)
+        run: |
+          ./gradlew :generator:exportTestBlobs --stacktrace
+          cmake -S runtime -B build/runtime -DCMAKE_BUILD_TYPE=Debug -DHADES_RUNTIME_SANITIZE=ON \
+            -DHADES_TEST_BLOB_DIR="$PWD/generator/build/test-blobs"
+          cmake --build build/runtime
+          ctest --test-dir build/runtime --output-on-failure --verbose
+
       # ubuntu-latest ships the Android SDK + cmdline-tools at $ANDROID_HOME; no third-party action needed.
       - name: Install SDK platform, NDK and CMake
         run: |
