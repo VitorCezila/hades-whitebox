@@ -87,3 +87,32 @@ Phase 3. Tests load `.hdsr` files instead, so the differential doesn't need a co
 Any change to the layout, the table semantics or the DRBG draw order (chow-math §10) that changes
 the bytes for a given (seed, key) bumps `version`. Phase 5 external encodings will need a new
 version.
+
+---
+
+# Domain encoding file — HDSE v1
+
+_Status: implemented by `generator/` (`DomainEncoding.kt`) and `runtime/` (`hds_domain.c`).
+Last updated: 2026-12-02._
+
+The generator → runtime hand-off for the working-key domain encoding E of
+`docs/key-domain.md` §3. E comes from the per-app **data seed**, not from the code seed, and is
+independent of the root tables. The file holds E (eight affine byte maps), never a key or a seed.
+Whoever holds it decodes every ê of the app, so it is a build output and is never committed
+(`.gitignore`: `*.hdse`). The runtime embeds it in the `.so` in Phase 3; until then, tests load it
+from `exportTestBlobs`.
+
+| Offset | Size | Field | Value |
+| --- | --- | --- | --- |
+| 0 | 4 | magic | ASCII `HDSE` |
+| 4 | 2 | version | `1` |
+| 6 | 2 | reserved | `0` |
+| 8 | 4 | body_len | `136` |
+| 12 | 4 | reserved | `0` |
+| 16 + 17p | 8 | `A_p` | rows 0..7, row `r` is a byte, `y_r = parity(row_r & x)` (chow-math §2) |
+| 24 + 17p | 8 | `A_p⁻¹` | rows 0..7 |
+| 32 + 17p | 1 | `c_p` | constant byte |
+
+The body repeats for `p = 0..7`, giving 152 B in total, little-endian. A reader rejects a wrong
+magic, version, length or non-zero reserved field, and any position where `A_p·A_p⁻¹ ≠ I` or
+`A_p⁻¹·A_p ≠ I`. A change to the sampling order of key-domain §3 or to this layout bumps `version`.

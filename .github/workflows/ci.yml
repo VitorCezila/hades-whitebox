@@ -69,9 +69,15 @@ jobs:
       #   the reference AES, and all 284 AESAVS [DECRYPT] cases parsed from reference/vectors;
       # - kw_test: AES-KW unwrap over the root - RFC 3394 §4.1, all 500 CAVP KW_AD_128 cases (100 must
       #   FAIL), round-trip differential vs the reference KW over the 102 example keys;
-      # - negative controls in all three, plus corrupted-vector runs that must report the divergence.
+      # - maes_kat_test (docs/key-domain.md §10 row 2.3): masked AES-128/256 core over the domain
+      #   encoding E - FIPS-197 C.1/C.3 and AESAVS ECB 128/256 enc+dec under 3 example-data-seed
+      #   domains, 12,000-block differential vs the reference AES, generator e^ agreement;
+      # - maes_rng_test (same output under two RNG streams) and maes_leak_scan (zero 4-byte windows of
+      #   k or clear round keys in the core's buffers);
+      # - negative controls in all, plus corrupted-vector runs that must report the divergence and a
+      #   zero-mask RNG that must trip the leak scan.
       # Must never be skipped or made non-blocking.
-      - name: Test vectors - C runtime root + AES-KW unwrap (host)
+      - name: Test vectors - C runtime root, AES-KW unwrap, masked AES core (host)
         run: |
           ./gradlew :generator:exportTestBlobs --stacktrace
           cmake -S runtime -B build/runtime -DCMAKE_BUILD_TYPE=Debug -DHADES_RUNTIME_SANITIZE=ON \
