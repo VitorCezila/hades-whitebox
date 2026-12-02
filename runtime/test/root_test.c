@@ -12,7 +12,7 @@
  *   N2 every corrupted header field is rejected by hds_root_init;
  *   N3 the differential against a WRONG reference key reports a mismatch.
  *
- * Scope: the C.1 key only. The multi-key differential and AESAVS DECRYPT are the next step.
+ * Scope: the C.1 key only. The multi-key differential and AESAVS DECRYPT are differential_test.c.
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -20,6 +20,7 @@
 
 #include "aes_ref.h"
 #include "hds_root.h"
+#include "test_support.h"
 
 extern const uint8_t hades_test_blob[];
 extern const size_t hades_test_blob_len;
@@ -39,32 +40,6 @@ static int failures = 0;
 static void fail(const char *what) {
     printf("FAIL: %s\n", what);
     failures++;
-}
-
-static uint8_t *read_blob(const char *dir, const char *name) {
-    char path[4096];
-    FILE *f;
-    uint8_t *buf;
-    size_t n;
-    if (snprintf(path, sizeof path, "%s/%s", dir, name) >= (int)sizeof path) return NULL;
-    f = fopen(path, "rb");
-    if (f == NULL) {
-        printf("cannot open %s\n", path);
-        return NULL;
-    }
-    buf = malloc(HDS_ROOT_BLOB_LEN + 1);
-    if (buf == NULL) {
-        fclose(f);
-        return NULL;
-    }
-    n = fread(buf, 1, HDS_ROOT_BLOB_LEN + 1, f);
-    fclose(f);
-    if (n != HDS_ROOT_BLOB_LEN) {
-        printf("%s: expected %u bytes, read %zu\n", path, (unsigned)HDS_ROOT_BLOB_LEN, n);
-        free(buf);
-        return NULL;
-    }
-    return buf;
 }
 
 /* Returns 1 if `root` decrypts C.1 correctly (and in place), 0 otherwise; prints the divergence. */
@@ -88,13 +63,6 @@ static int check_c1(const hds_root *root, const char *label) {
     return 1;
 }
 
-static uint64_t splitmix64(uint64_t *x) {
-    uint64_t z = (*x += 0x9E3779B97F4A7C15ull);
-    z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ull;
-    z = (z ^ (z >> 27)) * 0x94D049BB133111EBull;
-    return z ^ (z >> 31);
-}
-
 /*
  * Differential: DIFF_BLOCKS pseudo-random ciphertexts (fixed stream, test-only) through the root
  * and through aes_ref_decrypt_block(ref_key). Returns 1 if all match; on the first mismatch prints
@@ -109,11 +77,7 @@ static int differential(const hds_root *root, const uint8_t ref_key[16], int ver
     if (aes_ref_init(&ref, ref_key, 16) != 0) return -1;
     for (b = 0; b < DIFF_BLOCKS; b++) {
         uint8_t ct[16], wb[16], exp[16];
-        uint64_t lo = splitmix64(&state), hi = splitmix64(&state);
-        for (i = 0; i < 8; i++) {
-            ct[i] = (uint8_t)(lo >> (8 * i));
-            ct[8 + i] = (uint8_t)(hi >> (8 * i));
-        }
+        splitmix_block(&state, ct);
         hds_root_decrypt_block(root, ct, wb);
         aes_ref_decrypt_block(&ref, ct, exp);
         for (i = 0; i < 16; i++) {
