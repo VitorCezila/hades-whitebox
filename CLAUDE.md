@@ -161,7 +161,8 @@ harden → product.
 # build (Android: app + hades AAR incl. native .so)
 ./gradlew assemble
 
-# vector tests (correctness) — reference AES vs FIPS-197 + NIST AESAVS, host-only, no SDK/NDK
+# vector tests (correctness) — reference AES vs FIPS-197 + NIST AESAVS, reference AES-KW vs
+# RFC 3394 §4.1 + NIST CAVP KW_AE/AD_128; host-only, no SDK/NDK
 cmake -S reference -B build/reference            # CI adds: -DCMAKE_BUILD_TYPE=Debug -DHADES_REF_SANITIZE=ON
 cmake --build build/reference
 ctest --test-dir build/reference --output-on-failure
@@ -177,8 +178,9 @@ ctest --test-dir build/reference --output-on-failure
 
 # C runtime root (host): C.1 example-key blobs (stages A/B/C x 3 example seeds) vs FIPS-197 C.1 +
 # 1,000-block differential vs reference AES each, the --emit-c array; plus the chow-math §11
-# differential (102 example keys x 100 blocks, all 284 AESAVS DECRYPT); negative controls in both.
-# exportTestBlobs writes ~130 MB of example-key blobs under generator/build/ (gitignored).
+# differential (102 example keys x 100 blocks, all 284 AESAVS DECRYPT); AES-KW unwrap over the root
+# (kw_test: RFC 3394 §4.1, all 500 CAVP KW_AD_128, round-trip vs reference KW); negative controls in all.
+# exportTestBlobs writes ~380 MB of example-key blobs under generator/build/ (gitignored).
 ./gradlew :generator:exportTestBlobs                # writes generator/build/test-blobs
 cmake -S runtime -B build/runtime -DHADES_TEST_BLOB_DIR=$PWD/generator/build/test-blobs   # CI adds: -DCMAKE_BUILD_TYPE=Debug -DHADES_RUNTIME_SANITIZE=ON
 cmake --build build/runtime

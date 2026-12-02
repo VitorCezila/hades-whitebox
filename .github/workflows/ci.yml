@@ -21,8 +21,8 @@ env:
 
 jobs:
   # -------------------------------------------------------------------------
-  # Build + correctness. The host-side test vectors run first (fast, no SDK);
-  # RFC 3394 (AES-KW) vectors join the same CTest run when AES-KW lands.
+  # Build + correctness. The host-side test vectors run first (fast, no SDK):
+  # FIPS-197/AESAVS (AES) and RFC 3394 + NIST CAVP SP 800-38F (AES-KW).
   # -------------------------------------------------------------------------
   build:
     name: Build & host tests
@@ -32,14 +32,14 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v7
 
-      # Correctness oracle: reference AES vs FIPS-197 + NIST AESAVS KATs, on the host,
-      # under ASan/UBSan. Runs before the slow SDK/NDK install so a wrong cipher fails fast.
+      # Correctness oracle: reference AES vs FIPS-197 + NIST AESAVS KATs, and reference AES-KW vs
+      # RFC 3394 §4.1 + CAVP KW_AE_128/KW_AD_128 (1,000 cases), on the host, under ASan/UBSan. Runs before the slow SDK/NDK install so a wrong cipher fails fast.
       # Must never be skipped or made non-blocking.
-      - name: Test vectors - reference AES (FIPS-197, host)
+      - name: Test vectors - reference AES + AES-KW (FIPS-197, RFC 3394, host)
         run: |
           cmake -S reference -B build/reference -DCMAKE_BUILD_TYPE=Debug -DHADES_REF_SANITIZE=ON
           cmake --build build/reference
-          ctest --test-dir build/reference --output-on-failure
+          ctest --test-dir build/reference --output-on-failure --verbose
 
       - name: Set up JDK
         uses: actions/setup-java@v6
@@ -63,9 +63,11 @@ jobs:
       #   differential vs the reference AES each;
       # - differential_test (docs/chow-math.md §11): 102 example keys over 3 seeds x 100 blocks vs
       #   the reference AES, and all 284 AESAVS [DECRYPT] cases parsed from reference/vectors;
-      # - negative controls in both, plus a corrupted-vector run that must report the divergence.
+      # - kw_test: AES-KW unwrap over the root - RFC 3394 §4.1, all 500 CAVP KW_AD_128 cases (100 must
+      #   FAIL), round-trip differential vs the reference KW over the 102 example keys;
+      # - negative controls in all three, plus corrupted-vector runs that must report the divergence.
       # Must never be skipped or made non-blocking.
-      - name: Test vectors - C runtime root (host)
+      - name: Test vectors - C runtime root + AES-KW unwrap (host)
         run: |
           ./gradlew :generator:exportTestBlobs --stacktrace
           cmake -S runtime -B build/runtime -DCMAKE_BUILD_TYPE=Debug -DHADES_RUNTIME_SANITIZE=ON \
