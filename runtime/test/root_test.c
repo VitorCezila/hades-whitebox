@@ -98,14 +98,15 @@ static uint64_t splitmix64(uint64_t *x) {
 /*
  * Differential: DIFF_BLOCKS pseudo-random ciphertexts (fixed stream, test-only) through the root
  * and through aes_ref_decrypt_block(ref_key). Returns 1 if all match; on the first mismatch prints
- * block and byte (when `verbose`) and returns 0.
+ * block and byte (when `verbose`) and returns 0. Returns -1 if the reference cannot be set up, so a
+ * setup error can never pass for a detected mismatch (N3).
  */
 static int differential(const hds_root *root, const uint8_t ref_key[16], int verbose,
                         const char *label) {
     aes_ref_ctx ref;
     uint64_t state = 0x48414445535F5254ull; /* fixed: reproducible failures */
     int b, i;
-    if (aes_ref_init(&ref, ref_key, 16) != 0) return 0;
+    if (aes_ref_init(&ref, ref_key, 16) != 0) return -1;
     for (b = 0; b < DIFF_BLOCKS; b++) {
         uint8_t ct[16], wb[16], exp[16];
         uint64_t lo = splitmix64(&state), hi = splitmix64(&state);
@@ -147,7 +148,7 @@ static void test_blob_files(const char *dir) {
                 fail(name);
             } else if (!check_c1(&root, name)) {
                 fail(name);
-            } else if (!differential(&root, C1_KEY, 1, name)) {
+            } else if (differential(&root, C1_KEY, 1, name) != 1) {
                 fail(name);
             } else {
                 printf("ok: %s (C.1 + %d-block differential)\n", name, DIFF_BLOCKS);
@@ -250,8 +251,8 @@ static void negative_wrong_ref_key(const char *dir) {
     wrong[0] ^= 0x01;
     if (blob == NULL || hds_root_init(&root, blob, HDS_ROOT_BLOB_LEN) != 0) {
         fail("N3: cannot load blob");
-    } else if (differential(&root, wrong, 0, "N3")) {
-        fail("N3: differential against a wrong reference key did NOT report a mismatch");
+    } else if (differential(&root, wrong, 0, "N3") != 0) {
+        fail("N3: differential against a wrong reference key did NOT report a mismatch (or setup failed)");
     } else {
         printf("ok: N3 differential reports a mismatch for a wrong reference key\n");
     }
