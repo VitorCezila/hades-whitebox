@@ -23,6 +23,10 @@ import java.io.File
  *                                       SP 800-38F KW_AD_128.txt (runtime/test/kw_test.c):
  *     manifest.txt                    — `<seed#> <key-hex> <file>` per blob
  *     k###.hdsr                       — file order, seeds round-robin
+ *   domain/                           — docs/key-domain.md §3 E for each example DATA seed:
+ *     d{1,2,3}.hdse                   — HDSE v1 (docs/table-format.md)
+ *     kats.txt                        — `<seed#> <key-hex> <ê-hex>` cross-check lines
+ *     manifest.txt                    — the three file names
  */
 fun main(args: Array<String>) {
     require(args.size == 2) { "usage: ExportTestBlobsKt <out-dir> <aesavs-dir>" }
@@ -40,7 +44,39 @@ fun main(args: Array<String>) {
     println("wrote C.1 example-key test blobs to ${dir.path}")
     exportDifferentialSet(File(dir, "diff"), File(args[1]))
     exportKwSet(File(dir, "kw"), File(args[1]))
+    exportDomainSet(File(dir, "domain"))
 }
+
+private const val DOMAIN_KAT_KEYS_PER_SIZE = 8
+
+/**
+ * docs/key-domain.md §10 row 2.3: the HDSE v1 file of each example data seed (d{1,2,3}.hdse) and
+ * kats.txt, `<seed#> <key-hex> <ê-hex>` lines that let the C test encoder be checked against this
+ * one. Keys: the PUBLISHED FIPS-197 C.1 / C.3 keys and keys from a public-seed test DRBG.
+ */
+private fun exportDomainSet(dir: File) {
+    dir.deleteRecursively()
+    dir.mkdirs()
+    val keys = ArrayList<ByteArray>()
+    keys.add(hex(Fips197Vectors.C1_KEY))
+    keys.add(hex(C3_KEY))
+    val inputs = DrbgStream(HmacDrbg(ByteArray(32) { 0x44 }, ByteArray(0), "hades/test/domain-kats".toByteArray()))
+    for (len in listOf(16, 32)) repeat(DOMAIN_KAT_KEYS_PER_SIZE) { keys.add(ByteArray(len) { inputs.nextByte().toByte() }) }
+    val kats = StringBuilder()
+    kats.append("# TEST-ONLY: example data seeds and example keys (FIPS-197 C.1/C.3, public-seed test DRBG).\n")
+    kats.append("# <seed#> <key-hex> <encoded-key-hex>\n")
+    ExampleDataSeeds.ALL.forEachIndexed { i, seed ->
+        val e = DomainEncoding.sample(seed)
+        File(dir, "d${i + 1}.hdse").writeBytes(e.write())
+        for (k in keys) kats.append("${i + 1} ${k.toHex()} ${e.encode(k).toHex()}\n")
+    }
+    File(dir, "kats.txt").writeText(kats.toString())
+    File(dir, "manifest.txt").writeText("# TEST-ONLY: example data seeds 1..3\nd1.hdse\nd2.hdse\nd3.hdse\n")
+    println("wrote domain set to ${dir.path}: ${ExampleDataSeeds.ALL.size} HDSE files, ${keys.size} keys each")
+}
+
+/** FIPS-197 Appendix C.3 example key (AES-256), PUBLISHED. */
+private const val C3_KEY = "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
 
 private const val KW_AD_FILE = "KW_AD_128.txt"
 private const val KW_AD_KEYS = 500 // 5 plaintext lengths x 100 (reference/vectors/README.md)

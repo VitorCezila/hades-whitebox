@@ -42,6 +42,8 @@ Thumbs.db
 *.seed
 # Generated white-box table blobs (and their C wrappers) are build outputs, never committed.
 *.hdsr
+# Generated domain-encoding files (docs/table-format.md, HDSE) are build outputs too.
+*.hdse
 hades_root_blob.c
 secrets/
 .env

@@ -180,8 +180,12 @@ ctest --test-dir build/reference --output-on-failure
 # C runtime root (host): C.1 example-key blobs (stages A/B/C x 3 example seeds) vs FIPS-197 C.1 +
 # 1,000-block differential vs reference AES each, the --emit-c array; plus the chow-math §11
 # differential (102 example keys x 100 blocks, all 284 AESAVS DECRYPT); AES-KW unwrap over the root
-# (kw_test: RFC 3394 §4.1, all 500 CAVP KW_AD_128, round-trip vs reference KW); negative controls in all.
-# exportTestBlobs writes ~380 MB of example-key blobs under generator/build/ (gitignored).
+# (kw_test: RFC 3394 §4.1, all 500 CAVP KW_AD_128, round-trip vs reference KW); masked AES-128/256
+# core over the domain encoding E (maes_kat_test: FIPS-197 C.1/C.3 + AESAVS 128/256 enc+dec under 3
+# example data seeds, 12,000-block differential; maes_rng_test; maes_leak_scan + zero-mask control);
+# negative controls in all.
+# exportTestBlobs writes ~380 MB of example-key blobs under generator/build/ (gitignored), plus
+# domain/d{1,2,3}.hdse (E for example data seeds, docs/table-format.md HDSE v1).
 ./gradlew :generator:exportTestBlobs                # writes generator/build/test-blobs
 cmake -S runtime -B build/runtime -DHADES_TEST_BLOB_DIR=$PWD/generator/build/test-blobs   # CI adds: -DCMAKE_BUILD_TYPE=Debug -DHADES_RUNTIME_SANITIZE=ON
 cmake --build build/runtime

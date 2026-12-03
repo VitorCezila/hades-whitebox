@@ -40,7 +40,7 @@ tasks.test {
     systemProperty("hades.aesavs.dir", rootProject.file("reference/vectors").absolutePath)
     maxHeapSize = "1g"
     testLogging {
-        events("failed")
+        events("passed", "failed")
         showStandardStreams = true
         exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL
     }
