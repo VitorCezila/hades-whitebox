@@ -106,7 +106,7 @@ static void perturb(uint8_t *buf, size_t len) {
 static void report(const char *name, unsigned match, unsigned total) {
     int ok = mode == MODE_NORMAL ? match == total : match == 0;
     printf("  %s: %u/%u match", name, match, total);
-    if (mode != MODE_NORMAL) printf(" (perturbed outputs caught: %u of %u)", total - match, total);
+    if (mode != MODE_NORMAL) printf(" (diverged, i.e. caught: %u of %u)", total - match, total);
     printf("%s\n", ok ? "" : "  <-- WRONG");
     if (!ok || total == 0) families_bad++;
 }
@@ -191,14 +191,15 @@ static size_t bssl_seal(const uint8_t *k, size_t key_len, const uint8_t iv[12], 
     return out_len;
 }
 
-/* BoringSSL GCM open. Returns 1 if accepted. */
+/* BoringSSL GCM open of C ‖ T (len ≥ 16) into out, which holds len − 16 bytes (BoringSSL zeroes
+ * max_out_len bytes of out on a rejected tag, so the capacity must be exact). Returns 1 if accepted. */
 static int bssl_open(const uint8_t *k, size_t key_len, const uint8_t iv[12], const uint8_t *aad,
                      size_t aad_len, const uint8_t *in, size_t len, uint8_t *out) {
     EVP_AEAD_CTX ctx;
     size_t out_len = 0;
     int ok;
-    if (!EVP_AEAD_CTX_init(&ctx, gcm_aead(key_len), k, key_len, 16, NULL)) return 0;
-    ok = EVP_AEAD_CTX_open(&ctx, out, &out_len, len, iv, 12, in, len, aad, aad_len) &&
+    if (len < 16 || !EVP_AEAD_CTX_init(&ctx, gcm_aead(key_len), k, key_len, 16, NULL)) return 0;
+    ok = EVP_AEAD_CTX_open(&ctx, out, &out_len, len - 16, iv, 12, in, len, aad, aad_len) &&
          out_len == len - 16;
     EVP_AEAD_CTX_cleanup(&ctx);
     return ok;
