@@ -237,6 +237,7 @@ HDS_Result HDS_Key_Unwrap(HDS_Engine*, const uint8_t* blob, size_t len, HDS_KeyR
 HDS_Result HDS_Key_Import(HDS_Engine*, const uint8_t* blob, size_t len, HDS_KeyRef* out);
 HDS_Result HDS_Cipher_Decrypt(HDS_Engine*, HDS_KeyRef, HDS_CipherParams*, const uint8_t* in, size_t len, uint8_t* out, size_t* out_len);
 HDS_Result HDS_Key_Wrap(HDS_Engine*, HDS_KeyRef key, HDS_KeyRef kek, uint8_t* out, size_t* out_len);
+HDS_Result HDS_Key_UnwrapWith(HDS_Engine*, HDS_KeyRef kek, const uint8_t* blob, size_t len, HDS_KeyRef* out);
 void       HDS_Key_Release(HDS_Engine*, HDS_KeyRef);
 ```
 

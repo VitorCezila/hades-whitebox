@@ -1,6 +1,7 @@
 # Key domain — Phase 2 plan (protected domain, handles, blobs)
 
-_Status: plan for review. Last updated: 2026-12-07 (step 2.5 decisions in §6, §7; step 2.6 in §8)._
+_Status: plan for review. Last updated: 2026-12-07 (step 2.5 decisions in §6, §7; step 2.6 in §8;
+step 2.7 usage split and KEK rules in §6, §9.1)._
 
 This is the specification for Phase 2 of the roadmap (`design.md` §10): `KeyHandle`,
 `unwrap`/`wrap`/`import`, AES-GCM over an encoded key and diversified blobs. Each sub-step listed
@@ -149,9 +150,12 @@ The reverse direction (shares → ê) is used by §8's unwrap:
   in the `.so`.
 - `hds_engine_acquire(engine, ref, required)` is the single ref and usage gate. Every key operation
   (2.6–2.8) goes through it before touching ê.
-- **Usage bits:** `UNWRAP`, `DECRYPT`, `ENCRYPT`, `WRAP` (the key may act as a KEK), `EXPORT` (the
-  key may leave the domain wrapped) and `MAC`. Every operation checks the bit before touching the
-  key.
+- **Usage bits:** `UNWRAP` (the key may act as KEK for `HDS_Key_UnwrapWith`, i.e. import),
+  `DECRYPT`, `ENCRYPT`, `WRAP` (the key may act as KEK for `HDS_Key_Wrap`, i.e. export), `EXPORT`
+  (the key may leave the domain wrapped) and `MAC`. Every operation checks the bit before touching
+  the key. The WRAP/UNWRAP split (decided 2026-12-07, step 2.7) follows PKCS#11
+  `CKA_WRAP`/`CKA_UNWRAP`: a backend can issue an import-only transport KEK that can't become an
+  export channel.
 - **Result codes:** `hds_result.h` defines named `HDS_Result` constants. In Phase 2 they are fixed
   random 32-bit values with pairwise Hamming distance ≥ 12 (checked by a test). In Phase 3 the
   generator emits them from the code seed (`design.md` §6). Code compares only against the named
@@ -232,16 +236,24 @@ alg     = 0x01 AES-128 | 0x02 AES-256
 
 - `HDS_Key_Wrap(key, kek)` produces `KW_kek(H ‖ k)` with the §7 header. It requires
   `key.usage ∋ EXPORT` and `kek.usage ∋ WRAP`.
-  - The key data enter as shares (§5.1).
+  - The key data enter as shares (§5.1); H is public and is split with fresh randomness.
   - Each `CIPH_kek` call takes `A` in the clear and `R_i` as shares.
   - Its output is unmasked: every KW intermediate under the KEK is ciphertext-like and becomes
     part of the public output.
+  - **Step 2.7 decisions (2026-12-07):** the KEK must be at least as long as the key
+    (SP 800-57 Pt 1), otherwise `HDS_ERR_USAGE`; `key == kek` (same ref) is `HDS_ERR_ARG`. Two
+    slots holding the same value are not detected.
 - `HDS_Key_UnwrapWith(blob, kek)` runs the inverse with `CIPH⁻¹_kek`.
   - Every R stays as shares from end to end, and only A is unmasked.
   - After the A check and the H check, the key shares are converted to ê (§5.1, reverse
     direction).
-  - It requires `kek.usage ∋ WRAP`.
+  - It requires `kek.usage ∋ UNWRAP` (amended in step 2.7; this plan originally gated it on
+    `WRAP`, leaving `UNWRAP` without a consumer). Any KEK length is accepted.
 - The output interoperates: a backend or another Hades holding the same KEK can unwrap it.
+- Implementation: `runtime/src/hds_kwm.c` (KW over the masked core, general length so the CAVP
+  vectors run through it) under `HDS_Key_Wrap` / `HDS_Key_UnwrapWith` in `hds_engine.c`.
+- **Honest limit:** a KEK whose value the attacker knows turns `Wrap` into a decode path for every
+  key carrying `EXPORT`. That is inherent to export; it is what the `EXPORT` and `WRAP` bits gate.
 
 ### 9.2 HDS1 blob (this freezes the `design.md` §5 draft)
 
@@ -290,7 +302,7 @@ proves the check can fail.
 | 2.4 | Root v2 + KW → ê | C.1 stages A/B/C × 3 code seeds with Ê applied in the harness; `chow-math.md` §11 differential; RFC 3394 §4.1 and all 500 `KW_AD_128` on the core, output decoded by test-only `Ê⁻¹`; v1 vs v2 byte-identical outside `Tyi_1`/`T10` | decode with the wrong data seed caught; v1 blob rejected by the v2 loader |
 | 2.5 | Engine + `HDS_Key_Unwrap` (Model A) | envelope round-trip vs reference KW for 102 example keys × {128, 256}; bad A, bad H, bad length → `INVALID_BLOB` with no slot created; stale/forged ref rejected; every usage denial; result-code Hamming test | test-hooks build with the usage check disabled must fail the usage test |
 | 2.6 | AES-GCM over a handle | CAVP GCM 128/256 encrypt (test IV hook) and decrypt incl. FAIL (96-bit IV, 128-bit tag; skips counted); random encrypt → decrypt round-trip | tampered tag accepted → caught |
-| 2.7 | `wrap(key, kek)` / unwrap with KEK | RFC 3394 §4.1, §4.3, §4.6; CAVP `KW_AE/AD_128` and `KW_AE/AD_256` (vendor `_256`) through the core; wrap → unwrap round-trip | unwrap under the wrong KEK accepted → caught |
+| 2.7 | `wrap(key, kek)` / unwrap with KEK | RFC 3394 §4.1, §4.3, §4.6; CAVP `KW_AE/AD_128` and `KW_AE/AD_256` (vendor `_256`) through the core; wrap → unwrap round-trip | unwrap under the wrong KEK accepted → caught (the test hook disables the whole A + H decision: with A alone skipped, the H check still catches a wrong KEK) |
 | 2.8 | HDS1 import / export (PERSISTENT) | generator-emitted HDS1 fixtures (example keys, example data seeds) import and decrypt a GCM KAT; export → import round-trip; a blob from another data seed rejected; every single-bit flip of every field rejected | test-hooks build that skips the MAC compare must fail the bit-flip test |
 | 2.9 | **Phase 2 close:** BoringSSL differential | BoringSSL at a pinned commit, built in CI: random keys × GCM encrypt/decrypt, KW wrap/unwrap, CMAC, Hades vs BoringSSL | perturbed Hades output caught |
 
