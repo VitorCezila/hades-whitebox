@@ -8,10 +8,10 @@
 ## Current focus
 
 **Phase 2 — Key domain.** The plan is `docs/key-domain.md`. Done so far: the `reference/` oracle
-covers AES-256, CMAC and GCM; E is sampled from the data seed (HDSE v1, `docs/table-format.md`);
-the masked AES-128/256 core runs over ê in `runtime/`. Next: 2.4, root format v2 with E folded
-onto root bytes 8..15, so KW unwrap writes ê and the raw path becomes internal only (key-domain §4,
-§10 row 2.4). Crypto step: plan mode first.
+covers AES-256, CMAC and GCM; E is sampled from the data seed (HDSE v1); the masked AES-128/256
+core runs over ê; the root is HDSR v2 (E on bytes 8..15) and KW unwrap writes ê, never the clear
+key. Next: 2.5, the engine, handle table and `HDS_Key_Unwrap` with the Model A `H ‖ k` envelope,
+usage bits and result codes (key-domain §6, §7, §10 row 2.5). Crypto step: plan mode first.
 
 ## Milestones
 
@@ -41,7 +41,7 @@ Each item is one PR; its oracle and negative control are in `docs/key-domain.md`
 - [x] Key-domain plan (`docs/key-domain.md`; persistence, KW failure, ext. reference, scopes decided)
 - [x] 2.2 Reference AES-256, GCM, CMAC in `reference/` + FIPS-197 C.3, AESAVS 256, CAVP GCM/CMAC
 - [x] 2.3 Domain encoding E (data seed) + masked AES-128/256 core, enc + dec, with leak scan
-- [ ] 2.4 Root format v2 (E on bytes 8..15); KW unwrap writes ê, raw path internal only
+- [x] 2.4 Root format v2 (E on bytes 8..15); KW unwrap writes ê, raw path internal only
 - [ ] 2.5 Engine, handle table, `HDS_Key_Unwrap` (Model A `H ‖ k` envelope), usage, result codes
 - [ ] 2.6 AES-GCM encrypt/decrypt over a handle (masked GHASH)
 - [ ] 2.7 `wrap(key, kek)` / unwrap with a KEK handle (RFC 3394 via masked AES)
@@ -50,8 +50,8 @@ Each item is one PR; its oracle and negative control are in `docs/key-domain.md`
 
 ## Open questions
 
-- Raw unwrap output: `hds_kw_unwrap` still writes key data in the clear until step 2.4 lands
-  (key-domain §4); it must never be reachable from JNI.
+- Root A half: KW keeps A clear (root bytes 0..7 have no external encoding until Phase 5,
+  key-domain §11); check in Phase 4 how much the clear A exposes to BGE on round 1.
 - Mixing bijections: Phase 1 samples uniform GL(n,2); check whether Chow requires full-rank 4×4
   sub-blocks in MB (`docs/chow-math.md` §6) before Phase 5 hardening.
 
@@ -65,12 +65,13 @@ _(One line per metric, latest only. Filled in as things get measured.)_
 - Masked AES-128/256 core over ê (host, ASan/UBSan): FIPS-197 C.1/C.3 + AESAVS ECB 128/256 enc+dec (1,378) under 3 example-data-seed domains, 12,000-block differential vs reference, generator ê agreement 54/54, same output under 2 RNG streams + OS RNG (4,000 blocks) — all pass in CI (run 46991597161); 5 negative controls caught (wrong domain, flipped AESAVS-256, same RNG stream, zero mask, JVM corrupted A⁻¹)
 - Leak scan of the masked core's buffers (4-byte windows of k / clear round keys, 5,400 probes): 0 hits; zero-mask RNG control trips it (373,000 hits). Buffers only — no registers/stack, not a DCA result
 - Reference AES-KW: RFC 3394 §4.1 + CAVP SP 800-38F KW_AE_128 (500) + KW_AD_128 (500, 100 FAIL) — all pass in CI (run 46933808194); 2 negative controls caught (wrong C, accepted FAIL); vector files SHA-256-pinned at configure
-- White-box AES-KW unwrap (host, ASan/UBSan): RFC 3394 §4.1 (stages A/B/C × 3 seeds + emit-c) + CAVP KW_AD_128 500/500 (400 P, 100 FAIL rejected and zeroed) + round-trip vs reference KW, 102 keys × 6 lengths with bit-flip rejection — all pass in CI (run 46933808194); 5 negative controls caught
+- White-box AES-KW unwrap over root v2, output ê decoded by test-only Ê⁻¹ (host, ASan/UBSan): RFC 3394 §4.1 (stages A/B/C × 3 seed pairs + emit-c, output ≠ clear key) + CAVP KW_AD_128 500/500 (400 P, 100 FAIL rejected and zeroed) + round-trip vs reference KW, 102 keys × 6 lengths with bit-flip rejection — all pass in CI (run 47871343116); 7 negative controls caught (incl. wrong data seed on decode and on unwrap)
 - Chow generator (JVM, stage C): FIPS-197 A.1/C.1 + CAVP HMAC_DRBG SHA-256 (240) + AESAVS DECRYPT (284) + 10,200-block differential vs JDK AES — all pass in CI; 3 negative controls caught
 - BGE on plain Chow root: _not run yet_
 - DCA traces to recover root key: _not run yet_
 - DCA on the masked working-key core: _not run yet_ (Phase 4; first order, expected to fall to second-order/collision)
 - Per-block latency (root vs native AES): _not measured_
-- C runtime root (host, ASan/UBSan): C.1 (stages A/B/C × 3 seeds, 9,000 blocks) + chow-math §11 differential — 102 example keys over 3 seeds × 100 = 10,200 blocks vs reference AES and AESAVS DECRYPT 284/284 (150 table generations) — all pass in CI (run 46928110221); 7 negative controls caught
-- Chow root blob: 520,208 B (16 B header + 520,192 B tables, XOR packed), measured by the generator; ~30 ms to generate on JVM (CI run 46742267175)
+- C runtime root v2 (host, ASan/UBSan, Ê in the harness): C.1 (stages A/B/C × 3 seed pairs, 9,000 blocks) + chow-math §11 differential — 102 example keys over 3 seeds × 100 = 10,200 blocks vs reference AES and AESAVS DECRYPT 284/284 (150 table generations) — all pass in CI (run 47871343116); 8 negative controls caught (incl. v1 blob rejected, wrong data seed)
+- Root v1 → v2 regression (JVM): byte-identical except exactly the 8 folded Tyi_1 and 8 T10 tables, stages A/B/C × 3 seed pairs — pass in CI (run 47871343116)
+- Chow root blob (v2): 520,208 B (16 B header + 520,192 B tables, XOR packed), unchanged by folding E; ~32 ms to generate on JVM (local)
 - Table size in APK: _not measured_ (blob not yet embedded in the .so)
