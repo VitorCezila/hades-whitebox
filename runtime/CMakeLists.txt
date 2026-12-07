@@ -51,9 +51,12 @@ if(NOT HADES_TEST_BLOB_DIR OR NOT EXISTS "${HADES_TEST_BLOB_DIR}/c1_stageC_seed1
    OR NOT EXISTS "${HADES_TEST_BLOB_DIR}/c1_v1_stageC_seed1.hdsr"
    OR NOT EXISTS "${HADES_TEST_BLOB_DIR}/diff/manifest.txt"
    OR NOT EXISTS "${HADES_TEST_BLOB_DIR}/kw/manifest.txt"
-   OR NOT EXISTS "${HADES_TEST_BLOB_DIR}/domain/manifest.txt")
+   OR NOT EXISTS "${HADES_TEST_BLOB_DIR}/domain/manifest.txt"
+   OR NOT EXISTS "${HADES_TEST_BLOB_DIR}/domain/d1_v1.hdse"
+   OR NOT EXISTS "${HADES_TEST_BLOB_DIR}/hds1/manifest.txt"
+   OR NOT EXISTS "${HADES_TEST_BLOB_DIR}/hds1/malformed.txt")
   message(FATAL_ERROR "HADES_TEST_BLOB_DIR must point at the output of "
-                      "'./gradlew :generator:exportTestBlobs' (missing c1_stageC_seed1.c, c1_v1_stageC_seed1.hdsr, diff/, kw/ or domain/ manifest)")
+                      "'./gradlew :generator:exportTestBlobs' (missing c1_stageC_seed1.c, c1_v1_stageC_seed1.hdsr, diff/, kw/, domain/ or hds1/ files)")
 endif()
 
 # Reference AES oracle, TEST-ONLY: it takes raw keys and is not constant-time. It must never be
@@ -372,4 +375,24 @@ add_test(NAME cmacm_leak_scan_detects_zero_mask
          COMMAND cmacm_test ${HADES_TEST_BLOB_DIR} ${_ref_dir}/vectors --leak-scan --zero-mask)
 set_tests_properties(cmacm_leak_scan_detects_zero_mask PROPERTIES
   PASS_REGULAR_EXPRESSION "cmac leak scan: [1-9][0-9]* hits \\(zero-mask RNG\\)"
+  FAIL_REGULAR_EXPRESSION "AddressSanitizer|UndefinedBehaviorSanitizer|runtime error:")
+
+# --- HDS1 import / export PERSISTENT (docs/key-domain.md §9.2, §10 row 2.8) ---
+
+# Generator HDS1 fixtures (CAVP GCM / FIPS-197 keys, 3 example data seeds) import as the encoded
+# key, export byte for byte and decrypt their CAVP gcmDecrypt cases; Model A -> Export -> Import
+# round-trip with GCM; another data seed, every single-bit flip, MAC-valid malformed blobs and bad
+# lengths rejected with no slot; table full, export gates, arguments.
+add_executable(hds1_test test/hds1_test.c test/maes_support.c test/test_support.c
+               ${_ref_dir}/test/rsp_reader.c)
+target_include_directories(hds1_test PRIVATE ${_ref_dir}/test)
+target_link_libraries(hds1_test PRIVATE hades_runtime_testhooks hades_test_aes_ref)
+add_test(NAME hds1_test COMMAND hds1_test ${HADES_TEST_BLOB_DIR} ${_ref_dir}/vectors)
+
+# Negative control (row 2.8): with the MAC compare skipped by the test hook, the bit-flip test must
+# report accepted flips.
+add_test(NAME hds1_detects_skipped_mac
+         COMMAND hds1_test ${HADES_TEST_BLOB_DIR} ${_ref_dir}/vectors --skip-mac-check)
+set_tests_properties(hds1_detects_skipped_mac PROPERTIES
+  PASS_REGULAR_EXPRESSION "bit flips accepted: [1-9][0-9]*"
   FAIL_REGULAR_EXPRESSION "AddressSanitizer|UndefinedBehaviorSanitizer|runtime error:")

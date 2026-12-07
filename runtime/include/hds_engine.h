@@ -43,8 +43,8 @@ typedef uint32_t HDS_KeyRef;
 #define HDS_MAX_KEYS 64
 
 /*
- * Creates an engine over a root blob (HDSR v2, stage C only) and the domain encoding E of the
- * same data seed (HDSE v1). The root is zero-copy: `root_blob` must outlive the engine. E is
+ * Creates an engine over a root blob (HDSR v2, stage C only) and the HDSE v2 file of the same data
+ * seed (E, HDS1 app tag, ê_mac). The root is zero-copy: `root_blob` must outlive the engine. E is
  * copied. Returns HDS_OK, HDS_ERR_ARG (NULL pointer) or HDS_ERR_INTERNAL (malformed or non-stage-C
  * root, malformed E, allocation failure); *engine is NULL on failure.
  *
@@ -94,6 +94,38 @@ HDS_Result HDS_Key_Wrap(HDS_Engine *engine, HDS_KeyRef key, HDS_KeyRef kek, uint
  */
 HDS_Result HDS_Key_UnwrapWith(HDS_Engine *engine, HDS_KeyRef kek, const uint8_t *blob, size_t len,
                               HDS_KeyRef *out);
+
+/* ---- HDS1 import / export PERSISTENT (key-domain §9.2) ----------------------------------- */
+
+/* Scope constant: a fixed random value compared exactly (Phase 3 diversifies it per build). The
+ * HDS1 wire byte for PERSISTENT is 0x01. */
+#define HDS_SCOPE_PERSISTENT ((uint32_t)0x233859E6u)
+#define HDS_HDS1_LEN_128 48 /* "HDS1" ‖ tag(8) ‖ alg ‖ usage ‖ scope ‖ 0 ‖ ê(16) ‖ CMAC(16) */
+#define HDS_HDS1_LEN_256 64 /* the same with ê(32) */
+
+/*
+ * Model B import (key-domain §9.2, design.md §5): `blob` is an HDS1 blob, len 48 (AES-128) or 64
+ * (AES-256), produced for this app's data seed (generator / hades-keytool, or HDS_Key_Export).
+ * The magic, the app tag, alg vs length, the usage bits (nonzero, none unknown), scope = 0x01,
+ * reserved = 0 and the AES-CMAC under the data-seed MAC key are all checked, with one decision.
+ * ê is stored as-is; nothing is decoded.
+ *
+ * Returns HDS_OK and writes *out; HDS_ERR_INVALID_BLOB (any check failed: no slot is created);
+ * HDS_ERR_TABLE_FULL; HDS_ERR_ARG; HDS_ERR_INTERNAL (RNG failure). *out is written only on HDS_OK.
+ */
+HDS_Result HDS_Key_Import(HDS_Engine *engine, const uint8_t *blob, size_t len, HDS_KeyRef *out);
+
+/*
+ * Exports the key behind `key` as an HDS1 blob of this app (key-domain §9.2). `key` must carry
+ * HDS_USAGE_EXPORT; `scope` must be HDS_SCOPE_PERSISTENT (the only scope in Phase 2). The blob
+ * keeps the key's alg and usage, carries ê (never the clear key) and is MACed through the masked
+ * cipher. *out_len is the capacity of out on entry and 48 / 64 on HDS_OK.
+ *
+ * Returns HDS_OK; HDS_ERR_ARG (NULL, unknown scope, capacity); HDS_ERR_BAD_HANDLE; HDS_ERR_USAGE;
+ * HDS_ERR_INTERNAL (RNG failure). out and *out_len are written only on HDS_OK.
+ */
+HDS_Result HDS_Key_Export(HDS_Engine *engine, HDS_KeyRef key, uint32_t scope, uint8_t *out,
+                          size_t *out_len);
 
 /* Zeroizes the slot and invalidates every ref to it. Returns HDS_OK or HDS_ERR_BAD_HANDLE. */
 HDS_Result HDS_Key_Release(HDS_Engine *engine, HDS_KeyRef ref);
