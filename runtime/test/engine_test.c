@@ -551,6 +551,31 @@ static void test_args(const char *dir, const char *diff_dir, const entry *keys) 
         printf("T5: truncated root/E or malformed E accepted\n");
         ok = 0;
     }
+    { /* HDSE v1 (retired with step 2.8): rejected as-is, and with only its version byte bumped. */
+        uint8_t hv1[HDS_DOMAIN_FILE_LEN];
+        char path[1024];
+        size_t n = 0;
+        FILE *f;
+        snprintf(path, sizeof path, "%s/domain/d1_v1.hdse", dir);
+        f = fopen(path, "rb");
+        if (f != NULL) {
+            n = fread(hv1, 1, sizeof hv1, f);
+            fclose(f);
+        }
+        if (n != 152u) {
+            printf("T5: cannot read %s as a 152-byte HDSE v1\n", path);
+            ok = 0;
+        } else if (HDS_Engine_Init(&eng, root, HDS_ROOT_BLOB_LEN, hv1, n) != HDS_ERR_INTERNAL || eng) {
+            printf("T5: HDSE v1 accepted by the engine\n");
+            ok = 0;
+        }
+        memcpy(hv1, dom, sizeof hv1);
+        hv1[4] = 1u; /* a v2 body labelled v1 */
+        if (HDS_Engine_Init(&eng, root, HDS_ROOT_BLOB_LEN, hv1, sizeof hv1) != HDS_ERR_INTERNAL || eng) {
+            printf("T5: HDSE with version 1 accepted by the engine\n");
+            ok = 0;
+        }
+    }
     if (HDS_Engine_Init(&eng, root, HDS_ROOT_BLOB_LEN, dom, HDS_DOMAIN_FILE_LEN) != HDS_OK || !eng) {
         printf("T5: valid init failed\n");
         ok = 0;

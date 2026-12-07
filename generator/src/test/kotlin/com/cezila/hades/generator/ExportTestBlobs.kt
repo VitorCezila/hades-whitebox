@@ -27,10 +27,17 @@ import java.io.File
  *                                       SP 800-38F KW_AD_128.txt (runtime/test/kw_test.c):
  *     manifest.txt                    — `<seed#> <data-seed#> <key-hex> <file>` per blob
  *     k###.hdsr                       — file order, seeds round-robin
- *   domain/                           — docs/key-domain.md §3 E for each example DATA seed:
- *     d{1,2,3}.hdse                   — HDSE v1 (docs/table-format.md)
+ *   domain/                           — docs/key-domain.md §3, §9.2 for each example DATA seed:
+ *     d{1,2,3}.hdse                   — HDSE v2 (docs/table-format.md): E, app tag, ê_mac
+ *     d1_v1.hdse                      — data seed 1 in the retired HDSE v1: the runtime must reject it
  *     kats.txt                        — `<seed#> <key-hex> <ê-hex>` cross-check lines
  *     manifest.txt                    — the three file names
+ *   hds1/                             — docs/key-domain.md §9.2 HDS1 fixtures (Model B producer):
+ *     manifest.txt                    — `<data-seed#> <usage-hex> <key-hex> <blob-hex>`: every distinct
+ *                                       key of the PUBLISHED CAVP gcmDecrypt128/256 IVlen 96 / Taglen
+ *                                       128 sections (data seeds round-robin), then FIPS-197 C.1/C.3
+ *                                       under every data seed
+ *     malformed.txt                   — `<name> <blob-hex>`: data seed 1, one bad field each, VALID MAC
  */
 fun main(args: Array<String>) {
     require(args.size == 2) { "usage: ExportTestBlobsKt <out-dir> <aesavs-dir>" }
@@ -51,6 +58,7 @@ fun main(args: Array<String>) {
     exportDifferentialSet(File(dir, "diff"), File(args[1]))
     exportKwSet(File(dir, "kw"), File(args[1]))
     exportDomainSet(File(dir, "domain"))
+    exportHds1Set(File(dir, "hds1"), File(args[1]))
 }
 
 /** E of example data seed idx + 1, paired with example code seed idx + 1. */
@@ -75,13 +83,91 @@ private fun exportDomainSet(dir: File) {
     kats.append("# TEST-ONLY: example data seeds and example keys (FIPS-197 C.1/C.3, public-seed test DRBG).\n")
     kats.append("# <seed#> <key-hex> <encoded-key-hex>\n")
     ExampleDataSeeds.ALL.forEachIndexed { i, seed ->
-        val e = DomainEncoding.sample(seed)
-        File(dir, "d${i + 1}.hdse").writeBytes(e.write())
+        val dd = DataDomain.sample(seed)
+        val e = dd.e
+        File(dir, "d${i + 1}.hdse").writeBytes(dd.write())
+        if (i == 0) File(dir, "d1_v1.hdse").writeBytes(e.writeV1())
         for (k in keys) kats.append("${i + 1} ${k.toHex()} ${e.encode(k).toHex()}\n")
     }
     File(dir, "kats.txt").writeText(kats.toString())
     File(dir, "manifest.txt").writeText("# TEST-ONLY: example data seeds 1..3\nd1.hdse\nd2.hdse\nd3.hdse\n")
     println("wrote domain set to ${dir.path}: ${ExampleDataSeeds.ALL.size} HDSE files, ${keys.size} keys each")
+}
+
+private val GCM_DECRYPT_FILES = listOf("gcmDecrypt128.rsp" to 16, "gcmDecrypt256.rsp" to 32)
+private const val GCM_KEYS_PER_FILE = 375 // IVlen 96 x Taglen 128: 25 sections x 15 (runtime/test/gcm_test.c)
+private val HDS1_USAGES = intArrayOf(0x16, 0x02, 0x3F, 0x12) // all carry DECRYPT; 0x02 lacks EXPORT
+
+/**
+ * docs/key-domain.md §10 row 2.8 fixtures. Keys: the PUBLISHED CAVP GCM decrypt keys (so each
+ * imported blob can decrypt its own CAVP case) and FIPS-197 C.1/C.3. Data seeds: ExampleDataSeeds.
+ */
+private fun exportHds1Set(dir: File, vectorsDir: File) {
+    dir.deleteRecursively()
+    dir.mkdirs()
+    val dds = ExampleDataSeeds.ALL.map { DataDomain.sample(it) }
+    val m = StringBuilder()
+    m.append("# TEST-ONLY: PUBLISHED NIST CAVP GCM / FIPS-197 keys under example data seeds, never real keys.\n")
+    m.append("# <data-seed#> <usage-hex> <key-hex> <blob-hex>\n")
+    var n = 0
+    fun emit(seedIdx: Int, k: ByteArray) {
+        val usage = HDS1_USAGES[n % HDS1_USAGES.size]
+        m.append("${seedIdx + 1} ${"%02x".format(usage)} ${k.toHex()} ${Hds1.encode(dds[seedIdx], k, usage).toHex()}\n")
+        n++
+    }
+    for ((name, klen) in GCM_DECRYPT_FILES) {
+        val f = File(vectorsDir, name)
+        require(f.isFile) { "missing CAVP file ${f.path}" }
+        val keys = LinkedHashSet<String>()
+        var ivlen = -1
+        var taglen = -1
+        for (raw in f.readLines(Charsets.US_ASCII)) {
+            val line = raw.trim()
+            when {
+                line.startsWith("[IVlen = ") -> ivlen = line.removePrefix("[IVlen = ").removeSuffix("]").trim().toInt()
+                line.startsWith("[Taglen = ") -> taglen = line.removePrefix("[Taglen = ").removeSuffix("]").trim().toInt()
+                line.startsWith("Key = ") && ivlen == 96 && taglen == 128 -> keys.add(line.removePrefix("Key = ").trim().lowercase())
+            }
+        }
+        require(keys.size == GCM_KEYS_PER_FILE) { "$name: expected $GCM_KEYS_PER_FILE distinct keys, got ${keys.size}" }
+        keys.forEachIndexed { i, k -> emit(i % dds.size, hex(k).also { require(it.size == klen) }) }
+    }
+    for (s in dds.indices) for (k in listOf(hex(Fips197Vectors.C1_KEY), hex(C3_KEY))) emit(s, k)
+    File(dir, "manifest.txt").writeText(m.toString())
+
+    // One bad field each, MAC valid over the bad bytes (data seed 1).
+    val dd = dds[0]
+    val k16 = dd.e.encode(hex(Fips197Vectors.C1_KEY))
+    val k32 = dd.e.encode(hex(C3_KEY))
+    val tag = dd.appTag()
+    val bad = LinkedHashMap<String, ByteArray>()
+    fun a(magic: String = "HDS1", t: ByteArray = tag, alg: Int = 1, usage: Int = 0x16, scope: Int = 1, res: Int = 0, e: ByteArray = k16) =
+        Hds1.assemble(dd, magic.toByteArray(Charsets.US_ASCII), t, alg, usage, scope, res, e)
+    bad["magic-HDS2"] = a(magic = "HDS2")
+    bad["magic-hds1"] = a(magic = "hds1")
+    bad["tag-of-seed2"] = a(t = dds[1].appTag())
+    bad["tag-zero"] = a(t = ByteArray(8))
+    bad["alg-0"] = a(alg = 0)
+    bad["alg-3"] = a(alg = 3)
+    bad["alg-256-on-16B"] = a(alg = 2)
+    bad["alg-128-on-32B"] = a(alg = 1, e = k32)
+    bad["usage-0"] = a(usage = 0)
+    bad["usage-40"] = a(usage = 0x40)
+    bad["usage-96"] = a(usage = 0x96)
+    bad["scope-0"] = a(scope = 0)
+    bad["scope-2"] = a(scope = 2)
+    bad["scope-ff"] = a(scope = 0xff)
+    bad["reserved-01"] = a(res = 1)
+    bad["reserved-80"] = a(res = 0x80, e = k32, alg = 2)
+    val mal = StringBuilder()
+    mal.append("# TEST-ONLY: FIPS-197 C.1/C.3 example keys, example data seed 1; one bad field, valid MAC.\n")
+    mal.append("# <name> <blob-hex>\n")
+    for ((name, b) in bad) mal.append("$name ${b.toHex()}\n")
+    File(dir, "malformed.txt").writeText(mal.toString())
+    k16.fill(0)
+    k32.fill(0)
+    dds.forEach { it.wipe() }
+    println("wrote HDS1 set to ${dir.path}: $n fixtures, ${bad.size} malformed")
 }
 
 /** FIPS-197 Appendix C.3 example key (AES-256), PUBLISHED. */

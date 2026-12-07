@@ -1,7 +1,8 @@
 # Key domain — Phase 2 plan (protected domain, handles, blobs)
 
 _Status: plan for review. Last updated: 2026-12-07 (step 2.5 decisions in §6, §7; step 2.6 in §8;
-step 2.7 usage split and KEK rules in §6, §9.1)._
+step 2.7 usage split and KEK rules in §6, §9.1; step 2.8 HDSE v2 carrier, import decision and
+export signature in §9.2)._
 
 This is the specification for Phase 2 of the roadmap (`design.md` §10): `KeyHandle`,
 `unwrap`/`wrap`/`import`, AES-GCM over an encoded key and diversified blobs. Each sub-step listed
@@ -276,17 +277,34 @@ The total is 48 B (AES-128) or 64 B (AES-256).
   - `L = CIPH(0)` and the subkeys `K1`/`K2` (§6.1) stay as shares. Doubling in GF(2¹²⁸) is linear,
     so it is applied share-wise.
   - The tag comparison is constant-time.
-- `HDS_Key_Import` checks, in this order, the length, the magic, the app tag, reserved = 0, the
-  alg/length match and the usage bits, and finally the MAC. Any failure returns
-  `HDS_ERR_INVALID_BLOB`. On success it copies ê into a slot. There is **no decoding** (Model B,
-  `design.md` §5).
-- `HDS_Key_Export(key, PERSISTENT)` requires `EXPORT`, writes the slot's ê into the layout and
-  MACs it.
+  - **Carrier (decided 2026-12-07, step 2.8):** the app tag and ê_mac reach the runtime in the
+    HDSE v2 file of the data seed (`docs/table-format.md`), next to E. `HDS_Engine_Init` keeps its
+    signature; HDSE v1 is rejected. Each value is the first bytes of its DRBG byte stream
+    (`chow-math.md` §10): tag = 8 B, `k_mac` = 16 B.
+  - Masked CMAC (`runtime/src/hds_cmacm.c`): `dbl(X) = (X ≪ 1) ⊕ (msb(X)·R_128)` is applied to
+    each share with a branch-free select. The message (the blob bytes) is public and is XORed into
+    share 0; `K1`/`K2` are XORed share-wise into the last block. General message length, so every
+    CAVP CMAC vector runs through it. Verify folds `(t0 ⊕ T_blob) ⊕ t1` into one OR, no early exit.
+- `HDS_Key_Import` checks the length first (an early exit: nothing can be parsed without it).
+  Then the magic, the app tag, reserved = 0, the alg/length match, the usage bits (nonzero, no
+  unknown bit), scope = `0x01` and the MAC are **all** evaluated and folded into one decision with
+  a single exit; the MAC is always computed (amended in step 2.8, this list was first written as an
+  ordered early-exit chain). Any failure returns `HDS_ERR_INVALID_BLOB` and creates no slot. On
+  success it copies ê into a slot. There is **no decoding** (Model B, `design.md` §5).
+- `HDS_Key_Export(engine, key, scope, out, out_len)` requires `EXPORT` and
+  `scope == HDS_SCOPE_PERSISTENT` (a fixed random 32-bit constant, diversified in Phase 3; the wire
+  byte is `0x01`; any other value is `HDS_ERR_ARG`). It writes the slot's alg, usage and ê into the
+  layout and MACs it through the masked cipher. CMAC is deterministic, so exporting an imported
+  blob reproduces it byte for byte.
 - **Model B producer.** Until `hades-keytool` exists (Phase 6), the generator emits HDS1 test blobs
   for published example keys from example data seeds, so the import tests have fixtures.
 - **Honest limit:** whoever decodes E also gets `k_mac`, and can forge HDS1 blobs **for that app**.
   The app tag and MAC stop cross-app reuse and accidental corruption. They don't stop an attacker
   who has already lifted E.
+- **Honest limit (step 2.8):** the last step of the import verify combines into `T ⊕ T_blob`. A
+  debugger at that point learns the correct tag of any blob it submits, i.e. a forgery oracle. That
+  attacker can lift E anyway; Phase 4 measures it, Phase 5 may harden it.
+- An HDS1 blob's confidentiality rests entirely on E: the blob carries ê, not a wrapped key.
 - An unknown magic or version returns `HDS_ERR_INVALID_BLOB`. The "needs upgrade" result
   (`design.md` §5) can't occur until an HDS2 exists.
 
@@ -303,7 +321,7 @@ proves the check can fail.
 | 2.5 | Engine + `HDS_Key_Unwrap` (Model A) | envelope round-trip vs reference KW for 102 example keys × {128, 256}; bad A, bad H, bad length → `INVALID_BLOB` with no slot created; stale/forged ref rejected; every usage denial; result-code Hamming test | test-hooks build with the usage check disabled must fail the usage test |
 | 2.6 | AES-GCM over a handle | CAVP GCM 128/256 encrypt (test IV hook) and decrypt incl. FAIL (96-bit IV, 128-bit tag; skips counted); random encrypt → decrypt round-trip | tampered tag accepted → caught |
 | 2.7 | `wrap(key, kek)` / unwrap with KEK | RFC 3394 §4.1, §4.3, §4.6; CAVP `KW_AE/AD_128` and `KW_AE/AD_256` (vendor `_256`) through the core; wrap → unwrap round-trip | unwrap under the wrong KEK accepted → caught (the test hook disables the whole A + H decision: with A alone skipped, the H check still catches a wrong KEK) |
-| 2.8 | HDS1 import / export (PERSISTENT) | generator-emitted HDS1 fixtures (example keys, example data seeds) import and decrypt a GCM KAT; export → import round-trip; a blob from another data seed rejected; every single-bit flip of every field rejected | test-hooks build that skips the MAC compare must fail the bit-flip test |
+| 2.8 | HDS1 import / export (PERSISTENT) | masked CMAC: SP 800-38B App. D.1/D.3, all CAVP `CMACGenAES128/256` and `CMACVerAES128/256` (F rejected), differential vs reference CMAC; generator-emitted HDS1 fixtures (example keys, example data seeds) import and decrypt a GCM KAT, and export reproduces them byte for byte; export → import round-trip; a blob from another data seed rejected; every single-bit flip of every field rejected; MAC-valid blobs with one bad field rejected | test-hooks build that skips the MAC compare must fail the bit-flip test; flipped CMACGen vector; zero-mask RNG trips the CMAC leak scan |
 | 2.9 | **Phase 2 close:** BoringSSL differential | BoringSSL at a pinned commit, built in CI: random keys × GCM encrypt/decrypt, KW wrap/unwrap, CMAC, Hades vs BoringSSL | perturbed Hades output caught |
 
 Sub-steps 2.3 to 2.9 also go through the `vector-check` agent. 2.3, 2.4 and 2.8 get a

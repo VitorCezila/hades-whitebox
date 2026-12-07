@@ -10,7 +10,7 @@ private const val USAGE = """usage: generator --key-file <file> --seed-file <fil
   --data-seed-file  32-byte per-app data seed, raw binary (domain encoding E, docs/key-domain.md §1, §3)
   --out             output blob (docs/table-format.md HDSR v2: E folded onto root bytes 8..15)
   --emit-c          optional: also write the blob as a C array (hades_root_blob)
-  --emit-domain     optional: also write the matching E as HDSE v1 (docs/table-format.md)"""
+  --emit-domain     optional: also write the matching HDSE v2 (E, app tag, ê_mac; docs/table-format.md)"""
 
 /**
  * Generator CLI (stage C only). It never prints key or seed material: error messages name the
@@ -37,10 +37,10 @@ fun main(args: Array<String>) {
         dataSeed?.fill(0)
         fail("--data-seed-file: expected exactly 32 bytes ($dataSeedFile)")
     }
-    val domain: DomainEncoding
+    val data: DataDomain
     val blob = try {
-        domain = DomainEncoding.sample(dataSeed)
-        TableBlob.write(ChowGenerator.generate(key, seed, domain, Stage.C))
+        data = DataDomain.sample(dataSeed)
+        TableBlob.write(ChowGenerator.generate(key, seed, data.e, Stage.C))
     } finally {
         key.fill(0)
         seed.fill(0)
@@ -48,7 +48,8 @@ fun main(args: Array<String>) {
     }
     File(out).writeBytes(blob)
     opts["--emit-c"]?.let { File(it).writeText(CEmitter.emit(blob)) }
-    opts["--emit-domain"]?.let { File(it).writeBytes(domain.write()) }
+    opts["--emit-domain"]?.let { File(it).writeBytes(data.write()) }
+    data.wipe()
     println("wrote ${blob.size} bytes to $out")
 }
 

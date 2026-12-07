@@ -6,7 +6,8 @@
  * Boolean shares (m, r), m ⊕ r = k, and back, WITHOUT ever forming k (key-domain §5.1). There is
  * deliberately no decode function: k → ê and ê → k exist only in test code.
  *
- * E comes from the data seed, through the generator, as an HDSE v1 file (docs/table-format.md).
+ * E comes from the data seed, through the generator, as an HDSE v2 file (docs/table-format.md),
+ * which also carries the HDS1 app tag and the HDS1 MAC key as ê_mac = E(k_mac) (key-domain §9.2).
  * In Phase 3 it is embedded in the .so.
  *
  * No security claim is made by this file. The code holds A_p, A_p⁻¹ and c_p, so whoever lifts E
@@ -24,18 +25,23 @@ extern "C" {
 
 #define HDS_DOMAIN_POSITIONS 8
 #define HDS_DOMAIN_HEADER_LEN 16u
-#define HDS_DOMAIN_BODY_LEN 136u /* 8 x (A rows[8], A^-1 rows[8], c) */
-#define HDS_DOMAIN_FILE_LEN (HDS_DOMAIN_HEADER_LEN + HDS_DOMAIN_BODY_LEN) /* 152 */
+#define HDS_DOMAIN_E_LEN 136u    /* 8 x (A rows[8], A^-1 rows[8], c) */
+#define HDS_DOMAIN_TAG_LEN 8u    /* HDS1 app tag */
+#define HDS_DOMAIN_MAC_KEY_LEN 16u /* ê_mac: the AES-128 HDS1 MAC key under E */
+#define HDS_DOMAIN_BODY_LEN (HDS_DOMAIN_E_LEN + HDS_DOMAIN_TAG_LEN + HDS_DOMAIN_MAC_KEY_LEN) /* 160 */
+#define HDS_DOMAIN_FILE_LEN (HDS_DOMAIN_HEADER_LEN + HDS_DOMAIN_BODY_LEN) /* 176, HDSE v2 */
 
 /* Row r of a matrix is a byte; y = M·x means bit r of y = parity(row_r & x) (chow-math §2). */
 typedef struct {
     uint8_t a[HDS_DOMAIN_POSITIONS][8];
     uint8_t a_inv[HDS_DOMAIN_POSITIONS][8];
     uint8_t c[HDS_DOMAIN_POSITIONS];
+    uint8_t app_tag[HDS_DOMAIN_TAG_LEN];  /* HDS1 app tag (public) */
+    uint8_t e_mac[HDS_DOMAIN_MAC_KEY_LEN]; /* ê_mac = E(k_mac); k_mac is never formed */
 } hds_domain;
 
-/* Parses an HDSE v1 file. Rejects a wrong magic, version, length or reserved field, and any
- * A_p·A_p⁻¹ ≠ I or A_p⁻¹·A_p ≠ I. Returns 0, or -1 (d is then zeroed). */
+/* Parses an HDSE v2 file. Rejects a wrong magic, version (v1 included), length or reserved field,
+ * and any A_p·A_p⁻¹ ≠ I or A_p⁻¹·A_p ≠ I. Returns 0, or -1 (d is then zeroed). */
 int hds_domain_load(hds_domain *d, const uint8_t *buf, size_t len);
 
 /* y = M·x over GF(2), branch-free. */

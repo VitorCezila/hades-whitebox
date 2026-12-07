@@ -194,9 +194,15 @@ ctest --test-dir build/reference --output-on-failure
 # differential vs reference KW, RNG independence); HDS_Key_Wrap / HDS_Key_UnwrapWith (keywrap_test:
 # wrap == reference KW, reference blobs unwrapped to the right ê, round-trip + GCM, wrong KEK / bit
 # flips / bad H rejected with no slot, WRAP/UNWRAP/EXPORT gates, KEK strength; --leak-scan);
+# masked AES-CMAC (cmacm_test: SP 800-38B App. D + all CAVP CMACGen/Ver 128/256, differential vs
+# reference CMAC, RNG independence; --leak-scan); HDS1 HDS_Key_Import / HDS_Key_Export (hds1_test:
+# generator fixtures import as ê and export byte for byte, decrypt their CAVP gcmDecrypt cases,
+# round-trip, another data seed / every bit flip / MAC-valid malformed rejected, gates);
 # negative controls in all.
 # exportTestBlobs writes ~380 MB of example-key blobs under generator/build/ (gitignored), plus
-# domain/d{1,2,3}.hdse (E for example data seeds, docs/table-format.md HDSE v1).
+# domain/d{1,2,3}.hdse (HDSE v2: E, HDS1 app tag, ê_mac; d1_v1.hdse is the rejected v1 control)
+# and hds1/ (HDS1 fixtures from published keys). The generator JVM tests add SP 800-38B App. D +
+# CAVP CMAC for its CMAC (CmacTest) and the HDSE v2 / HDS1 layout (Hds1Test).
 ./gradlew :generator:exportTestBlobs                # writes generator/build/test-blobs
 cmake -S runtime -B build/runtime -DHADES_TEST_BLOB_DIR=$PWD/generator/build/test-blobs   # CI adds: -DCMAKE_BUILD_TYPE=Debug -DHADES_RUNTIME_SANITIZE=ON
 cmake --build build/runtime

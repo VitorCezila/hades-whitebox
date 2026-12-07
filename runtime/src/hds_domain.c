@@ -42,7 +42,7 @@ int hds_domain_load(hds_domain *d, const uint8_t *buf, size_t len) {
     memset(d, 0, sizeof *d);
     if (buf == NULL || len != HDS_DOMAIN_FILE_LEN) return -1;
     if (memcmp(buf, "HDSE", 4) != 0) return -1;
-    if (buf[4] != 1u || buf[5] != 0u) return -1; /* version 1, LE u16 */
+    if (buf[4] != 2u || buf[5] != 0u) return -1; /* version 2, LE u16; v1 is retired */
     if (buf[6] != 0u || buf[7] != 0u) return -1;
     if (le32(buf + 8) != HDS_DOMAIN_BODY_LEN) return -1;
     if (le32(buf + 12) != 0u) return -1;
@@ -56,6 +56,9 @@ int hds_domain_load(hds_domain *d, const uint8_t *buf, size_t len) {
             return -1;
         }
     }
+    memcpy(d->app_tag, buf + HDS_DOMAIN_HEADER_LEN + HDS_DOMAIN_E_LEN, HDS_DOMAIN_TAG_LEN);
+    memcpy(d->e_mac, buf + HDS_DOMAIN_HEADER_LEN + HDS_DOMAIN_E_LEN + HDS_DOMAIN_TAG_LEN,
+           HDS_DOMAIN_MAC_KEY_LEN);
     return 0;
 }
 

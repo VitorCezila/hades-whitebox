@@ -8,14 +8,13 @@
 ## Current focus
 
 **Phase 2 — Key domain.** The plan is `docs/key-domain.md`. Done so far: the `reference/` oracle
-covers AES-256, CMAC and GCM; E is sampled from the data seed (HDSE v1); the masked AES-128/256
-core runs over ê; root HDSR v2 KW unwrap writes ê; the engine holds keys only as ê in a 64-slot
-table behind generation-checked refs, and `HDS_Key_Unwrap` takes the Model A `H ‖ k` envelope;
-`HDS_Cipher_Encrypt/Decrypt` run AES-GCM over a handle with GHASH on shares (order-1 ISW);
-`HDS_Key_Wrap` / `HDS_Key_UnwrapWith` run RFC 3394 over the masked core under a KEK handle
-(WRAP = export KEK, UNWRAP = import KEK).
-Next: 2.8, HDS1 import / export `PERSISTENT` (key-domain §9.2, §10 row 2.8). Crypto step: plan
-mode first.
+covers AES-256, CMAC and GCM; E is sampled from the data seed and shipped with the HDS1 app tag
+and ê_mac in HDSE v2; the masked AES-128/256 core runs over ê; root HDSR v2 KW unwrap writes ê;
+the engine holds keys only as ê behind generation-checked refs (`HDS_Key_Unwrap`, Model A);
+`HDS_Cipher_Encrypt/Decrypt` run AES-GCM with masked GHASH; `HDS_Key_Wrap` / `HDS_Key_UnwrapWith`
+run RFC 3394 under a KEK handle; `HDS_Key_Import` / `HDS_Key_Export` move keys as HDS1 blobs
+(Model B, PERSISTENT) with a masked CMAC under ê_mac.
+Next: 2.9, BoringSSL differential in CI (key-domain §10 row 2.9), which closes Phase 2.
 
 ## Milestones
 
@@ -49,7 +48,7 @@ Each item is one PR; its oracle and negative control are in `docs/key-domain.md`
 - [x] 2.5 Engine, handle table, `HDS_Key_Unwrap` (Model A `H ‖ k` envelope), usage, result codes
 - [x] 2.6 AES-GCM encrypt/decrypt over a handle (masked GHASH)
 - [x] 2.7 `wrap(key, kek)` / unwrap with a KEK handle (RFC 3394 via masked AES)
-- [ ] 2.8 HDS1 import / export `PERSISTENT` (CMAC under the data-seed MAC key)
+- [x] 2.8 HDS1 import / export `PERSISTENT` (CMAC under the data-seed MAC key; HDSE v2 carries tag + ê_mac)
 - [ ] 2.9 BoringSSL differential in CI (closes Phase 2)
 
 ## Open questions
@@ -58,6 +57,8 @@ Each item is one PR; its oracle and negative control are in `docs/key-domain.md`
   key-domain §11); check in Phase 4 how much the clear A exposes to BGE on round 1.
 - GCM IV budget: SP 800-38D §8.3 caps RBG IVs at 2³² invocations per key; not enforced in Phase 2
   (in-memory slots). Decide in Phase 3 whether a per-slot counter is needed.
+- HDS1 import verify: the last combine yields T ⊕ T_blob, a forgery oracle under a debugger
+  (key-domain §9.2). Measure in Phase 4 next to E lifting; harden in Phase 5 if it is cheaper.
 - Mixing bijections: Phase 1 samples uniform GL(n,2); check whether Chow requires full-rank 4×4
   sub-blocks in MB (`docs/chow-math.md` §6) before Phase 5 hardening.
 
@@ -77,6 +78,10 @@ _(One line per metric, latest only. Filled in as things get measured.)_
 - Key engine + Model A `HDS_Key_Unwrap` (host, ASan/UBSan): `H ‖ k` envelope round-trip vs reference KW, 102 root keys x {128, 256} (204, all 63 usages), slot ê decoded by test-only Ê⁻¹ and driving the masked core like reference AES; 120 invalid envelopes (bit flips, bad H under valid KW, bad lengths, wrong data seed) rejected with no slot; refs incl. 100,000 random (0 forged accepted), free-slot generation ref, table full, generation retire; usage gate 372/372 denials (incl. partly held multi-bit), 255/255 grants; result codes min Hamming 12 — all pass in CI (run 47880368537); 2 negative controls caught (usage check disabled, close code pair)
 - AES-GCM over a handle, masked GHASH (host, ASan/UBSan): CAVP gcmEncryptExtIV128/256 + gcmDecrypt128/256 at 96-bit IV / 128-bit tag, 375 per file (7,500 per file skipped by parameter, counted), 387 FAIL rejected with zeroed output; 1,428-case differential vs reference GCM both directions; 14,628 tamperings rejected; same C ‖ T under 2 RNG streams + OS RNG (40/40); 10,000 distinct IVs; usage/args 23/23 — all pass in CI (run 47892704956); 3 negative controls caught (tag check skipped: 387 FAIL accepted; flipped CAVP tag; zero-mask leak scan)
 - GHASH leak scan of the GCM ctx (4-byte windows of clear H_g and every Y_i, 640 probe points): 0 hits; zero-mask RNG control trips it (31,440 hits). Buffers only — not a DCA result
+- Masked AES-CMAC (host, ASan/UBSan): cmacm_test SP 800-38B App. D.1/D.3 incl. K1/K2 × 3 domains (60/60) + CAVP CMACGen 128/256 (192) + CMACVer 128/256 (480, 384 F rejected) + 3,240-case differential vs reference CMAC + RNG independence 20/20 — all pass in CI (run 47929740837); 2 negative controls caught (flipped CMACGen Mac, zero-mask leak scan)
+- CMAC leak scan (core ctx + CMAC share state, 4-byte windows of k, L, K1, K2, 516 probe points): 0 hits; zero-mask RNG trips it (11,904 hits). Buffers only — not a DCA result
+- HDS1 import/export (host, ASan/UBSan): 756 generator fixtures import as ê with reference-CMAC tags and export byte for byte (189 without EXPORT denied); CAVP gcmDecrypt128/256 IV96/Tag128 750 via imported keys (387 FAIL rejected); Model A → Export → Import → GCM 40/40; another data seed 756/756 rejected (also with the tag rewritten); 5,120 bit flips, 16 MAC-valid malformed, 9 bad lengths rejected with no slot; HDSE v1 rejected — all pass in CI (run 47929740837); negative control caught (MAC compare skipped: 3,652 flips accepted)
+- Generator CMAC (JVM): SP 800-38B App. D + CAVP CMACGen/Ver 128/256 (672) — pass in CI (run 47929740837); HDSE v2 / HDS1 layout tests pass; 1 negative control caught
 - Chow generator (JVM, stage C): FIPS-197 A.1/C.1 + CAVP HMAC_DRBG SHA-256 (240) + AESAVS DECRYPT (284) + 10,200-block differential vs JDK AES — all pass in CI; 3 negative controls caught
 - BGE on plain Chow root: _not run yet_
 - DCA traces to recover root key: _not run yet_

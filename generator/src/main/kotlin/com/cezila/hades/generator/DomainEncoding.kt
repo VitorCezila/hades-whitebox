@@ -12,7 +12,7 @@ import java.nio.ByteOrder
  * p = 0..7, `A_p` (chow-math §6 rejection, 8 bytes per draw, byte r = row r), then `c_p` (one byte).
  *
  * E is not a key, but whoever holds it decodes every ê of the app (key-domain §3, honest limit).
- * It is handed to the runtime as an HDSE v1 file (docs/table-format.md), never logged.
+ * It is handed to the runtime inside the HDSE v2 file (DataDomain, docs/table-format.md), never logged.
  */
 internal class DomainEncoding private constructor(
     val a: List<Gf2Matrix>,
@@ -38,26 +38,34 @@ internal class DomainEncoding private constructor(
         aInv[p].mul((e[j].toInt() and 0xff) xor c[p]).toByte()
     }
 
-    /** HDSE v1 (docs/table-format.md): 16-byte header + 8 × (A rows[8], A⁻¹ rows[8], c). */
-    fun write(): ByteArray {
+    /** The 136-byte E body shared by HDSE v1 and v2: 8 × (A rows[8], A⁻¹ rows[8], c). */
+    fun putBody(out: ByteBuffer) {
+        for (p in 0 until POSITIONS) {
+            for (r in 0 until 8) out.put(a[p].rows[r].toByte())
+            for (r in 0 until 8) out.put(aInv[p].rows[r].toByte())
+            out.put(c[p].toByte())
+        }
+    }
+
+    /**
+     * HDSE **v1** (16-byte header + E only). Retired with step 2.8: the runtime rejects it, and it
+     * is written only as a test control. The production file is HDSE v2 ([DataDomain.write]).
+     */
+    fun writeV1(): ByteArray {
         val out = ByteBuffer.allocate(FILE_LEN).order(ByteOrder.LITTLE_ENDIAN)
         out.put(MAGIC)
         out.putShort(VERSION.toShort())
         out.putShort(0)
         out.putInt(BODY_LEN)
         out.putInt(0)
-        for (p in 0 until POSITIONS) {
-            for (r in 0 until 8) out.put(a[p].rows[r].toByte())
-            for (r in 0 until 8) out.put(aInv[p].rows[r].toByte())
-            out.put(c[p].toByte())
-        }
+        putBody(out)
         check(out.position() == FILE_LEN)
         return out.array()
     }
 
     companion object {
         const val POSITIONS = 8
-        const val VERSION = 1
+        const val VERSION = 1 // HDSE v1 (retired); v2 is DataDomain.VERSION
         const val HEADER_LEN = 16
         const val BODY_LEN = POSITIONS * 17 // 136
         const val FILE_LEN = HEADER_LEN + BODY_LEN // 152
