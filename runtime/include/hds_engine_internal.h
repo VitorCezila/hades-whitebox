@@ -1,0 +1,62 @@
+/*
+ * hds_engine_internal.h — runtime-internal access to the key slots (docs/key-domain.md §6).
+ *
+ * Not part of the public HDS_ surface. hds_engine_acquire is the single gate every key operation
+ * (GCM, wrap, export: steps 2.6–2.8) goes through before touching ê: it validates the ref and
+ * checks the usage bits.
+ *
+ * HADES_TEST_HOOKS (hades_runtime_testhooks only, never shipped): slot inspection for the engine
+ * tests and the usage-check switch of the key-domain §10 row 2.5 negative control. The hooks read
+ * ê and raw slot bytes, never a clear key; decoding happens in test code.
+ */
+#ifndef HADES_HDS_ENGINE_INTERNAL_H
+#define HADES_HDS_ENGINE_INTERNAL_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+#include "hds_engine.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+#define HDS_SLOT_MAX_KEY 32
+#define HDS_REF_INDEX_BITS 8u
+#define HDS_REF_GEN_MAX 0x00FFFFFFu /* 24-bit generation */
+
+typedef struct {
+    uint32_t generation;              /* 1..HDS_REF_GEN_MAX; 0 = retired forever */
+    uint8_t in_use;
+    uint8_t alg;                      /* HDS_ALG_* */
+    uint8_t usage;                    /* HDS_USAGE_* bits */
+    uint8_t key_len;                  /* 16 or 32 */
+    uint8_t e[HDS_SLOT_MAX_KEY];      /* ê = E(k); never the clear key */
+} hds_slot;
+
+/*
+ * Resolves `ref` and checks that the key carries every bit of `required` (nonzero, within
+ * HDS_USAGE_ALL). Returns HDS_OK with *slot set; HDS_ERR_BAD_HANDLE; HDS_ERR_USAGE; HDS_ERR_ARG.
+ * *slot is written only on HDS_OK.
+ */
+HDS_Result hds_engine_acquire(HDS_Engine *engine, HDS_KeyRef ref, uint32_t required,
+                              const hds_slot **slot);
+
+#ifdef HADES_TEST_HOOKS
+/* Copies the slot of a valid ref (ê, alg, usage, key_len). Returns HDS_OK or HDS_ERR_BAD_HANDLE. */
+HDS_Result hds_test_slot_peek(HDS_Engine *engine, HDS_KeyRef ref, hds_slot *out);
+/* Raw copy of slot `idx` regardless of state (zeroization check). Returns 0, or -1 if idx bad. */
+int hds_test_slot_raw(HDS_Engine *engine, unsigned idx, hds_slot *out);
+/* Number of slots in use. */
+unsigned hds_test_slots_in_use(HDS_Engine *engine);
+/* Sets slot idx's generation (to drive generation exhaustion). Returns 0, or -1. */
+int hds_test_set_generation(HDS_Engine *engine, unsigned idx, uint32_t generation);
+/* Negative control (key-domain §10 row 2.5): nonzero disables the usage check in acquire. */
+void hds_test_disable_usage_check(int disable);
+#endif
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* HADES_HDS_ENGINE_INTERNAL_H */

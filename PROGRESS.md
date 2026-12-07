@@ -9,9 +9,10 @@
 
 **Phase 2 — Key domain.** The plan is `docs/key-domain.md`. Done so far: the `reference/` oracle
 covers AES-256, CMAC and GCM; E is sampled from the data seed (HDSE v1); the masked AES-128/256
-core runs over ê; the root is HDSR v2 (E on bytes 8..15) and KW unwrap writes ê, never the clear
-key. Next: 2.5, the engine, handle table and `HDS_Key_Unwrap` with the Model A `H ‖ k` envelope,
-usage bits and result codes (key-domain §6, §7, §10 row 2.5). Crypto step: plan mode first.
+core runs over ê; root HDSR v2 KW unwrap writes ê; the engine holds keys only as ê in a 64-slot
+table behind generation-checked refs, and `HDS_Key_Unwrap` takes the Model A `H ‖ k` envelope.
+Next: 2.6, AES-GCM encrypt/decrypt over a handle with masked GHASH (key-domain §8, §10 row 2.6).
+Crypto step: plan mode first.
 
 ## Milestones
 
@@ -42,7 +43,7 @@ Each item is one PR; its oracle and negative control are in `docs/key-domain.md`
 - [x] 2.2 Reference AES-256, GCM, CMAC in `reference/` + FIPS-197 C.3, AESAVS 256, CAVP GCM/CMAC
 - [x] 2.3 Domain encoding E (data seed) + masked AES-128/256 core, enc + dec, with leak scan
 - [x] 2.4 Root format v2 (E on bytes 8..15); KW unwrap writes ê, raw path internal only
-- [ ] 2.5 Engine, handle table, `HDS_Key_Unwrap` (Model A `H ‖ k` envelope), usage, result codes
+- [x] 2.5 Engine, handle table, `HDS_Key_Unwrap` (Model A `H ‖ k` envelope), usage, result codes
 - [ ] 2.6 AES-GCM encrypt/decrypt over a handle (masked GHASH)
 - [ ] 2.7 `wrap(key, kek)` / unwrap with a KEK handle (RFC 3394 via masked AES)
 - [ ] 2.8 HDS1 import / export `PERSISTENT` (CMAC under the data-seed MAC key)
@@ -52,6 +53,8 @@ Each item is one PR; its oracle and negative control are in `docs/key-domain.md`
 
 - Root A half: KW keeps A clear (root bytes 0..7 have no external encoding until Phase 5,
   key-domain §11); check in Phase 4 how much the clear A exposes to BGE on round 1.
+- Usage bits: `UNWRAP` has no consumer, since key-domain §9.1 gates `UnwrapWith` on `WRAP`.
+  Decide in 2.7 whether `UNWRAP` is the KEK-for-unwrap bit or should be dropped.
 - Mixing bijections: Phase 1 samples uniform GL(n,2); check whether Chow requires full-rank 4×4
   sub-blocks in MB (`docs/chow-math.md` §6) before Phase 5 hardening.
 
@@ -66,6 +69,7 @@ _(One line per metric, latest only. Filled in as things get measured.)_
 - Leak scan of the masked core's buffers (4-byte windows of k / clear round keys, 5,400 probes): 0 hits; zero-mask RNG control trips it (373,000 hits). Buffers only — no registers/stack, not a DCA result
 - Reference AES-KW: RFC 3394 §4.1 + CAVP SP 800-38F KW_AE_128 (500) + KW_AD_128 (500, 100 FAIL) — all pass in CI (run 46933808194); 2 negative controls caught (wrong C, accepted FAIL); vector files SHA-256-pinned at configure
 - White-box AES-KW unwrap over root v2, output ê decoded by test-only Ê⁻¹ (host, ASan/UBSan): RFC 3394 §4.1 (stages A/B/C × 3 seed pairs + emit-c, output ≠ clear key) + CAVP KW_AD_128 500/500 (400 P, 100 FAIL rejected and zeroed) + round-trip vs reference KW, 102 keys × 6 lengths with bit-flip rejection — all pass in CI (run 47871343116); 7 negative controls caught (incl. wrong data seed on decode and on unwrap)
+- Key engine + Model A `HDS_Key_Unwrap` (host, ASan/UBSan): `H ‖ k` envelope round-trip vs reference KW, 102 root keys x {128, 256} (204, all 63 usages), slot ê decoded by test-only Ê⁻¹ and driving the masked core like reference AES; 120 invalid envelopes (bit flips, bad H under valid KW, bad lengths, wrong data seed) rejected with no slot; refs incl. 100,000 random (0 forged accepted), free-slot generation ref, table full, generation retire; usage gate 372/372 denials (incl. partly held multi-bit), 255/255 grants; result codes min Hamming 12 — all pass in CI (run 47880368537); 2 negative controls caught (usage check disabled, close code pair)
 - Chow generator (JVM, stage C): FIPS-197 A.1/C.1 + CAVP HMAC_DRBG SHA-256 (240) + AESAVS DECRYPT (284) + 10,200-block differential vs JDK AES — all pass in CI; 3 negative controls caught
 - BGE on plain Chow root: _not run yet_
 - DCA traces to recover root key: _not run yet_

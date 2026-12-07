@@ -27,7 +27,8 @@ if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
 endif()
 
 # --- The runtime itself. Never links the reference oracle. ---
-set(_runtime_sources src/hds_root.c src/hds_kw.c src/hds_rng.c src/hds_domain.c src/hds_maes.c)
+set(_runtime_sources src/hds_root.c src/hds_kw.c src/hds_rng.c src/hds_domain.c src/hds_maes.c
+                     src/hds_engine.c)
 add_library(hades_runtime STATIC ${_runtime_sources})
 target_include_directories(hades_runtime PUBLIC include)
 if(WIN32)
@@ -195,4 +196,31 @@ add_test(NAME maes_detects_corrupt_vector COMMAND maes_kat_test ${_domain_dir} $
 set_tests_properties(maes_detects_corrupt_vector PROPERTIES
   PASS_REGULAR_EXPRESSION
   "ECBVarKey256\\.rsp ENCRYPT COUNT=0: first diverging byte: index 0 \\(expected f3, actual e3\\) \\[d1\\]"
+  FAIL_REGULAR_EXPRESSION "AddressSanitizer|UndefinedBehaviorSanitizer|runtime error:")
+
+# --- Engine, handle table, Model A unwrap (docs/key-domain.md §6, §7, §10 row 2.5) ---
+
+# Result codes: no code 0 / all-ones, pairwise Hamming distance >= 12.
+add_executable(result_codes_test test/result_codes_test.c)
+target_link_libraries(result_codes_test PRIVATE hades_runtime)
+add_test(NAME result_codes_test COMMAND result_codes_test)
+
+# Negative control: a pair at distance 11 must be flagged by the checker.
+add_test(NAME result_codes_detects_close_pair COMMAND result_codes_test --inject-close-pair)
+set_tests_properties(result_codes_detects_close_pair PROPERTIES
+  PASS_REGULAR_EXPRESSION "Hamming distance 11 < 12"
+  FAIL_REGULAR_EXPRESSION "AddressSanitizer|UndefinedBehaviorSanitizer|runtime error:")
+
+# Envelope round-trip vs reference KW (102 keys x 2 sizes), INVALID_BLOB with no slot, refs,
+# usage, args. Links the TEST-HOOKS library (slot peek) and compiles test_support.c directly so
+# hades_runtime is not linked twice.
+add_executable(engine_test test/engine_test.c test/maes_support.c test/test_support.c)
+target_link_libraries(engine_test PRIVATE hades_runtime_testhooks hades_test_aes_ref)
+add_test(NAME engine_test COMMAND engine_test ${HADES_TEST_BLOB_DIR})
+
+# Negative control (row 2.5): with the usage check disabled by the test hook, T4 must report
+# accepted denials.
+add_test(NAME engine_detects_disabled_usage_check COMMAND engine_test ${HADES_TEST_BLOB_DIR} --no-usage-check)
+set_tests_properties(engine_detects_disabled_usage_check PROPERTIES
+  PASS_REGULAR_EXPRESSION "usage check: [1-9][0-9]* denials accepted"
   FAIL_REGULAR_EXPRESSION "AddressSanitizer|UndefinedBehaviorSanitizer|runtime error:")

@@ -1,6 +1,6 @@
 # Key domain — Phase 2 plan (protected domain, handles, blobs)
 
-_Status: plan for review. Last updated: 2026-12-02._
+_Status: plan for review. Last updated: 2026-12-07 (step 2.5 decisions in §6, §7)._
 
 This is the specification for Phase 2 of the roadmap (`design.md` §10): `KeyHandle`,
 `unwrap`/`wrap`/`import`, AES-GCM over an encoded key and diversified blobs. Each sub-step listed
@@ -140,7 +140,15 @@ The reverse direction (shares → ê) is used by §8's unwrap:
 - **Handles are refs, not pointers.** The C API uses `uint32_t HDS_KeyRef` = slot index ‖
   generation, which amends the `HDS_Key*` sketch in `design.md` §6. JNI passes the ref through
   unchanged. A stale, forged or out-of-range ref is a usage error, never a dereference.
+- **Ref layout (step 2.5):** `ref = (generation << 8) | index`, with 64 slots and a 24-bit
+  generation that starts at 1, so ref 0 is never valid. A slot whose generation would wrap is
+  retired for good, so a stale ref never comes back to life.
 - `HDS_Key_Release` zeroizes the slot through a volatile pointer and bumps its generation.
+- **Engine init in Phase 2** takes the root blob (HDSR v2, **stage C only**, zero-copy) and the
+  HDSE bytes of the same data seed. Phase 3 replaces these arguments with the root and E embedded
+  in the `.so`.
+- `hds_engine_acquire(engine, ref, required)` is the single ref and usage gate. Every key operation
+  (2.6–2.8) goes through it before touching ê.
 - **Usage bits:** `UNWRAP`, `DECRYPT`, `ENCRYPT`, `WRAP` (the key may act as a KEK), `EXPORT` (the
   key may leave the domain wrapped) and `MAC`. Every operation checks the bit before touching the
   key.
@@ -168,10 +176,12 @@ alg     = 0x01 AES-128 | 0x02 AES-256
 - `HDS_Key_Unwrap(engine, blob, len, &ref)` runs the following steps:
   1. Run root-v2 KW unwrap (§4). The output is `Ê(H) ‖ Ê(k)`.
   2. Check A in constant time.
-  3. Decode **only H** with `Ê⁻¹`. H is not secret.
-  4. Validate H: magic, version, `alg` matching the length (`len − 8 − 8` ∈ {16, 32}), known usage
-     bits, zero padding.
-  5. Copy `Ê(k)` into a fresh slot.
+  3. Decode **only H** with `Ê⁻¹`. H is not secret. The decoder is a `static` function of the
+     engine that works on 8 bytes only; no header declares a general `Ê⁻¹`.
+  4. Validate H by accumulation, with a single exit: magic, version, `alg` matching the length
+     (`len − 8 − 8` ∈ {16, 32}), known usage bits, **usage ≠ 0**, and zero padding.
+  5. Copy `Ê(k)` into a fresh slot. Byte `j` of k sits at KW position `8 + j`, under
+     `E_{(8+j) mod 8} = E_{j mod 8}`, so `Ê(k)` is exactly ê (§3) and needs no re-encoding.
 - If A or H is bad, the function returns `HDS_ERR_INVALID_BLOB`, zeroizes every buffer, and
   creates no slot.
 - The raw Phase 1 entry `hds_kw_unwrap` becomes an internal function whose output is `Ê(P)`, and
