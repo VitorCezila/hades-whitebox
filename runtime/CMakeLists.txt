@@ -28,7 +28,7 @@ endif()
 
 # --- The runtime itself. Never links the reference oracle. ---
 set(_runtime_sources src/hds_root.c src/hds_kw.c src/hds_rng.c src/hds_domain.c src/hds_maes.c
-                     src/hds_gcm.c src/hds_kwm.c src/hds_engine.c)
+                     src/hds_gcm.c src/hds_kwm.c src/hds_cmacm.c src/hds_engine.c)
 add_library(hades_runtime STATIC ${_runtime_sources})
 target_include_directories(hades_runtime PUBLIC include)
 if(WIN32)
@@ -60,7 +60,7 @@ endif()
 # linked into hades_runtime or any shipped artifact.
 set(_ref_dir ${CMAKE_CURRENT_SOURCE_DIR}/../reference)
 add_library(hades_test_aes_ref STATIC ${_ref_dir}/src/aes_ref.c ${_ref_dir}/src/kw_ref.c
-            ${_ref_dir}/src/gcm_ref.c ${_ref_dir}/test/kw_vectors.c)
+            ${_ref_dir}/src/gcm_ref.c ${_ref_dir}/src/cmac_ref.c ${_ref_dir}/test/kw_vectors.c)
 target_include_directories(hades_test_aes_ref PUBLIC ${_ref_dir}/include ${_ref_dir}/test)
 
 # c1_stageC_seed1.c is the generator's --emit-c output (symbol hades_test_blob), linked in to
@@ -333,4 +333,43 @@ add_test(NAME keywrap_leak_scan_detects_zero_mask
          COMMAND keywrap_test ${HADES_TEST_BLOB_DIR} --leak-scan --zero-mask)
 set_tests_properties(keywrap_leak_scan_detects_zero_mask PROPERTIES
   PASS_REGULAR_EXPRESSION "keywrap leak scan: [1-9][0-9]* hits \\(zero-mask RNG\\)"
+  FAIL_REGULAR_EXPRESSION "AddressSanitizer|UndefinedBehaviorSanitizer|runtime error:")
+
+# --- AES-CMAC over the masked core (docs/key-domain.md §9.2, §10 row 2.8) ---
+
+# SP 800-38B App. D.1/D.3 (incl. K1/K2 via the probe) and every CAVP CMACGen/CMACVer 128/256 case
+# through hds_cmacm (key loaded from its ê), differential vs the reference CMAC, RNG independence,
+# arguments.
+add_executable(cmacm_test test/cmacm_test.c test/maes_support.c test/test_support.c
+               ${_ref_dir}/test/rsp_reader.c)
+target_include_directories(cmacm_test PRIVATE ${_ref_dir}/test)
+target_link_libraries(cmacm_test PRIVATE hades_runtime_testhooks hades_test_aes_ref)
+add_test(NAME cmacm_test COMMAND cmacm_test ${HADES_TEST_BLOB_DIR} ${_ref_dir}/vectors)
+
+# Negative control: proves the CAVP comparison CAN fail. A build-dir copy of CMACGenAES128 has one
+# expected byte flipped (Count = 0, Mac f2.. -> e2..).
+set(_cmacm_corrupt_dir ${CMAKE_CURRENT_BINARY_DIR}/cmacm_vectors_corrupted)
+file(COPY ${_ref_dir}/vectors/CMACGenAES128.rsp ${_ref_dir}/vectors/CMACGenAES256.rsp
+          ${_ref_dir}/vectors/CMACVerAES128.rsp ${_ref_dir}/vectors/CMACVerAES256.rsp
+     DESTINATION ${_cmacm_corrupt_dir})
+file(READ ${_cmacm_corrupt_dir}/CMACGenAES128.rsp _cmg)
+string(REPLACE "Mac = f266a187" "Mac = e266a187" _cmg_bad "${_cmg}")
+if(_cmg_bad STREQUAL _cmg)
+  message(FATAL_ERROR "negative control: target vector not found in CMACGenAES128.rsp")
+endif()
+file(WRITE ${_cmacm_corrupt_dir}/CMACGenAES128.rsp "${_cmg_bad}")
+add_test(NAME cmacm_detects_corrupt_vector COMMAND cmacm_test ${HADES_TEST_BLOB_DIR} ${_cmacm_corrupt_dir})
+set_tests_properties(cmacm_detects_corrupt_vector PROPERTIES
+  PASS_REGULAR_EXPRESSION
+  "CMACGenAES128\\.rsp Count=0: first diverging byte: index 0 \\(expected e2, actual f2\\)"
+  FAIL_REGULAR_EXPRESSION "AddressSanitizer|UndefinedBehaviorSanitizer|runtime error:")
+
+# Leak scan: no 4-byte window of k, L, K1 or K2 in the masked core's ctx or the CMAC share state.
+add_test(NAME cmacm_leak_scan COMMAND cmacm_test ${HADES_TEST_BLOB_DIR} ${_ref_dir}/vectors --leak-scan)
+
+# Negative control: a zero-mask RNG must trip the leak scan.
+add_test(NAME cmacm_leak_scan_detects_zero_mask
+         COMMAND cmacm_test ${HADES_TEST_BLOB_DIR} ${_ref_dir}/vectors --leak-scan --zero-mask)
+set_tests_properties(cmacm_leak_scan_detects_zero_mask PROPERTIES
+  PASS_REGULAR_EXPRESSION "cmac leak scan: [1-9][0-9]* hits \\(zero-mask RNG\\)"
   FAIL_REGULAR_EXPRESSION "AddressSanitizer|UndefinedBehaviorSanitizer|runtime error:")
