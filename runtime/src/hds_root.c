@@ -1,5 +1,5 @@
 /*
- * hds_root.c — evaluator for the Chow decryption root, blob format v1.
+ * hds_root.c — evaluator for the Chow decryption root, blob format v2 (v1 layout, Ê folded in).
  *
  * Spec: docs/chow-math.md §8 (pipeline) and docs/table-format.md (layout). The executable model is
  * the test-only ChowEvaluator (generator/src/test/.../ChowTestSupport.kt). If this file and the
@@ -27,7 +27,7 @@
 #define OFF_T10 (9u * ROUND_LEN)
 
 #if OFF_T10 + T10_LEN != HDS_ROOT_BODY_LEN
-#error "table layout does not add up to the v1 body length"
+#error "table layout does not add up to the body length"
 #endif
 
 /* InvShiftRows source index, chow-math §2: src(r + 4c) = r + 4((c - r) mod 4). */
@@ -53,7 +53,7 @@ int hds_root_init(hds_root *root, const uint8_t *blob, size_t len) {
     root->stage = 0;
     if (blob == NULL || len != HDS_ROOT_BLOB_LEN) return -1;
     if (memcmp(blob, "HDSR", 4) != 0) return -1;
-    if (load_le16(blob + 4) != 1u) return -1;
+    if (load_le16(blob + 4) != HDS_ROOT_VERSION) return -1;
     if (blob[6] < HDS_ROOT_STAGE_A || blob[6] > HDS_ROOT_STAGE_C) return -1;
     if (blob[7] != 0u) return -1;
     if (load_le32(blob + 8) != HDS_ROOT_BODY_LEN) return -1;
@@ -92,7 +92,7 @@ void hds_root_decrypt_block(const hds_root *root, const uint8_t in[HDS_ROOT_BLOC
     uint32_t a[4], m[4];
     unsigned i, c, r, t, k, j;
 
-    memcpy(s, in, 16); /* round 1 reads the raw ciphertext (identity external encoding) */
+    memcpy(s, in, 16); /* round 1 reads the input; its tables remove Ê on bytes 8..15 */
     for (i = 0; i < 9u; i++) {
         const uint8_t *round = root->body + i * ROUND_LEN;
         const uint8_t *tyi = round + OFF_TYI;

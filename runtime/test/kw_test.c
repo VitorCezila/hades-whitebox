@@ -2,8 +2,13 @@
  * kw_test.c — host correctness tests for the AES-KW unwrap over the white-box root (hds_kw).
  *
  * Usage: kw_test <blob-dir> <vectors-dir>
- *   <blob-dir>    output of `./gradlew :generator:exportTestBlobs` (c1_*, diff/, kw/)
+ *   <blob-dir>    output of `./gradlew :generator:exportTestBlobs` (c1_*, diff/, kw/, domain/)
  *   <vectors-dir> reference/vectors (NIST CAVP KW_AD_128.txt)
+ *
+ * Root v2 (docs/key-domain.md §4): hds_kw_unwrap writes ê = Ê(P), never P. Each blob carries the E
+ * of its example data seed (domain/d{n}.hdse); the runners decode the output with the TEST-ONLY
+ * Ê⁻¹ (maes_test_decode) and compare that with the published P (key-domain §10 row 2.4). T1 also
+ * checks that the output buffer does not hold the clear RFC key data.
  *
  * Oracles:
  *   T1 RFC 3394 §4.1 (KEK 000102…0f = the FIPS-197 C.1 key): C.1 blobs, stages A/B/C x 3 example
@@ -20,7 +25,9 @@
  *   N2 RFC 3394 §4.1 under a root for another key (diff/ random key #0) is rejected;
  *   N3 a wrap under random key #1 unwrapped by the root of random key #0 is detected;
  *   N4 (CMake) a build-dir copy of KW_AD_128 with one expected byte flipped must be reported;
- *   N5 (CMake) a build-dir copy that marks a valid case as FAIL must be reported as accepted.
+ *   N5 (CMake) a build-dir copy that marks a valid case as FAIL must be reported as accepted;
+ *   N6 RFC 3394 §4.1 output decoded with the WRONG data seed's E (d2 for a d1 root) is detected;
+ *   N7 unwrapping with the wrong E (d2 for a d1 root) fails the integrity check, output zeroed.
  *
  * All keys are public test keys (RFC 3394, NIST CAVP, public-seed test DRBG). Keys are never
  * printed.
@@ -34,6 +41,7 @@
 #include "hds_root.h"
 #include "kw_ref.h"
 #include "kw_vectors.h"
+#include "maes_support.h"
 #include "test_support.h"
 
 extern const uint8_t hades_test_blob[];
@@ -56,6 +64,7 @@ static const size_t RT_LENS[] = {16, 24, 32, 40, 64, MAX_KEYDATA};
 #define N_RT_LENS (sizeof RT_LENS / sizeof RT_LENS[0])
 
 static int failures = 0;
+static hds_domain domains[MAES_DOMAINS]; /* E of example data seeds 1..3 */
 
 static void fail(const char *what) {
     printf("FAIL: %s\n", what);
@@ -86,12 +95,14 @@ static int same(const char *label, const uint8_t *expected, const uint8_t *actua
 
 typedef struct {
     uint8_t key[16]; /* public test key; never printed */
+    int dseed;       /* example data seed 1..3: E is domains[dseed - 1] */
     char file[64];
 } entry;
 
 /*
- * Reads `dir`/manifest.txt. With `kind` non-NULL the lines are `<kind> <seed#> <key> <file>`
- * (diff/) and only lines of that kind are kept; with NULL they are `<seed#> <key> <file>` (kw/).
+ * Reads `dir`/manifest.txt. With `kind` non-NULL the lines are
+ * `<kind> <seed#> <data-seed#> <key> <file>` (diff/) and only lines of that kind are kept; with
+ * NULL they are `<seed#> <data-seed#> <key> <file>` (kw/).
  * Returns the number of entries (malloc'd into *out), or -1.
  */
 static int load_manifest(const char *dir, const char *kind, entry **out) {
@@ -109,14 +120,14 @@ static int load_manifest(const char *dir, const char *kind, entry **out) {
     }
     while (fgets(line, sizeof line, f) != NULL) {
         char k[32], keyhex[40], file[64];
-        int seed, ok;
+        int seed, dseed, ok;
         lineno++;
         if (line[0] == '#' || line[0] == '\n' || line[0] == '\r') continue;
         if (kind != NULL) {
-            ok = sscanf(line, "%31s %d %39s %63s", k, &seed, keyhex, file) == 4;
+            ok = sscanf(line, "%31s %d %d %39s %63s", k, &seed, &dseed, keyhex, file) == 5;
             if (ok && strcmp(k, kind) != 0) continue;
         } else {
-            ok = sscanf(line, "%d %39s %63s", &seed, keyhex, file) == 3;
+            ok = sscanf(line, "%d %d %39s %63s", &seed, &dseed, keyhex, file) == 4;
         }
         if (n == cap) {
             entry *nv;
@@ -124,13 +135,15 @@ static int load_manifest(const char *dir, const char *kind, entry **out) {
             nv = (entry *)realloc(v, (size_t)cap * sizeof *v);
             if (nv == NULL) ok = 0; else v = nv;
         }
-        if (!ok || seed < 1 || seed > 3 || parse_hex16(keyhex, v[n].key) != 0) {
+        if (!ok || seed < 1 || seed > 3 || dseed < 1 || dseed > MAES_DOMAINS ||
+            parse_hex16(keyhex, v[n].key) != 0) {
             printf("%s line %u: malformed\n", path, lineno);
             fclose(f);
             free(v);
             return -1;
         }
         memcpy(v[n].file, file, sizeof file);
+        v[n].dseed = dseed;
         n++;
     }
     fclose(f);
@@ -152,14 +165,27 @@ static uint8_t *load_root(const char *dir, const entry *e, hds_root *root) {
 
 /* ---- T1: RFC 3394 §4.1 -------------------------------------------------------------------- */
 
-/* 1 if `root` unwraps RFC 3394 §4.1 correctly; 0 otherwise (prints why). */
-static int check_rfc41(const hds_root *root, const char *label) {
-    uint8_t out[16];
-    if (hds_kw_unwrap(root, RFC_CT, sizeof RFC_CT, out) != 0) {
+/*
+ * 1 if `root` (unwrapping under `dom`) yields RFC 3394 §4.1 once decoded with `dec`'s Ê⁻¹, and
+ * the output buffer itself is not the clear key data; 0 otherwise (prints why).
+ */
+static int check_rfc41_dec(const hds_root *root, const hds_domain *dom, const hds_domain *dec,
+                           const char *label) {
+    uint8_t out[16], plain[16];
+    if (hds_kw_unwrap(root, dom, RFC_CT, sizeof RFC_CT, out) != 0) {
         printf("%s: RFC 3394 4.1 integrity check failed\n", label);
         return 0;
     }
-    return same(label, RFC_KEYDATA, out, 16);
+    if (memcmp(out, RFC_KEYDATA, 16) == 0) {
+        printf("%s: unwrap output holds the clear key data\n", label);
+        return 0;
+    }
+    maes_test_decode(dec, out, 16, plain);
+    return same(label, RFC_KEYDATA, plain, 16);
+}
+
+static int check_rfc41(const hds_root *root, const hds_domain *dom, const char *label) {
+    return check_rfc41_dec(root, dom, dom, label);
 }
 
 static void test_rfc41(const char *dir) {
@@ -173,7 +199,7 @@ static void test_rfc41(const char *dir) {
             snprintf(name, sizeof name, "c1_stage%c_seed%d.hdsr", stages[s], seed);
             blob = read_blob(dir, name);
             if (blob == NULL || hds_root_init(&root, blob, HDS_ROOT_BLOB_LEN) != 0 ||
-                root.stage != s + 1 || !check_rfc41(&root, name)) {
+                root.stage != s + 1 || !check_rfc41(&root, &domains[seed - 1], name)) {
                 fail(name);
             } else {
                 printf("ok: RFC 3394 4.1 via %s\n", name);
@@ -183,7 +209,7 @@ static void test_rfc41(const char *dir) {
     }
     if (hades_test_blob_len != HDS_ROOT_BLOB_LEN ||
         hds_root_init(&root, hades_test_blob, hades_test_blob_len) != 0 ||
-        !check_rfc41(&root, "embedded")) {
+        !check_rfc41(&root, &domains[0], "embedded")) {
         fail("RFC 3394 4.1 via embedded hades_test_blob");
     } else {
         printf("ok: RFC 3394 4.1 via the embedded C array (--emit-c)\n");
@@ -217,7 +243,7 @@ static void test_cavp(const char *blob_dir, const char *vec_dir) {
         const kw_case *c = &cases[i];
         const entry *e = NULL;
         hds_root root;
-        uint8_t *blob, *out;
+        uint8_t *blob, *out, *plain;
         size_t plen = c->c_len - 8;
         int k, rc;
         snprintf(label, sizeof label, KW_AD_FILE " [PLAINTEXT LENGTH = %u] COUNT=%ld", c->pt_bits,
@@ -235,9 +261,11 @@ static void test_cavp(const char *blob_dir, const char *vec_dir) {
             continue;
         }
         out = (uint8_t *)malloc(plen);
-        if (out == NULL) exit(2);
+        plain = (uint8_t *)malloc(plen);
+        if (out == NULL || plain == NULL) exit(2);
         memset(out, 0x5a, plen);
-        rc = hds_kw_unwrap(&root, c->c, c->c_len, out);
+        rc = hds_kw_unwrap(&root, &domains[e->dseed - 1], c->c, c->c_len, out);
+        maes_test_decode(&domains[e->dseed - 1], out, plen, plain);
         if (c->fail) {
             if (rc != -1) {
                 printf("%s: FAIL vector was accepted\n", label);
@@ -251,11 +279,12 @@ static void test_cavp(const char *blob_dir, const char *vec_dir) {
         } else if (rc != 0) {
             printf("%s: integrity check failed\n", label);
             bad++;
-        } else if (!same(label, c->p, out, plen)) {
+        } else if (!same(label, c->p, plain, plen)) {
             bad++;
         } else {
             pass_p++;
         }
+        free(plain);
         free(out);
         free(blob);
     }
@@ -281,25 +310,26 @@ static void test_cavp(const char *blob_dir, const char *vec_dir) {
  * Returns 1 if the data comes back exactly and a one-bit-flipped ciphertext is rejected with the
  * output zeroed; 0 on any mismatch (printed when `verbose`); -1 on setup error.
  */
-static int round_trip(const hds_root *root, const uint8_t wrap_key[16], size_t len,
-                      uint64_t *stream, int verbose, const char *label) {
+static int round_trip(const hds_root *root, const hds_domain *dom, const uint8_t wrap_key[16],
+                      size_t len, uint64_t *stream, int verbose, const char *label) {
     aes_ref_ctx ref;
-    uint8_t p[MAX_KEYDATA], c[MAX_KEYDATA + 8], out[MAX_KEYDATA];
+    uint8_t p[MAX_KEYDATA], c[MAX_KEYDATA + 8], out[MAX_KEYDATA], plain[MAX_KEYDATA];
     size_t i, bit;
     for (i = 0; i < len; i += 8) {
         uint64_t r = splitmix64(stream);
         memcpy(p + i, &r, 8);
     }
     if (aes_ref_init(&ref, wrap_key, 16) != 0 || kw_ref_wrap(&ref, p, len, c) != 0) return -1;
-    if (hds_kw_unwrap(root, c, len + 8, out) != 0) {
+    if (hds_kw_unwrap(root, dom, c, len + 8, out) != 0) {
         if (verbose) printf("%s: %u-byte key data: integrity check failed\n", label, (unsigned)len);
         return 0;
     }
-    if (!same(label, p, out, len)) return 0;
+    maes_test_decode(dom, out, len, plain);
+    if (!same(label, p, plain, len)) return 0;
     bit = (size_t)(splitmix64(stream) % (uint64_t)((len + 8) * 8));
     c[bit / 8] ^= (uint8_t)(1u << (bit % 8));
     memset(out, 0x5a, len);
-    if (hds_kw_unwrap(root, c, len + 8, out) != -1 || !all_zero(out, len)) {
+    if (hds_kw_unwrap(root, dom, c, len + 8, out) != -1 || !all_zero(out, len)) {
         if (verbose) {
             printf("%s: %u-byte key data: flipped ciphertext bit %u not rejected/zeroed\n", label,
                    (unsigned)len, (unsigned)bit);
@@ -328,7 +358,10 @@ static void test_round_trip(const char *diff_dir) {
             continue;
         }
         for (l = 0; l < N_RT_LENS; l++) {
-            if (round_trip(&root, keys[k].key, RT_LENS[l], &stream, 1, keys[k].file) != 1) ok = 0;
+            if (round_trip(&root, &domains[keys[k].dseed - 1], keys[k].key, RT_LENS[l], &stream, 1,
+                           keys[k].file) != 1) {
+                ok = 0;
+            }
             blocks += (int)(6 * (RT_LENS[l] / 8));
         }
         free(blob);
@@ -355,13 +388,15 @@ static void test_lengths(void) {
         return;
     }
     for (i = 0; i < sizeof bad / sizeof bad[0]; i++) {
-        if (hds_kw_unwrap(&root, in, bad[i], out) != -1) {
+        if (hds_kw_unwrap(&root, &domains[0], in, bad[i], out) != -1) {
             printf("T4: in_len=%u accepted\n", (unsigned)bad[i]);
             ok = 0;
         }
     }
-    if (hds_kw_unwrap(NULL, RFC_CT, 24, out) != -1 || hds_kw_unwrap(&root, NULL, 24, out) != -1 ||
-        hds_kw_unwrap(&root, RFC_CT, 24, NULL) != -1) {
+    if (hds_kw_unwrap(NULL, &domains[0], RFC_CT, 24, out) != -1 ||
+        hds_kw_unwrap(&root, NULL, RFC_CT, 24, out) != -1 ||
+        hds_kw_unwrap(&root, &domains[0], NULL, 24, out) != -1 ||
+        hds_kw_unwrap(&root, &domains[0], RFC_CT, 24, NULL) != -1) {
         printf("T4: NULL argument accepted\n");
         ok = 0;
     }
@@ -376,13 +411,13 @@ static void negative_flipped_tyi(const char *dir) {
     uint8_t *blob = read_blob(dir, "c1_stageC_seed1.hdsr");
     unsigned x;
     if (blob == NULL || hds_root_init(&root, blob, HDS_ROOT_BLOB_LEN) != 0 ||
-        !check_rfc41(&root, "N1 unfaulted")) {
+        !check_rfc41(&root, &domains[0], "N1 unfaulted")) {
         fail("N1: unfaulted blob must pass");
         free(blob);
         return;
     }
     for (x = 0; x < 256; x++) blob[HDS_ROOT_HEADER_LEN + 4u * x] ^= 0x01;
-    if (check_rfc41(&root, "N1 faulted")) {
+    if (check_rfc41(&root, &domains[0], "N1 faulted")) {
         fail("N1: corrupted TyiTable was NOT detected");
     } else {
         printf("ok: N1 corrupted TyiTable is detected\n");
@@ -403,13 +438,13 @@ static void negative_wrong_key(const char *diff_dir) {
         return;
     }
     /* N2 */
-    if (check_rfc41(&root, "N2 wrong-key root")) {
+    if (check_rfc41(&root, &domains[keys[0].dseed - 1], "N2 wrong-key root")) {
         fail("N2: RFC 3394 4.1 accepted by a root for another key");
     } else {
         printf("ok: N2 RFC 3394 4.1 under another key's root is rejected\n");
     }
     /* N3 */
-    rc = round_trip(&root, keys[1].key, 32, &stream, 1, "N3 wrong wrap key");
+    rc = round_trip(&root, &domains[keys[0].dseed - 1], keys[1].key, 32, &stream, 1, "N3 wrong wrap key");
     if (rc == 1) {
         fail("N3: wrap under key #1 accepted by key #0's root");
     } else if (rc < 0) {
@@ -421,13 +456,47 @@ static void negative_wrong_key(const char *diff_dir) {
     free(keys);
 }
 
+/* N6: decoding with another data seed's E; N7: unwrapping with another data seed's E. */
+static void negative_wrong_domain(const char *dir) {
+    hds_root root;
+    uint8_t out[16];
+    uint8_t *blob = read_blob(dir, "c1_stageC_seed1.hdsr");
+    if (blob == NULL || hds_root_init(&root, blob, HDS_ROOT_BLOB_LEN) != 0 ||
+        !check_rfc41(&root, &domains[0], "N6/N7 right domain")) {
+        fail("N6/N7: d1 must pass");
+        free(blob);
+        return;
+    }
+    if (check_rfc41_dec(&root, &domains[0], &domains[1], "N6 wrong data seed")) {
+        fail("N6: decoding with the wrong data seed was NOT detected");
+    } else {
+        printf("ok: N6 decoding with the wrong data seed is detected\n");
+    }
+    memset(out, 0x5a, sizeof out);
+    if (hds_kw_unwrap(&root, &domains[1], RFC_CT, sizeof RFC_CT, out) != -1 ||
+        !all_zero(out, sizeof out)) {
+        fail("N7: unwrap under the wrong data seed's E was accepted or not zeroed");
+    } else {
+        printf("ok: N7 unwrap under the wrong data seed's E fails the integrity check\n");
+    }
+    free(blob);
+}
+
 int main(int argc, char **argv) {
-    char diff_dir[4096];
+    char diff_dir[4096], domain_dir[4096];
+    int d;
     if (argc != 3) {
         fprintf(stderr, "usage: %s <blob-dir> <vectors-dir>\n", argv[0]);
         return 2;
     }
     snprintf(diff_dir, sizeof diff_dir, "%s/diff", argv[1]);
+    snprintf(domain_dir, sizeof domain_dir, "%s/domain", argv[1]);
+    for (d = 0; d < MAES_DOMAINS; d++) {
+        if (maes_load_domain(domain_dir, d, &domains[d]) != 0) {
+            printf("FATAL: cannot load the example data-seed domains\n");
+            return 1;
+        }
+    }
     printf("Hades AES-KW unwrap over the white-box root\n");
     test_rfc41(argv[1]);
     test_cavp(argv[1], argv[2]);
@@ -435,6 +504,7 @@ int main(int argc, char **argv) {
     test_lengths();
     negative_flipped_tyi(argv[1]);
     negative_wrong_key(diff_dir);
+    negative_wrong_domain(argv[1]);
     printf("%s: %d failure(s)\n", failures ? "FAILED" : "PASSED", failures);
     return failures ? 1 : 0;
 }

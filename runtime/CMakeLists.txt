@@ -47,11 +47,12 @@ endif()
 # --- Tests ---
 # The tests are mandatory: refuse to configure without blobs rather than skip silently.
 if(NOT HADES_TEST_BLOB_DIR OR NOT EXISTS "${HADES_TEST_BLOB_DIR}/c1_stageC_seed1.c"
+   OR NOT EXISTS "${HADES_TEST_BLOB_DIR}/c1_v1_stageC_seed1.hdsr"
    OR NOT EXISTS "${HADES_TEST_BLOB_DIR}/diff/manifest.txt"
    OR NOT EXISTS "${HADES_TEST_BLOB_DIR}/kw/manifest.txt"
    OR NOT EXISTS "${HADES_TEST_BLOB_DIR}/domain/manifest.txt")
   message(FATAL_ERROR "HADES_TEST_BLOB_DIR must point at the output of "
-                      "'./gradlew :generator:exportTestBlobs' (missing c1_stageC_seed1.c, diff/, kw/ or domain/ manifest)")
+                      "'./gradlew :generator:exportTestBlobs' (missing c1_stageC_seed1.c, c1_v1_stageC_seed1.hdsr, diff/, kw/ or domain/ manifest)")
 endif()
 
 # Reference AES oracle, TEST-ONLY: it takes raw keys and is not constant-time. It must never be
@@ -63,21 +64,26 @@ target_include_directories(hades_test_aes_ref PUBLIC ${_ref_dir}/include ${_ref_
 
 # c1_stageC_seed1.c is the generator's --emit-c output (symbol hades_test_blob), linked in to
 # cover the C-wrapper hand-off of docs/table-format.md.
+#
+# Every root is HDSR v2 (docs/key-domain.md §4): bytes 8..15 under the domain encoding E of the
+# blob's example data seed. root_test, differential_test and kw_test apply Ê in the harness and
+# decode with the TEST-ONLY Ê⁻¹ of maes_support.c (key-domain §10 row 2.4); they read domain/.
 add_library(hades_test_support STATIC test/test_support.c)
 target_include_directories(hades_test_support PUBLIC test)
 target_link_libraries(hades_test_support PUBLIC hades_runtime)
 
-add_executable(root_test test/root_test.c ${HADES_TEST_BLOB_DIR}/c1_stageC_seed1.c)
+add_executable(root_test test/root_test.c test/maes_support.c ${HADES_TEST_BLOB_DIR}/c1_stageC_seed1.c)
 target_link_libraries(root_test PRIVATE hades_runtime hades_test_support hades_test_aes_ref)
 
 # docs/chow-math.md §11 differential: 102 random keys x 100 blocks + all 284 AESAVS [DECRYPT]
 # cases (expected values parsed from the vendored NIST files), plus negative controls N1-N3.
-add_executable(differential_test test/differential_test.c)
+add_executable(differential_test test/differential_test.c test/maes_support.c)
 target_link_libraries(differential_test PRIVATE hades_runtime hades_test_support hades_test_aes_ref)
 
-# AES-KW unwrap over the root: RFC 3394 §4.1, all 500 NIST CAVP KW_AD_128 cases (kw/ blobs), a
-# round-trip differential vs the reference KW over the 102 diff/ keys, and negative controls N1-N3.
-add_executable(kw_test test/kw_test.c ${HADES_TEST_BLOB_DIR}/c1_stageC_seed1.c)
+# AES-KW unwrap over the root v2 (output is ê): RFC 3394 §4.1, all 500 NIST CAVP KW_AD_128 cases
+# (kw/ blobs), a round-trip differential vs the reference KW over the 102 diff/ keys, all decoded
+# with the test-only Ê⁻¹, and negative controls N1-N3, N6 (wrong data seed), N7 (wrong E in unwrap).
+add_executable(kw_test test/kw_test.c test/maes_support.c ${HADES_TEST_BLOB_DIR}/c1_stageC_seed1.c)
 target_link_libraries(kw_test PRIVATE hades_runtime hades_test_support hades_test_aes_ref)
 
 enable_testing()

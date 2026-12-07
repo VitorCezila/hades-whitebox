@@ -7,10 +7,17 @@
  * only). argv[1] is that directory. The stage C / seed 1 blob is also linked in as C source
  * (hades_test_blob) to cover the --emit-c hand-off.
  *
+ * Every root is format v2: Root'(y) = Ê(InvCipher_K(Ê⁻¹(y))) (docs/key-domain.md §4). Blob
+ * c1_stage*_seed{n} carries the E of example data seed n (domain/d{n}.hdse); the harness applies
+ * Ê on the way in and the TEST-ONLY Ê⁻¹ on the way out (root_v2_decrypt, maes_support.c), so the
+ * oracles compare plain FIPS-197 / reference values (key-domain §10 row 2.4).
+ *
  * Negative controls (each must make its check fail, proving the check can fail):
  *   N1 a flipped bit in the round-1 TyiTable entry the C.1 block reads breaks C.1;
  *   N2 every corrupted header field is rejected by hds_root_init;
- *   N3 the differential against a WRONG reference key reports a mismatch.
+ *   N3 the differential against a WRONG reference key reports a mismatch;
+ *   N4 a format v1 blob (same root, no Ê) is rejected by the v2 loader;
+ *   N5 the harness with the WRONG data seed's E (d2 for a d1 root) breaks C.1.
  *
  * Scope: the C.1 key only. The multi-key differential and AESAVS DECRYPT are differential_test.c.
  */
@@ -20,6 +27,7 @@
 
 #include "aes_ref.h"
 #include "hds_root.h"
+#include "maes_support.h"
 #include "test_support.h"
 
 extern const uint8_t hades_test_blob[];
@@ -36,6 +44,7 @@ static const uint8_t C1_PT[16] = {0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77
 #define DIFF_BLOCKS 1000
 
 static int failures = 0;
+static hds_domain domains[MAES_DOMAINS]; /* E of example data seeds 1..3 */
 
 static void fail(const char *what) {
     printf("FAIL: %s\n", what);
@@ -43,10 +52,10 @@ static void fail(const char *what) {
 }
 
 /* Returns 1 if `root` decrypts C.1 correctly (and in place), 0 otherwise; prints the divergence. */
-static int check_c1(const hds_root *root, const char *label) {
+static int check_c1(const hds_root *root, const hds_domain *dom, const char *label) {
     uint8_t out[16], inplace[16];
     int i;
-    hds_root_decrypt_block(root, C1_CT, out);
+    root_v2_decrypt(root, dom, C1_CT, out);
     for (i = 0; i < 16; i++) {
         if (out[i] != C1_PT[i]) {
             printf("%s: C.1 first diverging byte: index %d (expected %02x, actual %02x)\n", label, i,
@@ -55,7 +64,7 @@ static int check_c1(const hds_root *root, const char *label) {
         }
     }
     memcpy(inplace, C1_CT, 16);
-    hds_root_decrypt_block(root, inplace, inplace);
+    root_v2_decrypt(root, dom, inplace, inplace);
     if (memcmp(inplace, C1_PT, 16) != 0) {
         printf("%s: in-place decryption differs\n", label);
         return 0;
@@ -69,8 +78,8 @@ static int check_c1(const hds_root *root, const char *label) {
  * block and byte (when `verbose`) and returns 0. Returns -1 if the reference cannot be set up, so a
  * setup error can never pass for a detected mismatch (N3).
  */
-static int differential(const hds_root *root, const uint8_t ref_key[16], int verbose,
-                        const char *label) {
+static int differential(const hds_root *root, const hds_domain *dom, const uint8_t ref_key[16],
+                        int verbose, const char *label) {
     aes_ref_ctx ref;
     uint64_t state = 0x48414445535F5254ull; /* fixed: reproducible failures */
     int b, i;
@@ -78,7 +87,7 @@ static int differential(const hds_root *root, const uint8_t ref_key[16], int ver
     for (b = 0; b < DIFF_BLOCKS; b++) {
         uint8_t ct[16], wb[16], exp[16];
         splitmix_block(&state, ct);
-        hds_root_decrypt_block(root, ct, wb);
+        root_v2_decrypt(root, dom, ct, wb);
         aes_ref_decrypt_block(&ref, ct, exp);
         for (i = 0; i < 16; i++) {
             if (wb[i] != exp[i]) {
@@ -110,9 +119,9 @@ static void test_blob_files(const char *dir) {
             }
             if (hds_root_init(&root, blob, HDS_ROOT_BLOB_LEN) != 0 || root.stage != s + 1) {
                 fail(name);
-            } else if (!check_c1(&root, name)) {
+            } else if (!check_c1(&root, &domains[seed - 1], name)) {
                 fail(name);
-            } else if (differential(&root, C1_KEY, 1, name) != 1) {
+            } else if (differential(&root, &domains[seed - 1], C1_KEY, 1, name) != 1) {
                 fail(name);
             } else {
                 printf("ok: %s (C.1 + %d-block differential)\n", name, DIFF_BLOCKS);
@@ -127,7 +136,7 @@ static void test_embedded(const char *dir) {
     uint8_t *file = read_blob(dir, "c1_stageC_seed1.hdsr");
     if (hades_test_blob_len != HDS_ROOT_BLOB_LEN ||
         hds_root_init(&root, hades_test_blob, hades_test_blob_len) != 0 ||
-        root.stage != HDS_ROOT_STAGE_C || !check_c1(&root, "embedded")) {
+        root.stage != HDS_ROOT_STAGE_C || !check_c1(&root, &domains[0], "embedded")) {
         fail("embedded hades_test_blob");
     } else if (file == NULL || memcmp(file, hades_test_blob, HDS_ROOT_BLOB_LEN) != 0) {
         fail("embedded hades_test_blob differs from c1_stageC_seed1.hdsr");
@@ -146,11 +155,12 @@ static void negative_flipped_tyi(const char *dir) {
         fail("N1: cannot load blob");
         return;
     }
-    if (hds_root_init(&root, blob, HDS_ROOT_BLOB_LEN) != 0 || !check_c1(&root, "N1 unfaulted")) {
+    if (hds_root_init(&root, blob, HDS_ROOT_BLOB_LEN) != 0 ||
+        !check_c1(&root, &domains[0], "N1 unfaulted")) {
         fail("N1: unfaulted blob must pass");
     } else {
-        blob[off] ^= 0x01;
-        if (check_c1(&root, "N1 faulted")) {
+        blob[off] ^= 0x01; /* C1_CT[0] is root byte 0: clear, outside Ê */
+        if (check_c1(&root, &domains[0], "N1 faulted")) {
             fail("N1: flipped TyiTable bit was NOT detected");
         } else {
             printf("ok: N1 flipped TyiTable bit is detected\n");
@@ -166,7 +176,8 @@ static void negative_header(const char *dir) {
         uint8_t val;
         const char *what;
     } cases[] = {
-        {0, 'X', "magic"},          {4, 0, "version 0"},         {4, 2, "version 2"},
+        {0, 'X', "magic"},          {4, 0, "version 0"},         {4, 1, "version 1"},
+        {4, 3, "version 3"},
         {5, 1, "version high byte"}, {6, 0, "stage 0"},           {6, 4, "stage 4"},
         {7, 1, "reserved byte"},    {8, 0x01, "body_len"},       {11, 0x01, "body_len high"},
         {12, 1, "reserved word"},   {15, 0x80, "reserved word high"},
@@ -215,7 +226,7 @@ static void negative_wrong_ref_key(const char *dir) {
     wrong[0] ^= 0x01;
     if (blob == NULL || hds_root_init(&root, blob, HDS_ROOT_BLOB_LEN) != 0) {
         fail("N3: cannot load blob");
-    } else if (differential(&root, wrong, 0, "N3") != 0) {
+    } else if (differential(&root, &domains[0], wrong, 0, "N3") != 0) {
         fail("N3: differential against a wrong reference key did NOT report a mismatch (or setup failed)");
     } else {
         printf("ok: N3 differential reports a mismatch for a wrong reference key\n");
@@ -223,16 +234,60 @@ static void negative_wrong_ref_key(const char *dir) {
     free(blob);
 }
 
+/* N4: a genuine format v1 blob (the same C.1 / seed 1 root without Ê) must be rejected. */
+static void negative_v1_blob(const char *dir) {
+    hds_root root;
+    uint8_t *blob = read_blob(dir, "c1_v1_stageC_seed1.hdsr");
+    if (blob == NULL) {
+        fail("N4: cannot load c1_v1_stageC_seed1.hdsr");
+        return;
+    }
+    if (blob[4] != 1u || blob[5] != 0u) {
+        fail("N4: fixture is not a v1 blob");
+    } else if (hds_root_init(&root, blob, HDS_ROOT_BLOB_LEN) != -1 || root.body != NULL) {
+        fail("N4: v1 blob was accepted by the v2 loader");
+    } else {
+        printf("ok: N4 v1 blob rejected by the v2 loader\n");
+    }
+    free(blob);
+}
+
+/* N5: decoding with another data seed's E must break C.1. */
+static void negative_wrong_domain(const char *dir) {
+    hds_root root;
+    uint8_t *blob = read_blob(dir, "c1_stageC_seed1.hdsr");
+    if (blob == NULL || hds_root_init(&root, blob, HDS_ROOT_BLOB_LEN) != 0 ||
+        !check_c1(&root, &domains[0], "N5 right domain")) {
+        fail("N5: d1 must pass");
+    } else if (check_c1(&root, &domains[1], "N5 wrong data seed")) {
+        fail("N5: decoding with the wrong data seed was NOT detected");
+    } else {
+        printf("ok: N5 decoding with the wrong data seed is detected\n");
+    }
+    free(blob);
+}
+
 int main(int argc, char **argv) {
+    char domain_dir[4096];
+    int d;
     if (argc != 2) {
         printf("usage: %s <test-blob-dir>\n", argv[0]);
         return 2;
+    }
+    snprintf(domain_dir, sizeof domain_dir, "%s/domain", argv[1]);
+    for (d = 0; d < MAES_DOMAINS; d++) {
+        if (maes_load_domain(domain_dir, d, &domains[d]) != 0) {
+            printf("FATAL: cannot load the example data-seed domains\n");
+            return 1;
+        }
     }
     test_blob_files(argv[1]);
     test_embedded(argv[1]);
     negative_flipped_tyi(argv[1]);
     negative_header(argv[1]);
     negative_wrong_ref_key(argv[1]);
+    negative_v1_blob(argv[1]);
+    negative_wrong_domain(argv[1]);
     if (failures) {
         printf("%d check(s) FAILED\n", failures);
         return 1;

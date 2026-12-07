@@ -3,7 +3,8 @@
  *
  * The encoder here takes a CLEAR key: k → ê = E(k), which is exactly what the library must never
  * do. It exists so the vector runners can feed published example keys into the protected domain
- * (docs/key-domain.md §10 row 2.3, "test-only encoder").
+ * (docs/key-domain.md §10 row 2.3, "test-only encoder"). The decoder and the root-v2 harness
+ * (row 2.4) let the root and KW runners compare encoded outputs with published plain values.
  */
 #ifndef HADES_RUNTIME_MAES_SUPPORT_H
 #define HADES_RUNTIME_MAES_SUPPORT_H
@@ -12,6 +13,7 @@
 #include <stdint.h>
 
 #include "hds_domain.h"
+#include "hds_root.h"
 
 #define MAES_DOMAINS 3
 
@@ -20,6 +22,16 @@ int maes_load_domain(const char *dir, int idx, hds_domain *d);
 
 /* Test-only E: e_j = A_{j mod 8}·k_j ⊕ c_{j mod 8}, with its own GF(2) product (not the library's). */
 void maes_test_encode(const hds_domain *d, const uint8_t *k, size_t n, uint8_t *e);
+
+/* Test-only E⁻¹: k_j = A⁻¹_{j mod 8}·(e_j ⊕ c_{j mod 8}). The library has no decode (key-domain §5.1). */
+void maes_test_decode(const hds_domain *d, const uint8_t *e, size_t n, uint8_t *k);
+
+/*
+ * Test-only harness around a root v2 (docs/key-domain.md §10 row 2.4, "Ê applied in the
+ * harness"): out = Ê⁻¹(Root'(Ê(in))), which is plain InvCipher_K(in) when `d` is the E the root
+ * was generated with. Ê is identity on bytes 0..7 and E_{b−8} on b ∈ 8..15. in/out may alias.
+ */
+void root_v2_decrypt(const hds_root *root, const hds_domain *d, const uint8_t in[16], uint8_t out[16]);
 
 /* Parses an even-length hex string into out (capacity cap). Returns the length, or -1. */
 int maes_hex(const char *s, uint8_t *out, size_t cap);
