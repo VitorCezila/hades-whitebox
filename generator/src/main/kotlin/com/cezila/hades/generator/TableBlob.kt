@@ -4,7 +4,9 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 
 /**
- * Blob format v1 (docs/table-format.md): the generator → runtime hand-off.
+ * Blob format v2 (docs/table-format.md): the generator → runtime hand-off. v2 has the v1 layout;
+ * only the semantics differ (Ê folded onto root bytes 8..15, docs/key-domain.md §4). v1 is written
+ * only for tests ([ChowTables.version] = 1).
  *
  * Header (16 B, little-endian): magic "HDSR", u16 version, u8 stage, u8 reserved, u32 body_len,
  * u32 reserved. Body: for each round 1..9, Tyi, X1, MBL, X2; then T10. XOR tables are packed two
@@ -13,7 +15,8 @@ import java.nio.ByteOrder
  */
 internal object TableBlob {
     val MAGIC = byteArrayOf('H'.code.toByte(), 'D'.code.toByte(), 'S'.code.toByte(), 'R'.code.toByte())
-    const val VERSION = 1
+    const val VERSION = 2
+    const val VERSION_V1_TEST_ONLY = 1
     const val HEADER_LEN = 16
     const val TYI_LEN = 16 * 256 * 4
     const val XOR_TABLE_LEN = 128
@@ -25,7 +28,7 @@ internal object TableBlob {
 
     fun write(t: ChowTables): ByteArray {
         val buf = ByteBuffer.allocate(HEADER_LEN + BODY_LEN).order(ByteOrder.LITTLE_ENDIAN)
-        buf.put(MAGIC).putShort(VERSION.toShort()).put(t.stage.code.toByte()).put(0).putInt(BODY_LEN).putInt(0)
+        buf.put(MAGIC).putShort(t.version.toShort()).put(t.stage.code.toByte()).put(0).putInt(BODY_LEN).putInt(0)
         for (i in 0 until 9) {
             t.tyi[i].forEach { tab -> tab.forEach { buf.putInt(it) } }
             putXorStage(buf, t.x1[i])
@@ -48,7 +51,9 @@ internal object TableBlob {
         val buf = ByteBuffer.wrap(blob).order(ByteOrder.LITTLE_ENDIAN)
         val magic = ByteArray(4).also { buf.get(it) }
         require(magic.contentEquals(MAGIC)) { "bad magic" }
-        require(buf.short.toInt() == VERSION) { "unsupported version" }
+        // The JVM evaluator is test-only and reads both; the C runtime accepts only VERSION.
+        val version = buf.short.toInt()
+        require(version == VERSION || version == VERSION_V1_TEST_ONLY) { "unsupported version" }
         val stage = Stage.fromCode(buf.get().toInt())
         require(buf.get().toInt() == 0) { "reserved byte not zero" }
         require(buf.int == BODY_LEN) { "bad body length" }
@@ -65,7 +70,7 @@ internal object TableBlob {
         }
         val t10 = Array(16) { IntArray(256) { buf.get().toInt() and 0xff } }
         check(!buf.hasRemaining())
-        return ChowTables(stage, tyi, x1, mbl, x2, t10)
+        return ChowTables(stage, version, tyi, x1, mbl, x2, t10)
     }
 
     private fun emptyStage() = Array(4) { Array(3) { Array(8) { IntArray(0) } } }

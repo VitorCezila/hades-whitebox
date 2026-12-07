@@ -11,17 +11,21 @@ import java.io.File
  * examples (CLAUDE.md §2). Stages A/B exist only here and in the JVM tests; the production CLI
  * (Main.kt) emits stage C only. Outputs go under build/ and are gitignored.
  *
+ * Every root is format v2 (docs/key-domain.md §4): code seed n (ExampleSeeds) is paired with data
+ * seed n (ExampleDataSeeds), whose E is domain/d{n}.hdse. The C tests apply Ê in the harness.
+ *
  * Usage: ExportTestBlobsKt <out-dir> <vectors-dir>   (reference/vectors: AESAVS .rsp + CAVP KW)
- *   c1_stage{A,B,C}_seed{1,2,3}.hdsr  — blob format v1 (docs/table-format.md)
+ *   c1_stage{A,B,C}_seed{1,2,3}.hdsr  — HDSR v2 (docs/table-format.md), E of data seed {1,2,3}
  *   c1_stageC_seed1.c                 — the stage C / seed 1 blob as C source, symbol hades_test_blob
+ *   c1_v1_stageC_seed1.hdsr           — the same root in format v1 (no Ê): the v2 loader must reject it
  *   diff/                             — the docs/chow-math.md §11 differential set (stage C):
- *     manifest.txt                    — `<kind> <seed#> <key-hex> <file>` per blob
+ *     manifest.txt                    — `<kind> <seed#> <data-seed#> <key-hex> <file>` per blob
  *     r###.hdsr                       — RANDOM_KEYS_PER_SEED example keys per example seed
  *     a###.hdsr                       — every distinct AESAVS [DECRYPT] key, seeds round-robin
  *     fault_*.hdsr                    — negative controls 2 and 3 (random key #0, seed 1)
  *   kw/                               — one stage C blob per distinct key of the NIST CAVP
  *                                       SP 800-38F KW_AD_128.txt (runtime/test/kw_test.c):
- *     manifest.txt                    — `<seed#> <key-hex> <file>` per blob
+ *     manifest.txt                    — `<seed#> <data-seed#> <key-hex> <file>` per blob
  *     k###.hdsr                       — file order, seeds round-robin
  *   domain/                           — docs/key-domain.md §3 E for each example DATA seed:
  *     d{1,2,3}.hdse                   — HDSE v1 (docs/table-format.md)
@@ -34,18 +38,23 @@ fun main(args: Array<String>) {
     val key = hex(Fips197Vectors.C1_KEY)
     for (stage in Stage.entries) {
         ExampleSeeds.ALL.forEachIndexed { idx, seed ->
-            val blob = TableBlob.write(ChowGenerator.generate(key, seed, stage))
+            val blob = TableBlob.write(ChowGenerator.generate(key, seed, domainFor(idx), stage))
             File(dir, "c1_stage${stage.name}_seed${idx + 1}.hdsr").writeBytes(blob)
             if (stage == Stage.C && idx == 0) {
                 File(dir, "c1_stageC_seed1.c").writeText(CEmitter.emit(blob, "hades_test_blob"))
             }
         }
     }
+    // v1 (test-only generator path): the runtime's v2 loader must reject it (key-domain §10 row 2.4).
+    File(dir, "c1_v1_stageC_seed1.hdsr").writeBytes(TableBlob.write(ChowGenerator.generate(key, ExampleSeeds.ALL[0], null, Stage.C)))
     println("wrote C.1 example-key test blobs to ${dir.path}")
     exportDifferentialSet(File(dir, "diff"), File(args[1]))
     exportKwSet(File(dir, "kw"), File(args[1]))
     exportDomainSet(File(dir, "domain"))
 }
+
+/** E of example data seed idx + 1, paired with example code seed idx + 1. */
+private fun domainFor(idx: Int): DomainEncoding = DomainEncoding.sample(ExampleDataSeeds.ALL[idx])
 
 private const val DOMAIN_KAT_KEYS_PER_SIZE = 8
 
@@ -91,12 +100,13 @@ private fun exportKwSet(dir: File, vectorsDir: File) {
     require(keys.size == KW_AD_KEYS) { "$KW_AD_FILE: expected $KW_AD_KEYS distinct keys, got ${keys.size}" }
     val manifest = StringBuilder()
     manifest.append("# TEST-ONLY: NIST CAVP SP 800-38F KW_AD_128 public test keys, never real keys.\n")
-    manifest.append("# <seed#> <key-hex> <file>\n")
+    manifest.append("# <seed#> <data-seed#> <key-hex> <file>\n")
+    val domains = ExampleSeeds.ALL.indices.map { domainFor(it) }
     keys.forEachIndexed { i, k ->
         val seedIdx = i % ExampleSeeds.ALL.size
         val file = "k%03d.hdsr".format(i)
-        File(dir, file).writeBytes(TableBlob.write(ChowGenerator.generate(hex(k), ExampleSeeds.ALL[seedIdx], Stage.C)))
-        manifest.append("${seedIdx + 1} $k $file\n")
+        File(dir, file).writeBytes(TableBlob.write(ChowGenerator.generate(hex(k), ExampleSeeds.ALL[seedIdx], domains[seedIdx], Stage.C)))
+        manifest.append("${seedIdx + 1} ${seedIdx + 1} $k $file\n")
     }
     File(dir, "manifest.txt").writeText(manifest.toString())
     println("wrote KW set to ${dir.path}: ${keys.size} CAVP KW_AD_128 keys")
@@ -110,11 +120,12 @@ private fun exportDifferentialSet(dir: File, aesavsDir: File) {
     dir.mkdirs()
     val manifest = StringBuilder()
     manifest.append("# TEST-ONLY: example keys (NIST AESAVS / public-seed test DRBG), never real keys.\n")
-    manifest.append("# <kind> <seed#> <key-hex> <file>\n")
+    manifest.append("# <kind> <seed#> <data-seed#> <key-hex> <file>\n")
+    val domains = ExampleSeeds.ALL.indices.map { domainFor(it) }
     fun emit(kind: String, seedIdx: Int, k: ByteArray, file: String, faults: Faults = Faults.NONE) {
-        val blob = TableBlob.write(ChowGenerator.generate(k, ExampleSeeds.ALL[seedIdx], Stage.C, faults))
+        val blob = TableBlob.write(ChowGenerator.generate(k, ExampleSeeds.ALL[seedIdx], domains[seedIdx], Stage.C, faults))
         File(dir, file).writeBytes(blob)
-        manifest.append("$kind ${seedIdx + 1} ${k.toHex()} $file\n")
+        manifest.append("$kind ${seedIdx + 1} ${seedIdx + 1} ${k.toHex()} $file\n")
     }
 
     // Random keys: a public example seed with its own personalization, so these keys differ from the

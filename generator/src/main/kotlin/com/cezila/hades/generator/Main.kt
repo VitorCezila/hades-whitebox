@@ -3,11 +3,14 @@ package com.cezila.hades.generator
 import java.io.File
 import kotlin.system.exitProcess
 
-private const val USAGE = """usage: generator --key-file <file> --seed-file <file> --out <blob> [--emit-c <file.c>]
-  --key-file   16-byte AES-128 root key as 32 hex characters (whitespace ignored)
-  --seed-file  32-byte per-build seed, raw binary
-  --out        output blob (docs/table-format.md v1)
-  --emit-c     optional: also write the blob as a C array (hades_root_blob)"""
+private const val USAGE = """usage: generator --key-file <file> --seed-file <file> --data-seed-file <file> --out <blob>
+                 [--emit-c <file.c>] [--emit-domain <file.hdse>]
+  --key-file        16-byte AES-128 root key as 32 hex characters (whitespace ignored)
+  --seed-file       32-byte per-build code seed, raw binary (Chow tables)
+  --data-seed-file  32-byte per-app data seed, raw binary (domain encoding E, docs/key-domain.md §1, §3)
+  --out             output blob (docs/table-format.md HDSR v2: E folded onto root bytes 8..15)
+  --emit-c          optional: also write the blob as a C array (hades_root_blob)
+  --emit-domain     optional: also write the matching E as HDSE v1 (docs/table-format.md)"""
 
 /**
  * Generator CLI (stage C only). It never prints key or seed material: error messages name the
@@ -17,27 +20,40 @@ fun main(args: Array<String>) {
     val opts = parseArgs(args) ?: fail(USAGE)
     val keyFile = opts["--key-file"] ?: fail(USAGE)
     val seedFile = opts["--seed-file"] ?: fail(USAGE)
+    val dataSeedFile = opts["--data-seed-file"] ?: fail(USAGE)
     val out = opts["--out"] ?: fail(USAGE)
 
     val key = readHexKey(File(keyFile)) ?: fail("--key-file: expected 32 hex characters ($keyFile)")
     val seed = File(seedFile).takeIf { it.isFile }?.readBytes()
     if (seed == null || seed.size != 32) {
         key.fill(0)
+        seed?.fill(0)
         fail("--seed-file: expected exactly 32 bytes ($seedFile)")
     }
+    val dataSeed = File(dataSeedFile).takeIf { it.isFile }?.readBytes()
+    if (dataSeed == null || dataSeed.size != 32) {
+        key.fill(0)
+        seed.fill(0)
+        dataSeed?.fill(0)
+        fail("--data-seed-file: expected exactly 32 bytes ($dataSeedFile)")
+    }
+    val domain: DomainEncoding
     val blob = try {
-        TableBlob.write(ChowGenerator.generate(key, seed, Stage.C))
+        domain = DomainEncoding.sample(dataSeed)
+        TableBlob.write(ChowGenerator.generate(key, seed, domain, Stage.C))
     } finally {
         key.fill(0)
         seed.fill(0)
+        dataSeed.fill(0)
     }
     File(out).writeBytes(blob)
     opts["--emit-c"]?.let { File(it).writeText(CEmitter.emit(blob)) }
+    opts["--emit-domain"]?.let { File(it).writeBytes(domain.write()) }
     println("wrote ${blob.size} bytes to $out")
 }
 
 private fun parseArgs(args: Array<String>): Map<String, String>? {
-    val known = setOf("--key-file", "--seed-file", "--out", "--emit-c")
+    val known = setOf("--key-file", "--seed-file", "--data-seed-file", "--out", "--emit-c", "--emit-domain")
     if (args.size % 2 != 0) return null
     val m = HashMap<String, String>()
     for (i in args.indices step 2) {

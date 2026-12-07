@@ -7,17 +7,18 @@ import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/** docs/table-format.md v1: layout, round trip, C emitter, determinism, no-leak sanity. */
+/** docs/table-format.md HDSR v2: layout, round trip, C emitter, determinism, no-leak sanity. */
 class TableBlobTest {
     private val key = hex(Fips197Vectors.C1_KEY)
+    private val e1 = DomainEncoding.sample(ExampleDataSeeds.EXAMPLE_DATA_SEED_1)
 
     @Test
-    fun sizeAndHeaderMatchFormatV1() {
-        val blob = TableBlob.write(ChowGenerator.generate(key, ExampleSeeds.EXAMPLE_SEED_1))
+    fun sizeAndHeaderMatchFormatV2() {
+        val blob = TableBlob.write(ChowGenerator.generate(key, ExampleSeeds.EXAMPLE_SEED_1, e1))
         assertEquals(520_192, TableBlob.BODY_LEN) // docs/chow-math.md §9 (packed XOR tables)
         assertEquals(16 + 520_192, blob.size)
         assertEquals("HDSR", String(blob, 0, 4, Charsets.US_ASCII))
-        assertEquals(1, blob[4].toInt()) // version, LE u16
+        assertEquals(2, blob[4].toInt()) // version, LE u16
         assertEquals(0, blob[5].toInt())
         assertEquals(Stage.C.code, blob[6].toInt())
         println("Chow root blob: ${blob.size} bytes (body ${TableBlob.BODY_LEN})")
@@ -25,13 +26,13 @@ class TableBlobTest {
 
     @Test
     fun parseThenWriteIsIdentity() {
-        val blob = TableBlob.write(ChowGenerator.generate(key, ExampleSeeds.EXAMPLE_SEED_2))
+        val blob = TableBlob.write(ChowGenerator.generate(key, ExampleSeeds.EXAMPLE_SEED_2, e1))
         assertArrayEquals(blob, TableBlob.write(TableBlob.parse(blob)))
     }
 
     @Test
     fun cEmitterBytesParseBackToTheSameBlob() {
-        val blob = TableBlob.write(ChowGenerator.generate(key, ExampleSeeds.EXAMPLE_SEED_3))
+        val blob = TableBlob.write(ChowGenerator.generate(key, ExampleSeeds.EXAMPLE_SEED_3, e1))
         val c = CEmitter.emit(blob)
         val bytes = Regex("0x([0-9a-f]{2}),").findAll(c).map { it.groupValues[1].toInt(16).toByte() }.toList().toByteArray()
         assertArrayEquals(blob, bytes)
@@ -41,10 +42,10 @@ class TableBlobTest {
     @Test
     fun sameSeedAndKeyGiveIdenticalBlobAndDifferentSeedDoesNot() {
         val t0 = System.nanoTime()
-        val a = TableBlob.write(ChowGenerator.generate(key, ExampleSeeds.EXAMPLE_SEED_1))
+        val a = TableBlob.write(ChowGenerator.generate(key, ExampleSeeds.EXAMPLE_SEED_1, e1))
         val ms = (System.nanoTime() - t0) / 1_000_000
-        val b = TableBlob.write(ChowGenerator.generate(key, ExampleSeeds.EXAMPLE_SEED_1))
-        val c = TableBlob.write(ChowGenerator.generate(key, ExampleSeeds.EXAMPLE_SEED_2))
+        val b = TableBlob.write(ChowGenerator.generate(key, ExampleSeeds.EXAMPLE_SEED_1, e1))
+        val c = TableBlob.write(ChowGenerator.generate(key, ExampleSeeds.EXAMPLE_SEED_2, e1))
         assertArrayEquals(a, b)
         assertFalse(a.contentEquals(c))
         println("Chow generation (first, incl. JIT warm-up): $ms ms")
@@ -52,7 +53,7 @@ class TableBlobTest {
 
     @Test
     fun badHeaderIsRejected() {
-        val blob = TableBlob.write(ChowGenerator.generate(key, ExampleSeeds.EXAMPLE_SEED_1))
+        val blob = TableBlob.write(ChowGenerator.generate(key, ExampleSeeds.EXAMPLE_SEED_1, e1))
         val bad = blob.copyOf().also { it[0] = 'X'.code.toByte() }
         assertTrue(runCatching { TableBlob.parse(bad) }.isFailure)
         assertTrue(runCatching { TableBlob.parse(blob.copyOf(blob.size - 1)) }.isFailure)
@@ -65,7 +66,7 @@ class TableBlobTest {
     @Test
     fun noRawKeyMaterialInBlobOrToString() {
         val seed = ExampleSeeds.EXAMPLE_SEED_1
-        val tables = ChowGenerator.generate(key, seed)
+        val tables = ChowGenerator.generate(key, seed, e1)
         val blob = TableBlob.write(tables)
         val ks = KeySchedule.expand(key)
         val needles = buildList {

@@ -62,6 +62,45 @@ class ChowEvaluator internal constructor(private val t: ChowTables) {
     }
 }
 
-/** Generates tables, serializes them, and returns an evaluator over the parsed blob. */
-internal fun whitebox(key: ByteArray, seed: ByteArray, stage: Stage = Stage.C, faults: Faults = Faults.NONE): ChowEvaluator =
-    ChowEvaluator.fromBlob(TableBlob.write(ChowGenerator.generate(key, seed, stage, faults)))
+/** Test pairing of code and data seeds: ExampleSeeds[i] ↔ ExampleDataSeeds[i] (seed 1's otherwise). */
+internal fun pairedDataSeed(codeSeed: ByteArray): ByteArray {
+    val i = ExampleSeeds.ALL.indexOfFirst { it.contentEquals(codeSeed) }
+    return ExampleDataSeeds.ALL[if (i < 0) 0 else i]
+}
+
+/** Root-block Ê (docs/key-domain.md §4): identity on bytes 0..7, E_{b−8} on byte b ∈ 8..15. Test-only. */
+internal fun DomainEncoding.encodeRootBlock(b: ByteArray): ByteArray {
+    require(b.size == 16)
+    return b.copyOfRange(0, 8) + encode(b.copyOfRange(8, 16))
+}
+
+/** Root-block Ê⁻¹. Test-only: the runtime library never decodes. */
+internal fun DomainEncoding.decodeRootBlock(b: ByteArray): ByteArray {
+    require(b.size == 16)
+    return b.copyOfRange(0, 8) + decode(b.copyOfRange(8, 16))
+}
+
+/**
+ * Harness around a v2 root (key-domain.md §10 row 2.4, "Ê applied in the harness"): feeds
+ * `Ê(ct)` to the evaluator and returns `Ê⁻¹` of its output, so `decrypt` is plain InvCipher_K
+ * when the tables and [domain] match. Round states are reported as the evaluator sees them.
+ */
+internal class HarnessRoot(val eval: ChowEvaluator, val domain: DomainEncoding) {
+    fun decrypt(ct: ByteArray, roundStates: MutableList<ByteArray>? = null): ByteArray =
+        domain.decodeRootBlock(eval.decrypt(domain.encodeRootBlock(ct), roundStates))
+}
+
+/**
+ * Generates v2 tables (E from [dataSeed], by default the one paired with [seed]), serializes and
+ * parses them, and wraps the evaluator in the Ê harness.
+ */
+internal fun whitebox(
+    key: ByteArray,
+    seed: ByteArray,
+    stage: Stage = Stage.C,
+    faults: Faults = Faults.NONE,
+    dataSeed: ByteArray = pairedDataSeed(seed),
+): HarnessRoot {
+    val e = DomainEncoding.sample(dataSeed)
+    return HarnessRoot(ChowEvaluator.fromBlob(TableBlob.write(ChowGenerator.generate(key, seed, e, stage, faults))), e)
+}
