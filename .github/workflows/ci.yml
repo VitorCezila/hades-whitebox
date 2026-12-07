@@ -74,7 +74,10 @@ jobs:
           git -C build/boringssl-src fetch -q --depth 1 https://github.com/google/boringssl.git "$BORINGSSL_COMMIT"
           git -C build/boringssl-src checkout -q FETCH_HEAD
           test "$(git -C build/boringssl-src rev-parse HEAD)" = "$BORINGSSL_COMMIT"
-          cmake -S build/boringssl-src -B build/boringssl -DCMAKE_BUILD_TYPE=Release
+          # Clang, BoringSSL's primary toolchain: GCC's -Wstringop-overflow false positive in its
+          # keccak.cc.inc breaks BoringSSL's own -Werror build at this commit.
+          cmake -S build/boringssl-src -B build/boringssl -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++
           cmake --build build/boringssl --target crypto -j "$(nproc)"
           mkdir -p build/boringssl-dist/lib
           cp "$(find build/boringssl -name libcrypto.a | head -n 1)" build/boringssl-dist/lib/
