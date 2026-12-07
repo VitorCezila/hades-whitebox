@@ -2,7 +2,6 @@ package com.cezila.hades.generator
 
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
 import org.junit.Test
 import java.io.File
 
@@ -89,12 +88,14 @@ class CmacTest {
         for ((name, klen) in listOf("CMACGenAES128.rsp" to 16, "CMACGenAES256.rsp" to 32)) {
             val recs = records(name)
             assertEquals(name, 96, recs.size)
-            for (r in recs) {
-                assertEquals(klen, r.key.size)
-                assertArrayEquals("$name Count=${r.f["Count"]}", r.mac, Cmac.mac(r.key, r.msg).copyOf(r.tlen))
-            }
+            recs.forEach { assertEquals(klen, it.key.size) }
+            assertEquals("$name mismatches", emptyList<String>(), genMismatches(recs))
         }
     }
+
+    /** The CMACGen comparison: Count of every record whose MSB_Tlen(CMAC) differs from Mac. */
+    private fun genMismatches(recs: List<Rec>): List<String> =
+        recs.filter { !Cmac.mac(it.key, it.msg).copyOf(it.tlen).contentEquals(it.mac) }.map { it.f.getValue("Count") }
 
     @Test
     fun cavpCmacVer() {
@@ -112,13 +113,18 @@ class CmacTest {
         }
     }
 
-    /** Negative control: a flipped expected tag of every App. D example is caught. */
+    /**
+     * Negative control: the SAME CMACGen comparison used by cavpCmacGen, run over CMACGenAES128 with
+     * Count = 0's Mac flipped (f2.. → e2..) in memory, must report exactly that record.
+     */
     @Test
     fun flippedVectorIsCaught() {
-        for (d in listOf(d1, d3)) for (i in 0 until 4) {
-            val bad = hex(d.t[i]).also { it[i] = (it[i].toInt() xor 0x01).toByte() }
-            assertFalse(bad.contentEquals(Cmac.mac(hex(d.key), dMsg.copyOf(dLens[i]))))
+        val recs = records("CMACGenAES128.rsp").map { r ->
+            if (r.f["Count"] != "0") r
+            else Rec(r.f + ("Mac" to r.f.getValue("Mac").let { m -> "e" + m.substring(1) }))
         }
+        assertEquals("f266a187", records("CMACGenAES128.rsp")[0].f["Mac"])
+        assertEquals(listOf("0"), genMismatches(recs))
     }
 }
 
