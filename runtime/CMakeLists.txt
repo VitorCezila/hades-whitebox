@@ -307,3 +307,30 @@ set_tests_properties(kwm_detects_corrupt_vector PROPERTIES
   PASS_REGULAR_EXPRESSION
   "KW_AE_256\\.txt \\[PLAINTEXT LENGTH = 128\\] COUNT=0: first diverging byte: index 0 \\(expected 3e, actual 2e\\)"
   FAIL_REGULAR_EXPRESSION "AddressSanitizer|UndefinedBehaviorSanitizer|runtime error:")
+
+# --- HDS_Key_Wrap / HDS_Key_UnwrapWith (docs/key-domain.md §9.1, §10 row 2.7) ---
+
+# Wrap vs reference KW (102 keys x 3 size pairs), UnwrapWith of reference blobs (102 x 4, all
+# usages), round-trip + GCM, wrong KEK / bit flips / bad H / bad lengths rejected with no slot,
+# WRAP/UNWRAP/EXPORT gates, KEK strength, refs, arguments. Keys enter through HDS_Key_Unwrap.
+add_executable(keywrap_test test/keywrap_test.c test/maes_support.c test/test_support.c)
+target_link_libraries(keywrap_test PRIVATE hades_runtime_testhooks hades_test_aes_ref)
+add_test(NAME keywrap_test COMMAND keywrap_test ${HADES_TEST_BLOB_DIR})
+
+# Negative control (row 2.7): with UnwrapWith's integrity decision disabled by the test hook,
+# wrong-KEK unwraps must be reported as accepted.
+add_test(NAME keywrap_detects_wrong_kek_accepted
+         COMMAND keywrap_test ${HADES_TEST_BLOB_DIR} --skip-integrity-check)
+set_tests_properties(keywrap_detects_wrong_kek_accepted PROPERTIES
+  PASS_REGULAR_EXPRESSION "wrong-KEK unwraps accepted: [1-9][0-9]* of 102"
+  FAIL_REGULAR_EXPRESSION "AddressSanitizer|UndefinedBehaviorSanitizer|runtime error:")
+
+# Leak scan: no 4-byte window of the wrapped key in the masked core's ctx during Wrap/UnwrapWith.
+add_test(NAME keywrap_leak_scan COMMAND keywrap_test ${HADES_TEST_BLOB_DIR} --leak-scan)
+
+# Negative control: a zero-mask RNG must trip the leak scan.
+add_test(NAME keywrap_leak_scan_detects_zero_mask
+         COMMAND keywrap_test ${HADES_TEST_BLOB_DIR} --leak-scan --zero-mask)
+set_tests_properties(keywrap_leak_scan_detects_zero_mask PROPERTIES
+  PASS_REGULAR_EXPRESSION "keywrap leak scan: [1-9][0-9]* hits \\(zero-mask RNG\\)"
+  FAIL_REGULAR_EXPRESSION "AddressSanitizer|UndefinedBehaviorSanitizer|runtime error:")

@@ -16,6 +16,12 @@
  * HDS_Cipher_Encrypt / HDS_Cipher_Decrypt (key-domain §8): acquire the slot with the ENCRYPT /
  * DECRYPT bit, load ê into the masked core, and run hds_gcm (masked GHASH, verify-then-decrypt).
  * The IV of encrypt comes from the runtime RNG; the chosen-IV path exists only under test hooks.
+ *
+ * HDS_Key_Wrap / HDS_Key_UnwrapWith (key-domain §9.1): RFC 3394 over the masked core with the
+ * KEK's ê (hds_kwm). Wrap needs key ∋ EXPORT and kek ∋ WRAP, and a KEK at least as long as the
+ * key; it feeds H ‖ k as shares (k from ê, never formed). UnwrapWith needs kek ∋ UNWRAP; it keeps
+ * k in shares, combines only H, validates A and H with a single exit, and converts the key shares
+ * back to ê. Same failure discipline as HDS_Key_Unwrap: no slot, every buffer wiped.
  */
 #include "hds_engine.h"
 
@@ -27,6 +33,7 @@
 #include "hds_engine_internal.h"
 #include "hds_gcm.h"
 #include "hds_kw.h"
+#include "hds_kwm.h"
 #include "hds_maes.h"
 #include "hds_rng.h"
 #include "hds_root.h"
@@ -45,7 +52,9 @@ struct hds_engine {
 
 #ifdef HADES_TEST_HOOKS
 static int usage_check_disabled = 0;
+static int unwrap_integrity_disabled = 0;
 void hds_test_disable_usage_check(int disable) { usage_check_disabled = disable; }
+void hds_test_disable_unwrap_integrity(int disable) { unwrap_integrity_disabled = disable; }
 #endif
 
 /* Zeroizes through a volatile pointer so the stores are not elided as dead. */
@@ -71,6 +80,36 @@ static unsigned header_bad(const uint8_t h[H_LEN], size_t key_len) {
     bad |= (((unsigned)h[3] - 1u) >> 8) & 1u;          /* usage == 0 */
     bad |= (unsigned)(h[4] | h[5] | h[6] | h[7]);      /* zero padding */
     return bad;
+}
+
+/* H = 'H' ‖ 0x01 ‖ alg ‖ usage ‖ 00 00 00 00 (key-domain §7). */
+static void header_build(const hds_slot *s, uint8_t h[H_LEN]) {
+    memset(h, 0, H_LEN);
+    h[0] = H_MAGIC;
+    h[1] = H_VERSION;
+    h[2] = s->alg;
+    h[3] = s->usage;
+}
+
+/* Index of a free, non-retired slot, or HDS_MAX_KEYS if the table is full. */
+static unsigned free_slot(const HDS_Engine *engine) {
+    unsigned idx;
+    for (idx = 0; idx < HDS_MAX_KEYS; idx++) {
+        if (!engine->slots[idx].in_use && engine->slots[idx].generation != 0) break;
+    }
+    return idx;
+}
+
+/* Fills slot idx from a validated H and ê; returns the new ref. */
+static HDS_KeyRef slot_commit(HDS_Engine *engine, unsigned idx, const uint8_t h[H_LEN],
+                              const uint8_t *e, size_t key_len) {
+    hds_slot *s = &engine->slots[idx];
+    s->alg = h[2];
+    s->usage = h[3];
+    s->key_len = (uint8_t)key_len;
+    memcpy(s->e, e, key_len);
+    s->in_use = 1;
+    return (s->generation << HDS_REF_INDEX_BITS) | idx;
 }
 
 /* Returns the slot of a valid ref, or NULL. Never dereferences an out-of-range index. */
@@ -114,16 +153,13 @@ HDS_Result HDS_Key_Unwrap(HDS_Engine *engine, const uint8_t *blob, size_t len, H
     uint8_t h[H_LEN];
     size_t key_len;
     unsigned idx, bad;
-    hds_slot *s;
     int rc;
 
     if (engine == NULL || blob == NULL || out == NULL) return HDS_ERR_ARG;
     if (len != ENVELOPE_128 && len != ENVELOPE_256) return HDS_ERR_INVALID_BLOB;
     key_len = len - 8u - H_LEN;
 
-    for (idx = 0; idx < HDS_MAX_KEYS; idx++) {
-        if (!engine->slots[idx].in_use && engine->slots[idx].generation != 0) break;
-    }
+    idx = free_slot(engine);
     if (idx == HDS_MAX_KEYS) return HDS_ERR_TABLE_FULL;
 
     rc = hds_kw_unwrap(&engine->root, &engine->dom, blob, len, buf); /* zeroes buf on failure */
@@ -135,15 +171,106 @@ HDS_Result HDS_Key_Unwrap(HDS_Engine *engine, const uint8_t *blob, size_t len, H
         return HDS_ERR_INVALID_BLOB;
     }
 
-    s = &engine->slots[idx];
-    s->alg = h[2];
-    s->usage = h[3];
-    s->key_len = (uint8_t)key_len;
-    memcpy(s->e, buf + H_LEN, key_len);
-    s->in_use = 1;
+    *out = slot_commit(engine, idx, h, buf + H_LEN, key_len);
     wipe(h, sizeof h);
     wipe(buf, sizeof buf);
-    *out = (s->generation << HDS_REF_INDEX_BITS) | idx;
+    return HDS_OK;
+}
+
+/* ---- Key-to-key: wrap / unwrap under a KEK handle (key-domain §9.1) -------------------------- */
+
+HDS_Result HDS_Key_Wrap(HDS_Engine *engine, HDS_KeyRef key, HDS_KeyRef kek, uint8_t *out,
+                        size_t *out_len) {
+    const hds_slot *ks = NULL, *kk = NULL;
+    hds_maes_ctx ctx;
+    uint8_t h[H_LEN], r[H_LEN];
+    uint8_t p0[H_LEN + HDS_SLOT_MAX_KEY], p1[H_LEN + HDS_SLOT_MAX_KEY], c[ENVELOPE_256];
+    size_t key_len, need;
+    HDS_Result res;
+    unsigned i;
+
+    if (engine == NULL || out == NULL || out_len == NULL || key == kek) return HDS_ERR_ARG;
+    res = hds_engine_acquire(engine, key, HDS_USAGE_EXPORT, &ks);
+    if (res != HDS_OK) return res;
+    res = hds_engine_acquire(engine, kek, HDS_USAGE_WRAP, &kk);
+    if (res != HDS_OK) return res;
+    key_len = ks->key_len;
+    if (kk->key_len < key_len) return HDS_ERR_USAGE; /* KEK weaker than the key (SP 800-57) */
+    need = 8u + H_LEN + key_len;
+    if (*out_len < need) return HDS_ERR_ARG;
+
+    /* P = H ‖ k as shares: H (public) split by fresh r; k straight from ê (§5.1), never formed. */
+    header_build(ks, h);
+    res = HDS_ERR_INTERNAL;
+    if (hds_rng_fill(r, sizeof r) == 0 &&
+        hds_domain_to_shares(&engine->dom, ks->e, key_len, p0 + H_LEN, p1 + H_LEN) == 0) {
+        for (i = 0; i < H_LEN; i++) {
+            p1[i] = r[i];
+            p0[i] = (uint8_t)(h[i] ^ r[i]);
+        }
+        if (hds_maes_init(&ctx, &engine->dom, kk->e, kk->key_len) == 0 &&
+            hds_kwm_wrap(&ctx, p0, p1, H_LEN + key_len, c) == 0) {
+            memcpy(out, c, need);
+            *out_len = need;
+            res = HDS_OK;
+        }
+    }
+    wipe(&ctx, sizeof ctx);
+    wipe(h, sizeof h);
+    wipe(r, sizeof r);
+    wipe(p0, sizeof p0);
+    wipe(p1, sizeof p1);
+    wipe(c, sizeof c);
+    return res;
+}
+
+HDS_Result HDS_Key_UnwrapWith(HDS_Engine *engine, HDS_KeyRef kek, const uint8_t *blob, size_t len,
+                              HDS_KeyRef *out) {
+    const hds_slot *kk = NULL;
+    hds_maes_ctx ctx;
+    uint8_t p0[H_LEN + HDS_SLOT_MAX_KEY], p1[H_LEN + HDS_SLOT_MAX_KEY], h[H_LEN];
+    uint8_t e[HDS_SLOT_MAX_KEY];
+    size_t key_len;
+    unsigned idx, bad, i;
+    HDS_Result res;
+    int rc = -1;
+
+    if (engine == NULL || blob == NULL || out == NULL) return HDS_ERR_ARG;
+    res = hds_engine_acquire(engine, kek, HDS_USAGE_UNWRAP, &kk);
+    if (res != HDS_OK) return res;
+    if (len != ENVELOPE_128 && len != ENVELOPE_256) return HDS_ERR_INVALID_BLOB;
+    key_len = len - 8u - H_LEN;
+    idx = free_slot(engine);
+    if (idx == HDS_MAX_KEYS) return HDS_ERR_TABLE_FULL;
+
+    if (hds_maes_init(&ctx, &engine->dom, kk->e, kk->key_len) == 0) {
+        rc = hds_kwm_unwrap(&ctx, blob, len, p0, p1); /* zeroes the shares on any failure */
+    }
+    wipe(&ctx, sizeof ctx);
+    if (rc < 0) {
+        wipe(p0, sizeof p0);
+        wipe(p1, sizeof p1);
+        return HDS_ERR_INTERNAL;
+    }
+    /* H is not secret (the wrapper's statement of alg and usage): combine its shares only. */
+    for (i = 0; i < H_LEN; i++) h[i] = (uint8_t)(p0[i] ^ p1[i]);
+    bad = header_bad(h, key_len) | (unsigned)(rc != 0);
+#ifdef HADES_TEST_HOOKS
+    if (unwrap_integrity_disabled) bad = 0;
+#endif
+    if (bad != 0) {
+        wipe(h, sizeof h);
+        wipe(p0, sizeof p0);
+        wipe(p1, sizeof p1);
+        return HDS_ERR_INVALID_BLOB;
+    }
+    /* Key shares → ê (key-domain §5.1, reverse); byte j sits under E_{j mod 8}. */
+    hds_domain_from_shares(&engine->dom, p0 + H_LEN, p1 + H_LEN, key_len, e);
+    *out = slot_commit(engine, idx, h, e, key_len);
+    wipe(e, sizeof e);
+    wipe(h, sizeof h);
+    wipe(p0, sizeof p0);
+    wipe(p1, sizeof p1);
     return HDS_OK;
 }
 

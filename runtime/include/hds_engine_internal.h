@@ -53,6 +53,10 @@ unsigned hds_test_slots_in_use(HDS_Engine *engine);
 int hds_test_set_generation(HDS_Engine *engine, unsigned idx, uint32_t generation);
 /* Negative control (key-domain §10 row 2.5): nonzero disables the usage check in acquire. */
 void hds_test_disable_usage_check(int disable);
+/* Negative control (key-domain §10 row 2.7): nonzero makes HDS_Key_UnwrapWith skip its whole
+ * integrity decision (A and H), so a wrong-KEK blob is accepted. With hds_kwm's ICV switch alone a
+ * wrong KEK would still be caught by the H check. */
+void hds_test_disable_unwrap_integrity(int disable);
 /* HDS_Cipher_Encrypt with the CALLER's params->iv (CAVP encrypt vectors, key-domain §8). The
  * shipped library has no chosen-IV entry point. */
 HDS_Result hds_test_cipher_encrypt_iv(HDS_Engine *engine, HDS_KeyRef ref,

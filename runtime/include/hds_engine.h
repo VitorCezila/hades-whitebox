@@ -28,10 +28,10 @@ typedef struct hds_engine HDS_Engine;
 typedef uint32_t HDS_KeyRef;
 
 /* Usage bits: the wire byte of the Model A header H (key-domain §7) and of HDS1 (§9.2). */
-#define HDS_USAGE_UNWRAP  0x01u
+#define HDS_USAGE_UNWRAP  0x01u /* the key may act as KEK for HDS_Key_UnwrapWith (import) */
 #define HDS_USAGE_DECRYPT 0x02u
 #define HDS_USAGE_ENCRYPT 0x04u
-#define HDS_USAGE_WRAP    0x08u /* the key may act as a KEK */
+#define HDS_USAGE_WRAP    0x08u /* the key may act as KEK for HDS_Key_Wrap (export) */
 #define HDS_USAGE_EXPORT  0x10u /* the key may leave the domain, wrapped */
 #define HDS_USAGE_MAC     0x20u
 #define HDS_USAGE_ALL     0x3Fu
@@ -65,6 +65,35 @@ void HDS_Engine_Free(HDS_Engine *engine);
  * H: no slot is created); HDS_ERR_TABLE_FULL; HDS_ERR_ARG. *out is written only on HDS_OK.
  */
 HDS_Result HDS_Key_Unwrap(HDS_Engine *engine, const uint8_t *blob, size_t len, HDS_KeyRef *out);
+
+/*
+ * Exports the key behind `key` wrapped under the key behind `kek` (key-domain §9.1):
+ * out = KW_kek(H ‖ k), RFC 3394, H = 'H' ‖ 0x01 ‖ alg ‖ usage ‖ 00 00 00 00 with the key's own
+ * alg and usage, so any holder of the KEK (a backend, another Hades) can unwrap it. The clear k is
+ * never formed: it enters the masked cipher as shares of its ê.
+ *
+ * `key` must carry HDS_USAGE_EXPORT and `kek` HDS_USAGE_WRAP; the KEK must be at least as long as
+ * the key (SP 800-57 Pt 1), else HDS_ERR_USAGE. `key` == `kek` is HDS_ERR_ARG.
+ * *out_len is the capacity of out on entry and 32 (AES-128 key) or 48 (AES-256) on HDS_OK.
+ *
+ * Returns HDS_OK; HDS_ERR_ARG (NULL, same ref, capacity); HDS_ERR_BAD_HANDLE; HDS_ERR_USAGE;
+ * HDS_ERR_INTERNAL (RNG failure). out and *out_len are written only on HDS_OK.
+ */
+HDS_Result HDS_Key_Wrap(HDS_Engine *engine, HDS_KeyRef key, HDS_KeyRef kek, uint8_t *out,
+                        size_t *out_len);
+
+/*
+ * Imports `blob` = KW_kek(H ‖ k) (len 32 or 48, the HDS_Key_Wrap format) under the key behind
+ * `kek`, which must carry HDS_USAGE_UNWRAP. Any KEK length is accepted. k stays in shares
+ * end to end and lands in a fresh slot as ê; alg and usage come from H, which the KW integrity
+ * check authenticates.
+ *
+ * Returns HDS_OK and writes *out; HDS_ERR_INVALID_BLOB (bad length, KW integrity failure, e.g. a
+ * wrong KEK, or bad H: no slot is created); HDS_ERR_TABLE_FULL; HDS_ERR_BAD_HANDLE;
+ * HDS_ERR_USAGE; HDS_ERR_ARG; HDS_ERR_INTERNAL (RNG failure). *out is written only on HDS_OK.
+ */
+HDS_Result HDS_Key_UnwrapWith(HDS_Engine *engine, HDS_KeyRef kek, const uint8_t *blob, size_t len,
+                              HDS_KeyRef *out);
 
 /* Zeroizes the slot and invalidates every ref to it. Returns HDS_OK or HDS_ERR_BAD_HANDLE. */
 HDS_Result HDS_Key_Release(HDS_Engine *engine, HDS_KeyRef ref);
