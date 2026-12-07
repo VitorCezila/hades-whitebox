@@ -174,13 +174,15 @@ ctest --test-dir build/reference --output-on-failure
 # Chow table generator (JVM; runs locally too): FIPS-197 A.1/C.1, CAVP HMAC_DRBG, stages A/B/C,
 # AESAVS DECRYPT, 10,200-block differential vs JDK AES, negative controls
 ./gradlew :generator:test
-#   CLI (stage C only; key = 32 hex chars, seed = 32 raw bytes; never commit either):
-./gradlew :generator:run --args="--key-file <k.hex> --seed-file <s.bin> --out root.hdsr [--emit-c hades_root_blob.c]"
+#   CLI (stage C, root format v2 = E of the data seed on bytes 8..15; key = 32 hex chars, seeds =
+#   32 raw bytes each; never commit any of them):
+./gradlew :generator:run --args="--key-file <k.hex> --seed-file <s.bin> --data-seed-file <d.bin> --out root.hdsr [--emit-c hades_root_blob.c] [--emit-domain domain.hdse]"
 
-# C runtime root (host): C.1 example-key blobs (stages A/B/C x 3 example seeds) vs FIPS-197 C.1 +
-# 1,000-block differential vs reference AES each, the --emit-c array; plus the chow-math §11
-# differential (102 example keys x 100 blocks, all 284 AESAVS DECRYPT); AES-KW unwrap over the root
-# (kw_test: RFC 3394 §4.1, all 500 CAVP KW_AD_128, round-trip vs reference KW); masked AES-128/256
+# C runtime root v2 (host; Ê applied in the harness, test-only Ê⁻¹): C.1 example-key blobs (stages
+# A/B/C x 3 example seed pairs) vs FIPS-197 C.1 + 1,000-block differential vs reference AES each,
+# the --emit-c array, v1 blob rejected; plus the chow-math §11 differential (102 example keys x 100
+# blocks, all 284 AESAVS DECRYPT); AES-KW unwrap over the root writing e^ (kw_test: RFC 3394 §4.1,
+# all 500 CAVP KW_AD_128, round-trip vs reference KW, all decoded by the test-only Ê⁻¹); masked AES-128/256
 # core over the domain encoding E (maes_kat_test: FIPS-197 C.1/C.3 + AESAVS 128/256 enc+dec under 3
 # example data seeds, 12,000-block differential; maes_rng_test; maes_leak_scan + zero-mask control);
 # negative controls in all.

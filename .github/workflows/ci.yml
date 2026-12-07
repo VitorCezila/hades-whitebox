@@ -63,12 +63,14 @@ jobs:
         run: ./gradlew :generator:test --stacktrace
 
       # Correctness oracle for the C Chow root (runtime/), ASan/UBSan:
+      # - every root is format v2 (docs/key-domain.md §4, E of the data seed on bytes 8..15); the
+      #   tests apply Ê in the harness and decode with a test-only Ê⁻¹;
       # - root_test: FIPS-197 C.1 example key, stages A/B/C x 3 example seeds, C.1 + 1,000-block
-      #   differential vs the reference AES each;
+      #   differential vs the reference AES each, v1 blob rejected, wrong data seed detected;
       # - differential_test (docs/chow-math.md §11): 102 example keys over 3 seeds x 100 blocks vs
       #   the reference AES, and all 284 AESAVS [DECRYPT] cases parsed from reference/vectors;
-      # - kw_test: AES-KW unwrap over the root - RFC 3394 §4.1, all 500 CAVP KW_AD_128 cases (100 must
-      #   FAIL), round-trip differential vs the reference KW over the 102 example keys;
+      # - kw_test: AES-KW unwrap over the root, output e^ - RFC 3394 §4.1, all 500 CAVP KW_AD_128 cases
+      #   (100 must FAIL), round-trip differential vs the reference KW over the 102 example keys;
       # - maes_kat_test (docs/key-domain.md §10 row 2.3): masked AES-128/256 core over the domain
       #   encoding E - FIPS-197 C.1/C.3 and AESAVS ECB 128/256 enc+dec under 3 example-data-seed
       #   domains, 12,000-block differential vs the reference AES, generator e^ agreement;

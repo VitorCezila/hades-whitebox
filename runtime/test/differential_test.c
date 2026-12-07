@@ -11,6 +11,8 @@
  *   (FIPS-197 C.1 is covered by root_test.c.)
  *
  * Blobs and the manifest come from `./gradlew :generator:exportTestBlobs` (diff/ subdirectory).
+ * Every root is format v2 (docs/key-domain.md §4) with the E of the manifest's data seed
+ * (../domain/d{n}.hdse); the harness applies Ê in and the TEST-ONLY Ê⁻¹ out (root_v2_decrypt).
  * Every key in it is a PUBLISHED AESAVS key or drawn from a public-seed test DRBG — never a real
  * key. No key byte is printed.
  *
@@ -32,6 +34,7 @@
 
 #include "aes_ref.h"
 #include "hds_root.h"
+#include "maes_support.h"
 #include "test_support.h"
 
 #define MAX_ENTRIES 512
@@ -44,6 +47,7 @@
 typedef struct {
     char kind[32];
     int seed;
+    int dseed; /* example data seed 1..3: E is domains[dseed - 1] */
     uint8_t key[16]; /* public test key (manifest); never printed */
     char file[64];
 } entry;
@@ -51,6 +55,7 @@ typedef struct {
 static entry entries[MAX_ENTRIES];
 static int n_entries = 0;
 static int failures = 0;
+static hds_domain domains[MAES_DOMAINS];
 
 static void fail(const char *what) {
     printf("FAIL: %s\n", what);
@@ -69,12 +74,13 @@ static int load_manifest(const char *dir) {
     }
     while (fgets(line, sizeof line, f) != NULL) {
         char kind[32], keyhex[40], file[64];
-        int seed;
+        int seed, dseed;
         lineno++;
         if (line[0] == '#' || line[0] == '\n' || line[0] == '\r') continue;
         if (n_entries == MAX_ENTRIES ||
-            sscanf(line, "%31s %d %39s %63s", kind, &seed, keyhex, file) != 4 ||
-            parse_hex16(keyhex, entries[n_entries].key) != 0 || seed < 1 || seed > 3) {
+            sscanf(line, "%31s %d %d %39s %63s", kind, &seed, &dseed, keyhex, file) != 5 ||
+            parse_hex16(keyhex, entries[n_entries].key) != 0 || seed < 1 || seed > 3 || dseed < 1 ||
+            dseed > MAES_DOMAINS) {
             printf("manifest line %u: malformed\n", lineno);
             fclose(f);
             return -1;
@@ -82,6 +88,7 @@ static int load_manifest(const char *dir) {
         memcpy(entries[n_entries].kind, kind, sizeof kind);
         memcpy(entries[n_entries].file, file, sizeof file);
         entries[n_entries].seed = seed;
+        entries[n_entries].dseed = dseed;
         n_entries++;
     }
     fclose(f);
@@ -125,15 +132,15 @@ static uint64_t stream_for(int key_index) {
  * all match, 0 on the first mismatch (printed when `verbose`), -1 if the reference cannot be set
  * up — so a setup error can never pass for a detected mismatch.
  */
-static int differential(const hds_root *root, const uint8_t key[16], uint64_t state, int verbose,
-                        const char *label) {
+static int differential(const hds_root *root, const hds_domain *dom, const uint8_t key[16],
+                        uint64_t state, int verbose, const char *label) {
     aes_ref_ctx ref;
     int b, i;
     if (aes_ref_init(&ref, key, 16) != 0) return -1;
     for (b = 0; b < BLOCKS_PER_KEY; b++) {
         uint8_t ct[16], wb[16], exp[16];
         splitmix_block(&state, ct);
-        hds_root_decrypt_block(root, ct, wb);
+        root_v2_decrypt(root, dom, ct, wb);
         aes_ref_decrypt_block(&ref, ct, exp);
         for (i = 0; i < 16; i++) {
             if (wb[i] != exp[i]) {
@@ -179,7 +186,7 @@ static void test_random(const char *dir) {
             fail(label);
             continue;
         }
-        if (differential(&root, e->key, stream_for(k), 1, label) != 1) {
+        if (differential(&root, &domains[e->dseed - 1], e->key, stream_for(k), 1, label) != 1) {
             fail(label);
         } else {
             blocks += BLOCKS_PER_KEY;
@@ -264,7 +271,7 @@ static int run_rsp(const char *blob_dir, const char *vec_dir, const char *name, 
                 printf("FAIL: %s DECRYPT COUNT=%ld: no blob for this key\n", name, count);
                 continue;
             }
-            hds_root_decrypt_block(&root, ct, wb);
+            root_v2_decrypt(&root, &domains[e->dseed - 1], ct, wb);
             free(blob);
             if (aes_ref_init(&ref, key, 16) != 0) {
                 printf("FAIL: %s DECRYPT COUNT=%ld: reference setup\n", name, count);
@@ -334,11 +341,11 @@ static void negative_flipped_tyi(const char *dir) {
         return;
     }
     splitmix_block(&state, first_ct);
-    if (differential(&root, e->key, stream_for(0), 1, "N1 unfaulted") != 1) {
+    if (differential(&root, &domains[e->dseed - 1], e->key, stream_for(0), 1, "N1 unfaulted") != 1) {
         fail("N1: unfaulted blob must pass");
     } else {
-        blob[HDS_ROOT_HEADER_LEN + 4u * (0u * 256u + first_ct[0])] ^= 0x01;
-        if (differential(&root, e->key, stream_for(0), 0, "N1") != 0) {
+        blob[HDS_ROOT_HEADER_LEN + 4u * (0u * 256u + first_ct[0])] ^= 0x01; /* root byte 0: clear */
+        if (differential(&root, &domains[e->dseed - 1], e->key, stream_for(0), 0, "N1") != 0) {
             fail("N1: flipped TyiTable bit was NOT detected");
         } else {
             printf("ok: N1 flipped TyiTable bit is detected by the differential\n");
@@ -354,7 +361,8 @@ static void negative_fault_blob(const char *dir, const char *kind, const char *l
     hds_root root;
     uint8_t *blob;
     char msg[128];
-    if (e == NULL || good == NULL || memcmp(e->key, good->key, 16) != 0 || e->seed != good->seed) {
+    if (e == NULL || good == NULL || memcmp(e->key, good->key, 16) != 0 || e->seed != good->seed ||
+        e->dseed != good->dseed) {
         snprintf(msg, sizeof msg, "%s: fault blob must use random key #0 / its seed", label);
         fail(msg);
         return;
@@ -365,7 +373,7 @@ static void negative_fault_blob(const char *dir, const char *kind, const char *l
         fail(msg);
         return;
     }
-    if (differential(&root, e->key, stream_for(0), 0, label) != 0) {
+    if (differential(&root, &domains[e->dseed - 1], e->key, stream_for(0), 0, label) != 0) {
         snprintf(msg, sizeof msg, "%s: %s was NOT detected (or setup failed)", label, kind);
         fail(msg);
     } else {
@@ -375,9 +383,18 @@ static void negative_fault_blob(const char *dir, const char *kind, const char *l
 }
 
 int main(int argc, char **argv) {
+    char domain_dir[4096];
+    int d;
     if (argc != 3) {
         printf("usage: %s <diff-blob-dir> <aesavs-dir>\n", argv[0]);
         return 2;
+    }
+    snprintf(domain_dir, sizeof domain_dir, "%s/../domain", argv[1]);
+    for (d = 0; d < MAES_DOMAINS; d++) {
+        if (maes_load_domain(domain_dir, d, &domains[d]) != 0) {
+            printf("FATAL: cannot load the example data-seed domains\n");
+            return 1;
+        }
     }
     if (load_manifest(argv[1]) != 0 || !check_manifest()) {
         printf("FATAL: bad differential manifest\n");

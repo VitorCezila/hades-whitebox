@@ -4,7 +4,10 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
 import org.junit.Test
 
-/** docs/chow-math.md §11: stages A/B/C on FIPS-197 C.1, plus the three negative controls. */
+/**
+ * docs/chow-math.md §11: stages A/B/C on FIPS-197 C.1, plus the three negative controls. Every root
+ * is format v2 and evaluated through the Ê harness (docs/key-domain.md §10 row 2.4).
+ */
 class ChowStageTest {
     private val key = hex(Fips197Vectors.C1_KEY)
     private val ct = hex(Fips197Vectors.C1_CIPHERTEXT)
@@ -48,12 +51,13 @@ class ChowStageTest {
     /** Control 1: flip one bit of the round-1 TyiTable entry the C.1 block reads (j = 0, x = ct[src(0)]). */
     @Test
     fun negativeControlFlippedTyiBitIsDetected() {
-        val blob = TableBlob.write(ChowGenerator.generate(key, ExampleSeeds.EXAMPLE_SEED_1))
-        assertEquals(pt, ChowEvaluator.fromBlob(blob).decrypt(ct).toHex()) // unfaulted passes
-        val x = ct[Aes.src(0)].toInt() and 0xff
+        val e = DomainEncoding.sample(ExampleDataSeeds.EXAMPLE_DATA_SEED_1)
+        val blob = TableBlob.write(ChowGenerator.generate(key, ExampleSeeds.EXAMPLE_SEED_1, e))
+        assertEquals(pt, HarnessRoot(ChowEvaluator.fromBlob(blob), e).decrypt(ct).toHex()) // unfaulted passes
+        val x = ct[Aes.src(0)].toInt() and 0xff // src(0) = 0 < 8: the raw ciphertext byte
         val off = TableBlob.HEADER_LEN + (0 * 256 + x) * 4
         blob[off] = (blob[off].toInt() xor 0x01).toByte()
-        assertNotEquals(pt, ChowEvaluator.fromBlob(blob).decrypt(ct).toHex())
+        assertNotEquals(pt, HarnessRoot(ChowEvaluator.fromBlob(blob), e).decrypt(ct).toHex())
     }
 
     /** Control 2: K' in reverse order. */

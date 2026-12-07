@@ -37,6 +37,11 @@ internal class Faults(
  */
 internal class ChowTables(
     val stage: Stage,
+    /**
+     * Blob format version (docs/table-format.md): 2 = the domain encoding Ê is folded onto root
+     * bytes 8..15 (docs/key-domain.md §4); 1 = Phase 1 semantics, produced only by tests.
+     */
+    val version: Int,
     /** tyi[i−1][j][x]: 32-bit outputs. */
     val tyi: Array<Array<IntArray>>,
     /** x1[i−1][c][w][n][x], w = 0 (A), 1 (B), 2 (U), n = nibble: 4-bit outputs. */
@@ -49,19 +54,35 @@ internal class ChowTables(
     val t10: Array<IntArray>,
 )
 
-/** Generates the Chow white-box tables for AES-128 decryption (docs/chow-math.md). */
+/**
+ * Generates the Chow white-box tables for AES-128 decryption (docs/chow-math.md), format v2:
+ * `Root'(y) = Ê(InvCipher_K(Ê⁻¹(y)))` with Ê = identity on bytes 0..7 and `E_{b−8}` on byte
+ * b ∈ 8..15 (docs/key-domain.md §4). Ê is folded into the round-1 TyiTables (input side) and the
+ * final T-boxes (output side); every other table is the v1 table.
+ */
 internal object ChowGenerator {
     private const val ROUNDS = 9 // rounds with TyiTables; round 10 is the final T-boxes
 
     /**
-     * [key] is the 16-byte root key and [seed] the 32-byte per-build seed. Neither is retained,
-     * logged or written anywhere; the caller owns (and should wipe) both arrays.
+     * [key] is the 16-byte root key and [codeSeed] the 32-byte per-build code seed; [domain] is the
+     * domain encoding E sampled from the per-app data seed (DomainEncoding.sample). None of them is
+     * retained, logged or written anywhere; the caller owns (and should wipe) the arrays.
+     *
+     * [domain] = null produces format v1 (Phase 1 semantics, no Ê). That exists ONLY for tests (the
+     * v1-vs-v2 regression oracle and the "v1 rejected by the loader" fixture); the CLI always
+     * passes a domain.
      */
-    fun generate(key: ByteArray, seed: ByteArray, stage: Stage = Stage.C, faults: Faults = Faults.NONE): ChowTables {
+    fun generate(
+        key: ByteArray,
+        codeSeed: ByteArray,
+        domain: DomainEncoding?,
+        stage: Stage = Stage.C,
+        faults: Faults = Faults.NONE,
+    ): ChowTables {
         val ks = KeySchedule.expand(key)
-        val rng = DrbgStream.fromSeed(seed)
+        val rng = DrbgStream.fromSeed(codeSeed)
         try {
-            return build(ks, rng, stage, faults)
+            return build(ks, rng, domain, stage, faults)
         } finally {
             ks.wipe()
             rng.wipe()
@@ -88,7 +109,7 @@ internal object ChowGenerator {
         RoundRandomness(mb, lNext, a, x1Out, m, x2Out)
     }
 
-    private fun build(ks: KeySchedule, rng: DrbgStream, stage: Stage, faults: Faults): ChowTables {
+    private fun build(ks: KeySchedule, rng: DrbgStream, domain: DomainEncoding?, stage: Stage, faults: Faults): ChowTables {
         val drawn = draw(rng)
         val idPair8 = InvertiblePair(Gf2Matrix.identity(8), Gf2Matrix.identity(8))
         val idPair32 = InvertiblePair(Gf2Matrix.identity(32), Gf2Matrix.identity(32))
@@ -112,7 +133,12 @@ internal object ChowGenerator {
          * (L_round^p)⁻¹ · D(x), with D the nibbles 2k, 2k+1 of V_{round−1}^{c'}, p = k + 4c'.
          */
         fun decodeInput(round: Int, p: Int, x: Int): Int {
-            if (round == 1) return x // raw ciphertext: no L_1, identity external encoding (§1)
+            if (round == 1) {
+                // No L_1. External input encoding Ê⁻¹: identity on bytes 0..7, E_{p−8}⁻¹ on 8..15
+                // (key-domain.md §4: Tyi'_1[j][x] = Tyi_1[j][E_{src(j)−8}⁻¹(x)]).
+                if (domain == null || p < 8) return x
+                return domain.aInv[p - 8].mul(x xor domain.c[p - 8])
+            }
             val k = p and 3
             val cPrev = p ushr 2
             val d = x2Out[round - 2][cPrev][2].decodeByte(k, x)
@@ -170,13 +196,16 @@ internal object ChowGenerator {
         val x2 = Array(ROUNDS) { i -> Array(4) { c -> xorStage(m[i][c], x2Out[i][c]) } }
         val k9 = kPrime(9)
         val k10 = kPrime(10)
+        // External output encoding Ê: T10'[j][x] = E_{j−8}(T10[j][x]) for j ∈ 8..15 (key-domain.md §4).
+        fun encodeOutput(j: Int, v: Int): Int =
+            if (domain == null || j < 8) v else domain.a[j - 8].mul(v) xor domain.c[j - 8]
         val t10 = Array(16) { j ->
             val p = Aes.src(j)
             IntArray(256) { x ->
-                Aes.INV_SBOX[decodeInput(10, p, x) xor (k9[p].toInt() and 0xff)] xor (k10[j].toInt() and 0xff)
+                encodeOutput(j, Aes.INV_SBOX[decodeInput(10, p, x) xor (k9[p].toInt() and 0xff)] xor (k10[j].toInt() and 0xff))
             }
         }
-        return ChowTables(stage, tyi, x1, mbl, x2, t10)
+        return ChowTables(stage, if (domain == null) 1 else 2, tyi, x1, mbl, x2, t10)
     }
 
     /** Every sampled matrix and bijection, in draw order, for the primitive self-checks (§11). */

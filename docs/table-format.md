@@ -1,10 +1,20 @@
-# Chow root table blob — format v1
+# Chow root table blob — format v2
 
-_Status: implemented by `generator/` (`TableBlob.kt`, `CEmitter.kt`). Last updated: 2026-12-01._
+_Status: implemented by `generator/` (`TableBlob.kt`, `CEmitter.kt`) and `runtime/` (`hds_root.c`).
+Last updated: 2026-12-07._
 
 This is the generator → runtime hand-off for the white-box AES-128 decryption root specified in
-`docs/chow-math.md`. The C runtime reads exactly this layout. If code and this document disagree,
-one of them is a bug.
+`docs/chow-math.md`, with the domain encoding of `docs/key-domain.md` §4 folded in. The C runtime
+reads exactly this layout. If code and this document disagree, one of them is a bug.
+
+**v2 semantics.** The root computes `Root'(y) = Ê(InvCipher_K(Ê⁻¹(y)))`, where `Ê` is the identity
+on bytes 0..7 and `E_{b−8}` (the HDSE file of the same app, below) on byte `b ∈ 8..15`. The
+generator takes the code seed (tables) and the data seed (E). `Ê⁻¹` is folded into the round-1
+TyiTables `j` with `src(j) ∈ 8..15` (`Tyi'_1[j][x] = Tyi_1[j][E_{src(j)−8}⁻¹(x)]`) and `Ê` into
+the final T-boxes `j ∈ 8..15` (`T10'[j][x] = E_{j−8}(T10[j][x])`). Every other table is the
+v1 table for the same (code seed, key), so v1 and v2 differ in exactly those 16 tables (checked
+by `RootV2Test`). **v1** (Phase 1, no Ê) is retired: the runtime rejects it, and the generator
+writes it only in tests.
 
 ## Principles
 
@@ -21,7 +31,7 @@ one of them is a bug.
 | Offset | Size | Field | Value |
 | --- | --- | --- | --- |
 | 0 | 4 | magic | ASCII `HDSR` |
-| 4 | 2 | version | `1` |
+| 4 | 2 | version | `2` |
 | 6 | 1 | stage | `3` (= C, full Chow) in anything the CLI emits. `1`/`2` (stages A/B, chow-math §11) exist only in tests |
 | 7 | 1 | reserved | `0` |
 | 8 | 4 | body_len | `520192` |
@@ -46,19 +56,21 @@ Each round is 57,344 B. After the nine rounds comes:
 | --- | --- | --- | --- |
 | T10 | `[j 0..15][x 0..255]` | u8 | 4,096 |
 
-`9 × 57,344 + 4,096 = 520,192`.
+`9 × 57,344 + 4,096 = 520,192`. The layout is the same in v1 and v2.
 
 ### Indexing (chow-math §8)
 
 - **Tyi / T10**, position `j = r + 4c`: index with the state byte `s[src(j)]`, where
-  `src(r + 4c) = r + 4·((c − r) mod 4)`. In round 1 the state is the raw ciphertext.
+  `src(r + 4c) = r + 4·((c − r) mod 4)`. In round 1 the state is the root input: clear bytes
+  0..7, bytes 8..15 under E (the round-1 tables remove it).
 - **X1, column `c`:** `w = 0` is `A = a₀ ⊕ a₁`, `w = 1` is `B = a₂ ⊕ a₃` and `w = 2` is `U = A ⊕ B`,
   where `a_r` is the Tyi output at position `r + 4c`. Table `n` combines nibble `n` (bits
   `4n..4n+3`) of the two operands and yields nibble `n` of the result.
 - **MBL `(c, t)`:** index with byte `t` (bits `8t..8t+7`) of `U`. The four outputs feed X2.
 - **X2, column `c`:** the same structure over the MBL outputs `m₀..m₃`, giving `A′`, `B′` and then
   `V`. Byte `k` of `V` is the new state byte `k + 4c`.
-- **T10** output bytes are the plaintext, unencoded (identity external encodings in Phase 1).
+- **T10** output bytes 0..7 are clear plaintext; bytes 8..15 are under E (`E_{j−8}`). AES-KW
+  keeps its R half there, so the unwrap output is ê (`key-domain.md` §4).
 
 ### Packed XOR tables
 
@@ -85,8 +97,8 @@ Phase 3. Tests load `.hdsr` files instead, so the differential doesn't need a co
 ## Versioning
 
 Any change to the layout, the table semantics or the DRBG draw order (chow-math §10) that changes
-the bytes for a given (seed, key) bumps `version`. Phase 5 external encodings will need a new
-version.
+the bytes for a given (seed, key) bumps `version`. v1 → v2 folded the domain encoding onto bytes
+8..15 (`key-domain.md` §4). Phase 5 external encodings on bytes 0..7 will need a new version.
 
 ---
 
@@ -96,8 +108,9 @@ _Status: implemented by `generator/` (`DomainEncoding.kt`) and `runtime/` (`hds_
 Last updated: 2026-12-02._
 
 The generator → runtime hand-off for the working-key domain encoding E of
-`docs/key-domain.md` §3. E comes from the per-app **data seed**, not from the code seed, and is
-independent of the root tables. The file holds E (eight affine byte maps), never a key or a seed.
+`docs/key-domain.md` §3. E comes from the per-app **data seed**, not from the code seed. The root
+tables (HDSR v2, above) fold the same E onto bytes 8..15, so a root only works with the HDSE of its
+own data seed; the generator CLI writes both (`--emit-domain`). The file holds E (eight affine byte maps), never a key or a seed.
 Whoever holds it decodes every ê of the app, so it is a build output and is never committed
 (`.gitignore`: `*.hdse`). The runtime embeds it in the `.so` in Phase 3; until then, tests load it
 from `exportTestBlobs`.

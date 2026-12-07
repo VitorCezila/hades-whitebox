@@ -41,6 +41,20 @@ void maes_test_encode(const hds_domain *d, const uint8_t *k, size_t n, uint8_t *
     for (j = 0; j < n; j++) e[j] = (uint8_t)(mul8(d->a[j % 8], k[j]) ^ d->c[j % 8]);
 }
 
+void maes_test_decode(const hds_domain *d, const uint8_t *e, size_t n, uint8_t *k) {
+    size_t j;
+    for (j = 0; j < n; j++) k[j] = mul8(d->a_inv[j % 8], (uint8_t)(e[j] ^ d->c[j % 8]));
+}
+
+void root_v2_decrypt(const hds_root *root, const hds_domain *d, const uint8_t in[16], uint8_t out[16]) {
+    uint8_t y[16];
+    memcpy(y, in, 8);
+    maes_test_encode(d, in + 8, 8, y + 8);
+    hds_root_decrypt_block(root, y, y);
+    memcpy(out, y, 8);
+    maes_test_decode(d, y + 8, 8, out + 8);
+}
+
 static int nib(int ch) {
     if (ch >= '0' && ch <= '9') return ch - '0';
     if (ch >= 'a' && ch <= 'f') return ch - 'a' + 10;
