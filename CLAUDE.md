@@ -185,6 +185,8 @@ ctest --test-dir build/reference --output-on-failure
 # all 500 CAVP KW_AD_128, round-trip vs reference KW, all decoded by the test-only Ê⁻¹); masked AES-128/256
 # core over the domain encoding E (maes_kat_test: FIPS-197 C.1/C.3 + AESAVS 128/256 enc+dec under 3
 # example data seeds, 12,000-block differential; maes_rng_test; maes_leak_scan + zero-mask control);
+# key engine + Model A HDS_Key_Unwrap (engine_test: H ‖ k envelope round-trip vs reference KW for
+# 102 keys x {128, 256}, INVALID_BLOB with no slot, refs, usage gate; result_codes_test: Hamming ≥ 12);
 # negative controls in all.
 # exportTestBlobs writes ~380 MB of example-key blobs under generator/build/ (gitignored), plus
 # domain/d{1,2,3}.hdse (E for example data seeds, docs/table-format.md HDSE v1).
