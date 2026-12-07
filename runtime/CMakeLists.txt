@@ -396,3 +396,50 @@ add_test(NAME hds1_detects_skipped_mac
 set_tests_properties(hds1_detects_skipped_mac PROPERTIES
   PASS_REGULAR_EXPRESSION "bit flips accepted: [1-9][0-9]*"
   FAIL_REGULAR_EXPRESSION "AddressSanitizer|UndefinedBehaviorSanitizer|runtime error:")
+
+# --- Phase 2 close: differential vs BoringSSL (docs/key-domain.md §1 decision 3, §10 row 2.9) ---
+
+# BoringSSL is an external, independent implementation built in CI at a pinned commit (see
+# .github/workflows/ci.yml, BORINGSSL_COMMIT). HADES_BORINGSSL_DIR points at a directory holding
+# include/openssl/*.h and lib/libcrypto.a of that build. TEST-ONLY: never linked into hades_runtime.
+# Unset (e.g. a dev box without the build), the differential is not built; CI always sets it.
+set(HADES_BORINGSSL_DIR "" CACHE PATH "BoringSSL build (include/ + lib/libcrypto.a) for the differential")
+set(HADES_BSSL_SEED "" CACHE STRING "Case-stream seed for bssl_diff_test (CI passes the run id)")
+if(HADES_BORINGSSL_DIR)
+  set(_bssl_lib ${HADES_BORINGSSL_DIR}/lib/libcrypto.a)
+  if(NOT EXISTS ${_bssl_lib} OR NOT EXISTS ${HADES_BORINGSSL_DIR}/include/openssl/base.h)
+    message(FATAL_ERROR "HADES_BORINGSSL_DIR=${HADES_BORINGSSL_DIR} lacks lib/libcrypto.a or include/openssl")
+  endif()
+  enable_language(CXX) # libcrypto has C++ objects: link with the C++ driver
+  find_package(Threads REQUIRED)
+  add_library(hades_bssl_crypto STATIC IMPORTED)
+  set_target_properties(hades_bssl_crypto PROPERTIES
+    IMPORTED_LOCATION ${_bssl_lib}
+    INTERFACE_INCLUDE_DIRECTORIES ${HADES_BORINGSSL_DIR}/include
+    INTERFACE_LINK_LIBRARIES Threads::Threads)
+
+  # D1 Model A envelope, D2/D3 GCM-AE/AD (+ tamper agreement), D4/D5 KW wrap/unwrap under a KEK
+  # handle (+ wrong-KEK agreement), D6 masked CMAC, D7 HDS1 export tag: random keys, Hades vs BoringSSL.
+  add_executable(bssl_diff_test test/bssl_diff_test.c test/maes_support.c test/test_support.c)
+  set_target_properties(bssl_diff_test PROPERTIES C_STANDARD 11 LINKER_LANGUAGE CXX)
+  target_link_libraries(bssl_diff_test PRIVATE hades_runtime_testhooks hades_bssl_crypto)
+  set(_bssl_seed_args "")
+  if(HADES_BSSL_SEED)
+    set(_bssl_seed_args --seed ${HADES_BSSL_SEED})
+  endif()
+  add_test(NAME bssl_diff_test COMMAND bssl_diff_test ${HADES_TEST_BLOB_DIR} ${_bssl_seed_args})
+
+  # Negative control (row 2.9): one bit of each Hades output (or of the BoringSSL blob Hades
+  # consumes) flipped before the comparison - every case of every family must diverge.
+  add_test(NAME bssl_diff_detects_perturbed_hades
+           COMMAND bssl_diff_test ${HADES_TEST_BLOB_DIR} ${_bssl_seed_args} --perturb)
+  # Negative control: BoringSSL fed the key with byte 0 XOR 1 - every case must diverge, so the
+  # BoringSSL side cannot be agreeing trivially.
+  add_test(NAME bssl_diff_detects_wrong_key
+           COMMAND bssl_diff_test ${HADES_TEST_BLOB_DIR} ${_bssl_seed_args} --wrong-key)
+  set_tests_properties(bssl_diff_detects_perturbed_hades bssl_diff_detects_wrong_key PROPERTIES
+    PASS_REGULAR_EXPRESSION "NEGATIVE CONTROL OK"
+    FAIL_REGULAR_EXPRESSION "NEGATIVE CONTROL FAILED|AddressSanitizer|UndefinedBehaviorSanitizer|runtime error:")
+else()
+  message(STATUS "HADES_BORINGSSL_DIR not set: bssl_diff_test (BoringSSL differential) not built")
+endif()
