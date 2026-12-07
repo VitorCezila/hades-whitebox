@@ -18,6 +18,9 @@ env:
   ANDROID_PLATFORM: "platforms;android-37.0"
   ANDROID_NDK: "ndk;28.2.13676358"
   ANDROID_CMAKE: "cmake;3.22.1"
+  # External differential reference (docs/key-domain.md §1 decision 3, §10 row 2.9): BoringSSL
+  # release tag 0.20261105.0. The SHA is what is trusted; the fetch verifies it.
+  BORINGSSL_COMMIT: "3dc4b63808921e914a3fb1fa61869abc3938781b"
 
 jobs:
   # -------------------------------------------------------------------------
@@ -62,6 +65,24 @@ jobs:
       - name: Test vectors - Chow generator (JVM)
         run: ./gradlew :generator:test --stacktrace
 
+      # Independent oracle for the Phase 2 close: BoringSSL at the pinned commit, crypto target only
+      # (default asm), copied to build/boringssl-dist as include/ + lib/libcrypto.a. TEST-ONLY: it is
+      # linked into bssl_diff_test, never into hades_runtime.
+      - name: Build BoringSSL (pinned) for the differential
+        run: |
+          git init -q build/boringssl-src
+          git -C build/boringssl-src fetch -q --depth 1 https://github.com/google/boringssl.git "$BORINGSSL_COMMIT"
+          git -C build/boringssl-src checkout -q FETCH_HEAD
+          test "$(git -C build/boringssl-src rev-parse HEAD)" = "$BORINGSSL_COMMIT"
+          # Clang, BoringSSL's primary toolchain: GCC's -Wstringop-overflow false positive in its
+          # keccak.cc.inc breaks BoringSSL's own -Werror build at this commit.
+          cmake -S build/boringssl-src -B build/boringssl -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++
+          cmake --build build/boringssl --target crypto -j "$(nproc)"
+          mkdir -p build/boringssl-dist/lib
+          cp "$(find build/boringssl -name libcrypto.a | head -n 1)" build/boringssl-dist/lib/
+          cp -r build/boringssl-src/include build/boringssl-dist/
+
       # Correctness oracle for the C Chow root (runtime/), ASan/UBSan:
       # - every root is format v2 (docs/key-domain.md §4, E of the data seed on bytes 8..15); the
       #   tests apply Ê in the harness and decode with a test-only Ê⁻¹;
@@ -76,14 +97,18 @@ jobs:
       #   domains, 12,000-block differential vs the reference AES, generator e^ agreement;
       # - maes_rng_test (same output under two RNG streams) and maes_leak_scan (zero 4-byte windows of
       #   k or clear round keys in the core's buffers);
+      # - bssl_diff_test (docs/key-domain.md §10 row 2.9): random keys, Hades vs BoringSSL - Model A
+      #   envelope, GCM-AE/AD, KW wrap/unwrap under a KEK handle, CMAC, HDS1 export tag; seeded by the
+      #   run id (printed, reproducible); controls: perturbed Hades output, BoringSSL fed a wrong key;
       # - negative controls in all, plus corrupted-vector runs that must report the divergence and a
       #   zero-mask RNG that must trip the leak scan.
       # Must never be skipped or made non-blocking.
-      - name: Test vectors - C runtime root, AES-KW unwrap, masked AES core (host)
+      - name: Test vectors - C runtime root, AES-KW unwrap, masked AES core, BoringSSL differential (host)
         run: |
           ./gradlew :generator:exportTestBlobs --stacktrace
           cmake -S runtime -B build/runtime -DCMAKE_BUILD_TYPE=Debug -DHADES_RUNTIME_SANITIZE=ON \
-            -DHADES_TEST_BLOB_DIR="$PWD/generator/build/test-blobs"
+            -DHADES_TEST_BLOB_DIR="$PWD/generator/build/test-blobs" \
+            -DHADES_BORINGSSL_DIR="$PWD/build/boringssl-dist" -DHADES_BSSL_SEED="${{ github.run_id }}"
           cmake --build build/runtime
           ctest --test-dir build/runtime --output-on-failure --verbose
 

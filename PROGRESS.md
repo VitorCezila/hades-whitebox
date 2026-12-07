@@ -7,14 +7,12 @@
 
 ## Current focus
 
-**Phase 2 — Key domain.** The plan is `docs/key-domain.md`. Done so far: the `reference/` oracle
-covers AES-256, CMAC and GCM; E is sampled from the data seed and shipped with the HDS1 app tag
-and ê_mac in HDSE v2; the masked AES-128/256 core runs over ê; root HDSR v2 KW unwrap writes ê;
-the engine holds keys only as ê behind generation-checked refs (`HDS_Key_Unwrap`, Model A);
-`HDS_Cipher_Encrypt/Decrypt` run AES-GCM with masked GHASH; `HDS_Key_Wrap` / `HDS_Key_UnwrapWith`
-run RFC 3394 under a KEK handle; `HDS_Key_Import` / `HDS_Key_Export` move keys as HDS1 blobs
-(Model B, PERSISTENT) with a masked CMAC under ê_mac.
-Next: 2.9, BoringSSL differential in CI (key-domain §10 row 2.9), which closes Phase 2.
+**Phase 3 — Android.** Phase 2 is closed: the C engine holds keys only as ê behind handles
+(Model A unwrap, KEK wrap/unwrap, HDS1 import/export, AES-GCM, masked CMAC), and every operation
+agrees with BoringSSL at a pinned commit on random keys (key-domain §10 row 2.9).
+Next: the Phase 3 plan (`design.md` roadmap row 3: Gradle plugin + per-build seed, AAR with JNI,
+self-check on load, `SESSION` scope, diversified result codes/symbols), written in plan mode and
+reviewed before any code.
 
 ## Milestones
 
@@ -22,7 +20,7 @@ Next: 2.9, BoringSSL differential in CI (key-domain §10 row 2.9), which closes 
 | --- | --- | --- |
 | 0 — Study | ✅ done | `design.md` + `CLAUDE.md` written; vectors to be gathered in Phase 1 |
 | 1 — Core | ✅ done | AES-128 Chow root (`unwrap` only) + AES-KW in C; passes FIPS-197 and RFC 3394 on host |
-| 2 — Key domain | 🔸 in progress | `KeyHandle`, `unwrap`/`wrap`/`import`, AES-GCM over encoded key; round-trip + differential vs BoringSSL |
+| 2 — Key domain | ✅ done | `KeyHandle`, `unwrap`/`wrap`/`import`, AES-GCM over encoded key; round-trip + differential vs BoringSSL |
 | 3 — Android | ⬜ todo | Gradle plugin + per-build seed, AAR with JNI, self-check on load; demo app decrypts a backend payload |
 | 4 — Break | ⬜ todo | `attacks/` with BGE, DCA, DFA vs phases 1–2; report with attack cost per layer |
 | 5 — Harden | ⬜ todo | External encodings, masking, anti-DFA, obfuscation, silent failure, `bindToDevice`; before/after metric each |
@@ -49,7 +47,12 @@ Each item is one PR; its oracle and negative control are in `docs/key-domain.md`
 - [x] 2.6 AES-GCM encrypt/decrypt over a handle (masked GHASH)
 - [x] 2.7 `wrap(key, kek)` / unwrap with a KEK handle (RFC 3394 via masked AES)
 - [x] 2.8 HDS1 import / export `PERSISTENT` (CMAC under the data-seed MAC key; HDSE v2 carries tag + ê_mac)
-- [ ] 2.9 BoringSSL differential in CI (closes Phase 2)
+- [x] 2.9 BoringSSL differential in CI (closes Phase 2)
+
+## Next up (Phase 3)
+
+- [ ] Phase 3 plan (`docs/`): Gradle plugin + per-build seed, AAR/JNI `KeyHandle`, self-check,
+  `SESSION`, diversified result codes and symbols; GCM IV budget decision
 
 ## Open questions
 
@@ -83,6 +86,7 @@ _(One line per metric, latest only. Filled in as things get measured.)_
 - HDS1 import/export (host, ASan/UBSan): 756 generator fixtures import as ê with reference-CMAC tags and export byte for byte (189 without EXPORT denied); CAVP gcmDecrypt128/256 IV96/Tag128 750 via imported keys (387 FAIL rejected); Model A → Export → Import → GCM 40/40; another data seed 756/756 rejected (also with the tag rewritten); 5,120 bit flips, 16 MAC-valid malformed, 9 bad lengths rejected with no slot; HDSE v1 rejected — all pass in CI (run 47929740837); negative control caught (MAC compare skipped: 3,652 flips accepted)
 - Generator CMAC (JVM): SP 800-38B App. D + CAVP CMACGen/Ver 128/256 (672) — pass in CI (run 47929740837); HDSE v2 / HDS1 layout tests pass; 1 negative control caught
 - Chow generator (JVM, stage C): FIPS-197 A.1/C.1 + CAVP HMAC_DRBG SHA-256 (240) + AESAVS DECRYPT (284) + 10,200-block differential vs JDK AES — all pass in CI; 3 negative controls caught
+- BoringSSL differential (pinned 3dc4b638, tag 0.20261105.0; host, ASan/UBSan, random keys, seed = run id): Model A envelope 400/400, GCM-AE 1,200/1,200, GCM-AD 1,200/1,200 (+ tamper rejected by both 1,200/1,200), KW wrap 600/600, KW unwrap 800/800 (+ wrong KEK rejected by both 800/800), masked CMAC 1,000/1,000, HDS1 export tag 400/400 — all pass in CI (run 47943894479); 2 negative controls caught every case of every family (perturbed Hades output, BoringSSL fed a wrong key)
 - BGE on plain Chow root: _not run yet_
 - DCA traces to recover root key: _not run yet_
 - DCA on the masked working-key core: _not run yet_ (Phase 4; first order, expected to fall to second-order/collision)

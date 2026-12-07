@@ -207,6 +207,10 @@ ctest --test-dir build/reference --output-on-failure
 cmake -S runtime -B build/runtime -DHADES_TEST_BLOB_DIR=$PWD/generator/build/test-blobs   # CI adds: -DCMAKE_BUILD_TYPE=Debug -DHADES_RUNTIME_SANITIZE=ON
 cmake --build build/runtime
 ctest --test-dir build/runtime --output-on-failure --verbose
+#   BoringSSL differential (Phase 2 close, key-domain §10 row 2.9; bssl_diff_test + 2 negative
+#   controls): build BoringSSL at BORINGSSL_COMMIT from .github/workflows/ci.yml (crypto target
+#   only), put include/ + lib/libcrypto.a in one dir, and add to the runtime configure:
+#   -DHADES_BORINGSSL_DIR=<dir> [-DHADES_BSSL_SEED=<u64>]   (unset: the test is not built)
 
 # attack suite (security)
 # (Phase 4)
