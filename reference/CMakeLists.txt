@@ -43,7 +43,9 @@ foreach(_pin
     "gcmDecrypt128.rsp=0d1f98d0c9e176ede1f3e85484dd13de92c3436ca97df378ec3481e04c19a732"
     "gcmDecrypt256.rsp=ed318735a517d5a85c82d2846c23dcf56e57a352fb0f0a163d9e7617a7bd12ad"
     "KW_AD_128.txt=45af11e9bcbbace141a46c014bde3eb872f666e48dcb0298201f0f47926304e4"
-    "KW_AE_128.txt=ede25239dc6c6e6d045e35783bca1c46b93630272980ba3eea8eaaf3216203d3")
+    "KW_AE_128.txt=ede25239dc6c6e6d045e35783bca1c46b93630272980ba3eea8eaaf3216203d3"
+    "KW_AD_256.txt=92a4b36140bfc40c2c01f4aec620d65cfa5bacca55dd6b769fbbc1b338e84c85"
+    "KW_AE_256.txt=58db9474ba937a8235d15d07ddab38179e957ec1d5e5a017c13387ac68a8026e")
   string(REPLACE "=" ";" _pin "${_pin}")
   list(GET _pin 0 _vf)
   list(GET _pin 1 _vh)
@@ -59,7 +61,7 @@ target_include_directories(hades_aes_ref PUBLIC include)
 add_executable(fips197_kat test/kat_main.c)
 target_link_libraries(fips197_kat PRIVATE hades_aes_ref)
 
-# Reference AES-KW (RFC 3394) vs RFC 3394 §4.1 + NIST CAVP SP 800-38F KW_AE_128 / KW_AD_128.
+# Reference AES-KW (RFC 3394) vs RFC 3394 §4.1/§4.3/§4.6 + NIST CAVP SP 800-38F KW_AE/KW_AD 128/256.
 add_executable(kw_kat test/kw_kat.c test/kw_vectors.c)
 target_include_directories(kw_kat PRIVATE test)
 target_link_libraries(kw_kat PRIVATE hades_aes_ref)
@@ -187,6 +189,7 @@ set_tests_properties(fips197_kat_detects_corruption_256 PROPERTIES
 # divergence; a sanitizer abort fails the test. The vendored files themselves are never touched.
 set(_kw_corrupt_dir ${CMAKE_CURRENT_BINARY_DIR}/kw_vectors_corrupted)
 file(COPY ${CMAKE_CURRENT_SOURCE_DIR}/vectors/KW_AE_128.txt ${CMAKE_CURRENT_SOURCE_DIR}/vectors/KW_AD_128.txt
+          ${CMAKE_CURRENT_SOURCE_DIR}/vectors/KW_AE_256.txt ${CMAKE_CURRENT_SOURCE_DIR}/vectors/KW_AD_256.txt
      DESTINATION ${_kw_corrupt_dir})
 file(READ ${_kw_corrupt_dir}/KW_AE_128.txt _kwae)
 string(REPLACE "C = 031f6bd7e61e643df68594816f64caa3f56fabea2548f5fb"
@@ -201,11 +204,30 @@ set_tests_properties(kw_kat_detects_corruption PROPERTIES
   "KW_AE_128\\.txt \\[PLAINTEXT LENGTH = 128\\] COUNT=0: first diverging byte: index 0 \\(expected 13, actual 03\\)"
   FAIL_REGULAR_EXPRESSION "AddressSanitizer|UndefinedBehaviorSanitizer|runtime error:")
 
+# Same control for the 256-bit KEK files: KW_AE_256 [PLAINTEXT LENGTH = 128] COUNT=0, C 2e.. -> 3e..
+set(_kw256_corrupt_dir ${CMAKE_CURRENT_BINARY_DIR}/kw256_vectors_corrupted)
+file(COPY ${CMAKE_CURRENT_SOURCE_DIR}/vectors/KW_AE_128.txt ${CMAKE_CURRENT_SOURCE_DIR}/vectors/KW_AD_128.txt
+          ${CMAKE_CURRENT_SOURCE_DIR}/vectors/KW_AE_256.txt ${CMAKE_CURRENT_SOURCE_DIR}/vectors/KW_AD_256.txt
+     DESTINATION ${_kw256_corrupt_dir})
+file(READ ${_kw256_corrupt_dir}/KW_AE_256.txt _kwae256)
+string(REPLACE "C = 2e63946ea3c090902fa1558375fdb2907742ac74e39403fc"
+               "C = 3e63946ea3c090902fa1558375fdb2907742ac74e39403fc" _kwae256_bad "${_kwae256}")
+if(_kwae256_bad STREQUAL _kwae256)
+  message(FATAL_ERROR "negative control: target vector not found in KW_AE_256.txt")
+endif()
+file(WRITE ${_kw256_corrupt_dir}/KW_AE_256.txt "${_kwae256_bad}")
+add_test(NAME kw_kat_detects_corruption_256 COMMAND kw_kat ${_kw256_corrupt_dir})
+set_tests_properties(kw_kat_detects_corruption_256 PROPERTIES
+  PASS_REGULAR_EXPRESSION
+  "KW_AE_256\\.txt \\[PLAINTEXT LENGTH = 128\\] COUNT=0: first diverging byte: index 0 \\(expected 3e, actual 2e\\)"
+  FAIL_REGULAR_EXPRESSION "AddressSanitizer|UndefinedBehaviorSanitizer|runtime error:")
+
 # Second KW negative control: proves the FAIL check CAN fail. A build-dir copy of KW_AD_128 turns
 # a valid case ([PLAINTEXT LENGTH = 128] COUNT=0) into an expected FAIL; the unwrap accepts it and
 # the runner must report exactly that.
 set(_kw_failctl_dir ${CMAKE_CURRENT_BINARY_DIR}/kw_vectors_fail_control)
-file(COPY ${CMAKE_CURRENT_SOURCE_DIR}/vectors/KW_AE_128.txt ${CMAKE_CURRENT_SOURCE_DIR}/vectors/KW_AD_128.txt DESTINATION ${_kw_failctl_dir})
+file(COPY ${CMAKE_CURRENT_SOURCE_DIR}/vectors/KW_AE_128.txt ${CMAKE_CURRENT_SOURCE_DIR}/vectors/KW_AD_128.txt
+          ${CMAKE_CURRENT_SOURCE_DIR}/vectors/KW_AE_256.txt ${CMAKE_CURRENT_SOURCE_DIR}/vectors/KW_AD_256.txt DESTINATION ${_kw_failctl_dir})
 file(READ ${_kw_failctl_dir}/KW_AD_128.txt _kwad)
 string(REPLACE "P = 9c4e675277a3bdc3a071048b327a011e" "FAIL" _kwad_bad "${_kwad}")
 if(_kwad_bad STREQUAL _kwad)

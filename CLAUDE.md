@@ -162,7 +162,7 @@ harden → product.
 ./gradlew assemble
 
 # vector tests (correctness) — reference AES-128/256 vs FIPS-197 + NIST AESAVS, reference AES-KW
-# vs RFC 3394 §4.1 + NIST CAVP KW_AE/AD_128, reference CMAC vs SP 800-38B App. D + CAVP CMACGen/Ver,
+# vs RFC 3394 §4.1/§4.3/§4.6 + NIST CAVP KW_AE/AD_128/256, reference CMAC vs SP 800-38B App. D + CAVP CMACGen/Ver,
 # reference GCM vs CAVP gcmEncryptExtIV/gcmDecrypt (128/256); host-only, no SDK/NDK
 cmake -S reference -B build/reference            # CI adds: -DCMAKE_BUILD_TYPE=Debug -DHADES_REF_SANITIZE=ON
 cmake --build build/reference
@@ -190,6 +190,10 @@ ctest --test-dir build/reference --output-on-failure
 # AES-GCM over a handle with masked GHASH (gcm_test: CAVP gcmEncryptExtIV/gcmDecrypt 128/256 at
 # 96-bit IV + 128-bit tag, 375 per file, the rest skipped by parameter and counted; differential vs
 # reference GCM, tampering, RNG independence, IV freshness, usage/args; --leak-scan over the GCM ctx);
+# masked AES-KW over a KEK context (kwm_test: RFC 3394 §4.1/§4.3/§4.6, all 2,000 CAVP KW_AE/AD_128/256,
+# differential vs reference KW, RNG independence); HDS_Key_Wrap / HDS_Key_UnwrapWith (keywrap_test:
+# wrap == reference KW, reference blobs unwrapped to the right ê, round-trip + GCM, wrong KEK / bit
+# flips / bad H rejected with no slot, WRAP/UNWRAP/EXPORT gates, KEK strength; --leak-scan);
 # negative controls in all.
 # exportTestBlobs writes ~380 MB of example-key blobs under generator/build/ (gitignored), plus
 # domain/d{1,2,3}.hdse (E for example data seeds, docs/table-format.md HDSE v1).

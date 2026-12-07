@@ -1,6 +1,6 @@
 /*
- * kw_vectors.h — parser for the NIST CAVP SP 800-38F key-wrap vector files (KW_AE_128.txt,
- * KW_AD_128.txt). TEST-ONLY; shared by reference/test/kw_kat.c and runtime/test/kw_test.c.
+ * kw_vectors.h — parser for the NIST CAVP SP 800-38F key-wrap vector files (KW_AE_128/256.txt,
+ * KW_AD_128/256.txt). TEST-ONLY; shared by reference/test/kw_kat.c and runtime/test/kw_test.c.
  *
  * Every key here is a public NIST test key (reference/vectors/README.md).
  */
@@ -13,7 +13,8 @@
 typedef struct {
     long count;        /* COUNT within its [PLAINTEXT LENGTH] section */
     unsigned pt_bits;  /* [PLAINTEXT LENGTH = ...] */
-    uint8_t key[16];   /* K */
+    uint8_t key[32];   /* K */
+    size_t key_len;    /* 16 or 32, from the length of K */
     uint8_t *p;        /* P, or NULL when the case is FAIL */
     size_t p_len;
     uint8_t *c;        /* C */

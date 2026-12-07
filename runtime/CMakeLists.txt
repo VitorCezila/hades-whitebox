@@ -28,7 +28,7 @@ endif()
 
 # --- The runtime itself. Never links the reference oracle. ---
 set(_runtime_sources src/hds_root.c src/hds_kw.c src/hds_rng.c src/hds_domain.c src/hds_maes.c
-                     src/hds_gcm.c src/hds_engine.c)
+                     src/hds_gcm.c src/hds_kwm.c src/hds_engine.c)
 add_library(hades_runtime STATIC ${_runtime_sources})
 target_include_directories(hades_runtime PUBLIC include)
 if(WIN32)
@@ -272,3 +272,65 @@ add_test(NAME gcm_leak_scan_detects_zero_mask
 set_tests_properties(gcm_leak_scan_detects_zero_mask PROPERTIES
   PASS_REGULAR_EXPRESSION "gcm leak scan: [1-9][0-9]* hits \\(zero-mask RNG\\)"
   FAIL_REGULAR_EXPRESSION "AddressSanitizer|UndefinedBehaviorSanitizer|runtime error:|probe count mismatch")
+
+# --- AES-KW over a KEK context, masked core (docs/key-domain.md §9.1, §10 row 2.7) ---
+
+# RFC 3394 §4.1/§4.3/§4.6 and all 2,000 CAVP KW_AE/AD_128/256 cases through hds_kwm (KEK loaded
+# from its ê, key data as shares), differential vs the reference KW, RNG independence, arguments.
+add_executable(kwm_test test/kwm_test.c test/maes_support.c test/test_support.c)
+target_link_libraries(kwm_test PRIVATE hades_runtime_testhooks hades_test_aes_ref)
+add_test(NAME kwm_test COMMAND kwm_test ${HADES_TEST_BLOB_DIR} ${_ref_dir}/vectors)
+
+# Negative control (row 2.7): with the ICV check disabled by the test hook, the CAVP FAIL vectors
+# must be reported as accepted.
+add_test(NAME kwm_detects_skipped_icv_check
+         COMMAND kwm_test ${HADES_TEST_BLOB_DIR} ${_ref_dir}/vectors --skip-icv-check)
+set_tests_properties(kwm_detects_skipped_icv_check PROPERTIES
+  PASS_REGULAR_EXPRESSION "KW_AD_256\\.txt: 500 cases \\(100 FAIL\\), [0-9]+ pass, FAIL vectors accepted: 100"
+  FAIL_REGULAR_EXPRESSION "AddressSanitizer|UndefinedBehaviorSanitizer|runtime error:")
+
+# Negative control: proves the CAVP comparison CAN fail. A build-dir copy of KW_AE_256 has one
+# expected byte flipped ([PLAINTEXT LENGTH = 128] COUNT=0, C 2e.. -> 3e..).
+set(_kwm_corrupt_dir ${CMAKE_CURRENT_BINARY_DIR}/kwm_vectors_corrupted)
+file(COPY ${_ref_dir}/vectors/KW_AE_128.txt ${_ref_dir}/vectors/KW_AD_128.txt
+          ${_ref_dir}/vectors/KW_AE_256.txt ${_ref_dir}/vectors/KW_AD_256.txt
+     DESTINATION ${_kwm_corrupt_dir})
+file(READ ${_kwm_corrupt_dir}/KW_AE_256.txt _kwmae)
+string(REPLACE "C = 2e63946ea3c090902fa1558375fdb2907742ac74e39403fc"
+               "C = 3e63946ea3c090902fa1558375fdb2907742ac74e39403fc" _kwmae_bad "${_kwmae}")
+if(_kwmae_bad STREQUAL _kwmae)
+  message(FATAL_ERROR "negative control: target vector not found in KW_AE_256.txt")
+endif()
+file(WRITE ${_kwm_corrupt_dir}/KW_AE_256.txt "${_kwmae_bad}")
+add_test(NAME kwm_detects_corrupt_vector COMMAND kwm_test ${HADES_TEST_BLOB_DIR} ${_kwm_corrupt_dir})
+set_tests_properties(kwm_detects_corrupt_vector PROPERTIES
+  PASS_REGULAR_EXPRESSION
+  "KW_AE_256\\.txt \\[PLAINTEXT LENGTH = 128\\] COUNT=0: first diverging byte: index 0 \\(expected 3e, actual 2e\\)"
+  FAIL_REGULAR_EXPRESSION "AddressSanitizer|UndefinedBehaviorSanitizer|runtime error:")
+
+# --- HDS_Key_Wrap / HDS_Key_UnwrapWith (docs/key-domain.md §9.1, §10 row 2.7) ---
+
+# Wrap vs reference KW (102 keys x 3 size pairs), UnwrapWith of reference blobs (102 x 4, all
+# usages), round-trip + GCM, wrong KEK / bit flips / bad H / bad lengths rejected with no slot,
+# WRAP/UNWRAP/EXPORT gates, KEK strength, refs, arguments. Keys enter through HDS_Key_Unwrap.
+add_executable(keywrap_test test/keywrap_test.c test/maes_support.c test/test_support.c)
+target_link_libraries(keywrap_test PRIVATE hades_runtime_testhooks hades_test_aes_ref)
+add_test(NAME keywrap_test COMMAND keywrap_test ${HADES_TEST_BLOB_DIR})
+
+# Negative control (row 2.7): with UnwrapWith's integrity decision disabled by the test hook,
+# wrong-KEK unwraps must be reported as accepted.
+add_test(NAME keywrap_detects_wrong_kek_accepted
+         COMMAND keywrap_test ${HADES_TEST_BLOB_DIR} --skip-integrity-check)
+set_tests_properties(keywrap_detects_wrong_kek_accepted PROPERTIES
+  PASS_REGULAR_EXPRESSION "wrong-KEK unwraps accepted: [1-9][0-9]* of 102"
+  FAIL_REGULAR_EXPRESSION "AddressSanitizer|UndefinedBehaviorSanitizer|runtime error:")
+
+# Leak scan: no 4-byte window of the wrapped key in the masked core's ctx during Wrap/UnwrapWith.
+add_test(NAME keywrap_leak_scan COMMAND keywrap_test ${HADES_TEST_BLOB_DIR} --leak-scan)
+
+# Negative control: a zero-mask RNG must trip the leak scan.
+add_test(NAME keywrap_leak_scan_detects_zero_mask
+         COMMAND keywrap_test ${HADES_TEST_BLOB_DIR} --leak-scan --zero-mask)
+set_tests_properties(keywrap_leak_scan_detects_zero_mask PROPERTIES
+  PASS_REGULAR_EXPRESSION "keywrap leak scan: [1-9][0-9]* hits \\(zero-mask RNG\\)"
+  FAIL_REGULAR_EXPRESSION "AddressSanitizer|UndefinedBehaviorSanitizer|runtime error:")

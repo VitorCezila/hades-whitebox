@@ -169,7 +169,9 @@ int kw_vectors_load(const char *path, kw_case **out_cases, size_t *out_n)
             break;
         }
         if (strcmp(name, "K") == 0 && !st.have_k) {
-            st.have_k = kw_parse_hex(value, cur->key, 16) == 0;
+            size_t klen = strlen(value) / 2;
+            cur->key_len = klen;
+            st.have_k = (klen == 16 || klen == 32) && kw_parse_hex(value, cur->key, klen) == 0;
             if (!st.have_k) { printf("FATAL [%s] line %u: malformed K\n", path, lineno); ok = 0; }
         } else if (strcmp(name, "P") == 0 && !st.have_p) {
             cur->p_len = pt_bits / 8;
