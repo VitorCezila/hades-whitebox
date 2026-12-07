@@ -102,30 +102,37 @@ the bytes for a given (seed, key) bumps `version`. v1 → v2 folded the domain e
 
 ---
 
-# Domain encoding file — HDSE v1
+# Domain encoding file — HDSE v2
 
-_Status: implemented by `generator/` (`DomainEncoding.kt`) and `runtime/` (`hds_domain.c`).
-Last updated: 2026-12-02._
+_Status: implemented by `generator/` (`DomainEncoding.kt`, `DataDomain.kt`) and `runtime/`
+(`hds_domain.c`). Last updated: 2026-12-07 (v2: app tag and ê_mac, step 2.8)._
 
-The generator → runtime hand-off for the working-key domain encoding E of
-`docs/key-domain.md` §3. E comes from the per-app **data seed**, not from the code seed. The root
-tables (HDSR v2, above) fold the same E onto bytes 8..15, so a root only works with the HDSE of its
-own data seed; the generator CLI writes both (`--emit-domain`). The file holds E (eight affine byte maps), never a key or a seed.
-Whoever holds it decodes every ê of the app, so it is a build output and is never committed
+The generator → runtime hand-off for everything the per-app **data seed** drives
+(`docs/key-domain.md` §1): the working-key domain encoding E (§3), the HDS1 app tag and the HDS1
+MAC key as ê_mac = E(k_mac) (§9.2). The root tables (HDSR v2, above) fold the same E onto bytes
+8..15, so a root only works with the HDSE of its own data seed; the generator CLI writes both
+(`--emit-domain`). The file holds E, the tag and ê_mac, never a clear key or a seed. Whoever holds
+it decodes every ê of the app (and k_mac), so it is a build output and is never committed
 (`.gitignore`: `*.hdse`). The runtime embeds it in the `.so` in Phase 3; until then, tests load it
 from `exportTestBlobs`.
 
 | Offset | Size | Field | Value |
 | --- | --- | --- | --- |
 | 0 | 4 | magic | ASCII `HDSE` |
-| 4 | 2 | version | `1` |
+| 4 | 2 | version | `2` |
 | 6 | 2 | reserved | `0` |
-| 8 | 4 | body_len | `136` |
+| 8 | 4 | body_len | `160` |
 | 12 | 4 | reserved | `0` |
 | 16 + 17p | 8 | `A_p` | rows 0..7, row `r` is a byte, `y_r = parity(row_r & x)` (chow-math §2) |
 | 24 + 17p | 8 | `A_p⁻¹` | rows 0..7 |
 | 32 + 17p | 1 | `c_p` | constant byte |
+| 152 | 8 | app tag | `DRBG(data_seed, "hades/blob-tag/v1")`, first 8 bytes (key-domain §9.2) |
+| 160 | 16 | ê_mac | `E(k_mac)`, byte j under `E_{j mod 8}`; `k_mac` = first 16 bytes of `DRBG(data_seed, "hades/blob-mac/v1")` |
 
-The body repeats for `p = 0..7`, giving 152 B in total, little-endian. A reader rejects a wrong
-magic, version, length or non-zero reserved field, and any position where `A_p·A_p⁻¹ ≠ I` or
-`A_p⁻¹·A_p ≠ I`. A change to the sampling order of key-domain §3 or to this layout bumps `version`.
+The E body repeats for `p = 0..7` (offsets 16..151), then the tag and ê_mac: 176 B in total,
+little-endian. A reader rejects a wrong magic, version, length or non-zero reserved field, and any
+position where `A_p·A_p⁻¹ ≠ I` or `A_p⁻¹·A_p ≠ I`. A change to the sampling order of key-domain §3
+or §9.2 or to this layout bumps `version`.
+
+**v1** (152 B: header with `version = 1`, `body_len = 136`, then E only) is retired with step 2.8:
+the runtime rejects it, and the generator writes it only as a test control.
