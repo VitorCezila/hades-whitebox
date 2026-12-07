@@ -69,6 +69,45 @@ HDS_Result HDS_Key_Unwrap(HDS_Engine *engine, const uint8_t *blob, size_t len, H
 /* Zeroizes the slot and invalidates every ref to it. Returns HDS_OK or HDS_ERR_BAD_HANDLE. */
 HDS_Result HDS_Key_Release(HDS_Engine *engine, HDS_KeyRef ref);
 
+/* ---- AES-GCM over a handle (key-domain §8, NIST SP 800-38D) -------------------------------- */
+
+/* Mode constant: a fixed random value compared exactly (Phase 3 diversifies it per build). */
+#define HDS_MODE_AES_GCM ((uint32_t)0x5B3C91E6u)
+#define HDS_GCM_IV_LEN 12  /* 96-bit IV only */
+#define HDS_GCM_TAG_LEN 16 /* 128-bit tag only */
+
+typedef struct {
+    uint32_t mode;                /* HDS_MODE_AES_GCM */
+    uint8_t iv[HDS_GCM_IV_LEN];   /* encrypt: written by the engine; decrypt: read */
+    const uint8_t *aad;           /* may be NULL when aad_len == 0 */
+    size_t aad_len;               /* ≤ 2⁶¹ − 1 */
+} HDS_CipherParams;
+
+/*
+ * GCM-AE (§7.1) under the key behind `ref`, which must carry HDS_USAGE_ENCRYPT. The IV is drawn
+ * from the runtime RNG and written to params->iv; the caller cannot choose it (design.md §6).
+ * in: len plaintext bytes, len ≤ (2³² − 2)·16 (NULL allowed when len == 0).
+ * out: C ‖ T, len + 16 bytes. *out_len is the capacity of out on entry and len + 16 on HDS_OK.
+ * in == out is allowed (no partial overlap).
+ *
+ * Returns HDS_OK; HDS_ERR_ARG (NULL, wrong mode, capacity, length limits); HDS_ERR_BAD_HANDLE;
+ * HDS_ERR_USAGE; HDS_ERR_INTERNAL (RNG failure; out zeroed).
+ */
+HDS_Result HDS_Cipher_Encrypt(HDS_Engine *engine, HDS_KeyRef ref, HDS_CipherParams *params,
+                              const uint8_t *in, size_t len, uint8_t *out, size_t *out_len);
+
+/*
+ * GCM-AD (§7.2) under the key behind `ref`, which must carry HDS_USAGE_DECRYPT.
+ * in: C ‖ T, len ≥ 16 bytes. out: P, len − 16 bytes (NULL allowed when that is 0). *out_len is
+ * the capacity on entry and len − 16 on HDS_OK. The tag is checked before any plaintext is
+ * produced. in == out is allowed (no partial overlap).
+ *
+ * Returns HDS_OK; HDS_ERR_AUTH (tag mismatch: out zeroed, *out_len untouched); HDS_ERR_ARG;
+ * HDS_ERR_BAD_HANDLE; HDS_ERR_USAGE; HDS_ERR_INTERNAL (RNG failure; out zeroed).
+ */
+HDS_Result HDS_Cipher_Decrypt(HDS_Engine *engine, HDS_KeyRef ref, const HDS_CipherParams *params,
+                              const uint8_t *in, size_t len, uint8_t *out, size_t *out_len);
+
 #ifdef __cplusplus
 }
 #endif

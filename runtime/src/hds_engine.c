@@ -12,15 +12,23 @@
  *   4. H is validated by accumulating every mismatch, then a single exit.
  *   5. Ê(k) is copied into a free slot.
  * Any failure: every buffer is wiped and no slot is touched.
+ *
+ * HDS_Cipher_Encrypt / HDS_Cipher_Decrypt (key-domain §8): acquire the slot with the ENCRYPT /
+ * DECRYPT bit, load ê into the masked core, and run hds_gcm (masked GHASH, verify-then-decrypt).
+ * The IV of encrypt comes from the runtime RNG; the chosen-IV path exists only under test hooks.
  */
 #include "hds_engine.h"
 
+#include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 
 #include "hds_domain.h"
 #include "hds_engine_internal.h"
+#include "hds_gcm.h"
 #include "hds_kw.h"
+#include "hds_maes.h"
+#include "hds_rng.h"
 #include "hds_root.h"
 
 #define H_MAGIC 0x48u   /* 'H' */
@@ -168,7 +176,108 @@ HDS_Result hds_engine_acquire(HDS_Engine *engine, HDS_KeyRef ref, uint32_t requi
     return HDS_OK;
 }
 
+/* ---- AES-GCM over a handle (key-domain §8) -------------------------------------------------- */
+
+#define GCM_MAX_PT ((uint64_t)0xFFFFFFFEu * 16u)          /* (2³² − 2) blocks, §5.2.1.1 */
+#define GCM_MAX_AAD ((((uint64_t)1) << 61) - 1u)         /* 2⁶⁴ − 1 bits, in bytes */
+
+/* Shared argument checks; HDS_OK if params are well-formed for GCM. */
+static HDS_Result gcm_params_ok(const HDS_CipherParams *p) {
+    if (p == NULL || p->mode != HDS_MODE_AES_GCM) return HDS_ERR_ARG;
+    if (p->aad == NULL && p->aad_len != 0) return HDS_ERR_ARG;
+    if ((uint64_t)p->aad_len > GCM_MAX_AAD) return HDS_ERR_ARG;
+    return HDS_OK;
+}
+
+/* Seal with the given IV into out (len + 16 bytes). Caller has validated everything. */
+static HDS_Result gcm_seal_slot(HDS_Engine *engine, const hds_slot *s, const uint8_t iv[12],
+                                const HDS_CipherParams *p, const uint8_t *in, size_t len,
+                                uint8_t *out) {
+    hds_gcm_ctx g;
+    HDS_Result r = HDS_ERR_INTERNAL;
+    if (hds_maes_init(&g.aes, &engine->dom, s->e, s->key_len) == 0 &&
+        hds_gcm_seal(&g, iv, p->aad, p->aad_len, in, len, out, out + len) == 0) {
+        r = HDS_OK;
+    } else {
+        wipe(out, len + HDS_GCM_TAG_LEN);
+    }
+    wipe(&g, sizeof g);
+    return r;
+}
+
+static HDS_Result gcm_encrypt(HDS_Engine *engine, HDS_KeyRef ref, const HDS_CipherParams *p,
+                              const uint8_t iv[12], const uint8_t *in, size_t len, uint8_t *out,
+                              size_t *out_len) {
+    const hds_slot *s = NULL;
+    HDS_Result r;
+    if (engine == NULL || out == NULL || out_len == NULL || (in == NULL && len != 0)) {
+        return HDS_ERR_ARG;
+    }
+    if (gcm_params_ok(p) != HDS_OK || (uint64_t)len > GCM_MAX_PT ||
+        len > SIZE_MAX - HDS_GCM_TAG_LEN || *out_len < len + HDS_GCM_TAG_LEN) {
+        return HDS_ERR_ARG;
+    }
+    r = hds_engine_acquire(engine, ref, HDS_USAGE_ENCRYPT, &s);
+    if (r != HDS_OK) return r;
+    r = gcm_seal_slot(engine, s, iv, p, in, len, out);
+    if (r == HDS_OK) *out_len = len + HDS_GCM_TAG_LEN;
+    return r;
+}
+
+HDS_Result HDS_Cipher_Encrypt(HDS_Engine *engine, HDS_KeyRef ref, HDS_CipherParams *params,
+                              const uint8_t *in, size_t len, uint8_t *out, size_t *out_len) {
+    uint8_t iv[HDS_GCM_IV_LEN];
+    HDS_Result r;
+    if (params == NULL) return HDS_ERR_ARG;
+    /* §8.2.2 RBG-based IV: 96 random bits, never chosen by the caller (design.md §6). */
+    if (hds_rng_fill(iv, sizeof iv) != 0) return HDS_ERR_INTERNAL;
+    r = gcm_encrypt(engine, ref, params, iv, in, len, out, out_len);
+    if (r == HDS_OK) memcpy(params->iv, iv, sizeof iv);
+    return r;
+}
+
+HDS_Result HDS_Cipher_Decrypt(HDS_Engine *engine, HDS_KeyRef ref, const HDS_CipherParams *params,
+                              const uint8_t *in, size_t len, uint8_t *out, size_t *out_len) {
+    const hds_slot *s = NULL;
+    hds_gcm_ctx g;
+    uint8_t tag[HDS_GCM_TAG_LEN];
+    size_t ct_len;
+    HDS_Result r;
+    int rc;
+    if (engine == NULL || in == NULL || out_len == NULL || len < HDS_GCM_TAG_LEN) {
+        return HDS_ERR_ARG;
+    }
+    ct_len = len - HDS_GCM_TAG_LEN;
+    if (gcm_params_ok(params) != HDS_OK || (uint64_t)ct_len > GCM_MAX_PT ||
+        (out == NULL && ct_len != 0) || *out_len < ct_len) {
+        return HDS_ERR_ARG;
+    }
+    r = hds_engine_acquire(engine, ref, HDS_USAGE_DECRYPT, &s);
+    if (r != HDS_OK) return r;
+    memcpy(tag, in + ct_len, HDS_GCM_TAG_LEN); /* before out (possibly == in) is written */
+    if (hds_maes_init(&g.aes, &engine->dom, s->e, s->key_len) != 0) {
+        rc = -1;
+        if (ct_len != 0) wipe(out, ct_len);
+    } else {
+        rc = hds_gcm_open(&g, params->iv, params->aad, params->aad_len, in, ct_len, tag, out);
+    }
+    wipe(&g, sizeof g);
+    wipe(tag, sizeof tag);
+    if (rc == 0) {
+        *out_len = ct_len;
+        return HDS_OK;
+    }
+    return rc == 1 ? HDS_ERR_AUTH : HDS_ERR_INTERNAL;
+}
+
 #ifdef HADES_TEST_HOOKS
+HDS_Result hds_test_cipher_encrypt_iv(HDS_Engine *engine, HDS_KeyRef ref,
+                                      const HDS_CipherParams *params, const uint8_t *in, size_t len,
+                                      uint8_t *out, size_t *out_len) {
+    if (params == NULL) return HDS_ERR_ARG;
+    return gcm_encrypt(engine, ref, params, params->iv, in, len, out, out_len);
+}
+
 HDS_Result hds_test_slot_peek(HDS_Engine *engine, HDS_KeyRef ref, hds_slot *out) {
     hds_slot *s = resolve(engine, ref);
     if (s == NULL || out == NULL) return HDS_ERR_BAD_HANDLE;
