@@ -13,9 +13,9 @@ class DomainEncodingTest {
     @Test
     fun samplingIsDeterministicPerDataSeed() {
         for (seed in ExampleDataSeeds.ALL) {
-            assertArrayEquals(DomainEncoding.sample(seed).write(), DomainEncoding.sample(seed.copyOf()).write())
+            assertArrayEquals(DomainEncoding.sample(seed).writeV1(), DomainEncoding.sample(seed.copyOf()).writeV1())
         }
-        val files = ExampleDataSeeds.ALL.map { DomainEncoding.sample(it).write().toHex() }
+        val files = ExampleDataSeeds.ALL.map { DomainEncoding.sample(it).writeV1().toHex() }
         assertEquals("example data seeds must give pairwise different E", files.size, files.toSet().size)
     }
 
@@ -60,7 +60,7 @@ class DomainEncodingTest {
     @Test
     fun hdseLayout() {
         val e = DomainEncoding.sample(ExampleDataSeeds.ALL[0])
-        val f = e.write()
+        val f = e.writeV1()
         assertEquals(152, f.size)
         assertEquals("HDSE", String(f, 0, 4, Charsets.US_ASCII))
         assertEquals(1, (f[4].toInt() and 0xff) or ((f[5].toInt() and 0xff) shl 8))
