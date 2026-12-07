@@ -30,7 +30,7 @@ not vendored: the reference rejects 24-byte keys.
 Verify: `sha256sum reference/vectors/*.rsp`. **Never edit these files.** If a vector fails, the
 implementation is wrong (CLAUDE.md §2).
 
-## Key-wrap known-answer tests (NIST SP 800-38F, KW with AES-128)
+## Key-wrap known-answer tests (NIST SP 800-38F, KW with AES-128 and AES-256)
 
 Copied **verbatim and unmodified** (CRLF line endings preserved; see `.gitattributes`) from the NIST
 CAVP archive:
@@ -45,6 +45,11 @@ CAVP archive:
 | --- | --- | --- |
 | `KW_AE_128.txt` | `ede25239dc6c6e6d045e35783bca1c46b93630272980ba3eea8eaaf3216203d3` | 500 wraps (P = 128/192/256/320/4096 bits × 100) |
 | `KW_AD_128.txt` | `45af11e9bcbbace141a46c014bde3eb872f666e48dcb0298201f0f47926304e4` | 500 unwraps (same lengths), 100 of them `FAIL` |
+| `KW_AE_256.txt` | `58db9474ba937a8235d15d07ddab38179e957ec1d5e5a017c13387ac68a8026e` | 500 wraps with a 256-bit KEK (same lengths) |
+| `KW_AD_256.txt` | `92a4b36140bfc40c2c01f4aec620d65cfa5bacca55dd6b769fbbc1b338e84c85` | 500 unwraps with a 256-bit KEK, 100 of them `FAIL` |
+
+The `_256` files come from the same archive (hash re-checked 2026-12-07) and were added for step
+2.7 (`wrap(key, kek)` with an AES-256 KEK).
 
 Verify: `sha256sum reference/vectors/KW_*.txt`. **Never edit these files.**
 
@@ -97,10 +102,12 @@ SP 800-38B (2005), <https://nvlpubs.nist.gov/nistpubs/Legacy/SP/nistspecialpubli
 SHA-256 `a042c4d6562f0cd41cd0e83cf65360f67457d8d3c04f05b559dfb8737568d757`. The correction only
 changed TDEA Examples 14, 15, 18 and 19. The D.1 values also equal RFC 4493 §4.
 
-## RFC 3394 §4.1
+## RFC 3394 §4.1, §4.3, §4.6
 
-The one RFC 3394 vector with a 128-bit KEK (KEK `000102…0f`, which is also the FIPS-197 C.1 key) is
-transcribed with its citation into `reference/test/kw_kat.c` and `runtime/test/kw_test.c`. Source:
+The one RFC 3394 vector with a 128-bit KEK (§4.1, KEK `000102…0f`, which is also the FIPS-197 C.1
+key) is transcribed with its citation into `reference/test/kw_kat.c` and `runtime/test/kw_test.c`.
+§4.3 (256-bit KEK `000102…1f`, 128-bit key data) and §4.6 (same KEK, 256-bit key data) are
+transcribed into `reference/test/kw_kat.c` and `runtime/test/kwm_test.c`. Source:
 <https://www.rfc-editor.org/rfc/rfc3394> §4.1.
 
 ## FIPS-197 appendix examples
