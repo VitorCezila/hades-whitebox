@@ -27,7 +27,8 @@ if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
 endif()
 
 # --- The runtime itself. Never links the reference oracle. ---
-set(_runtime_sources src/hds_root.c src/hds_kw.c src/hds_rng.c src/hds_domain.c src/hds_maes.c)
+set(_runtime_sources src/hds_root.c src/hds_kw.c src/hds_rng.c src/hds_domain.c src/hds_maes.c
+                     src/hds_engine.c)
 add_library(hades_runtime STATIC ${_runtime_sources})
 target_include_directories(hades_runtime PUBLIC include)
 if(WIN32)
