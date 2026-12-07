@@ -397,6 +397,15 @@ static void test_refs(const char *diff_dir, const entry *keys) {
         printf("T3: slot not zeroized on release (or generation not bumped)\n");
         ok = 0;
     }
+    /* A ref carrying the free slot's CURRENT generation: only the in_use check can reject it. */
+    {
+        HDS_KeyRef free_ref = (((ref >> 8) + 1) << 8) | (ref & 0xFFu);
+        if (hds_engine_acquire(eng, free_ref, HDS_USAGE_DECRYPT, &sp) != HDS_ERR_BAD_HANDLE ||
+            HDS_Key_Release(eng, free_ref) != HDS_ERR_BAD_HANDLE) {
+            printf("T3: ref to a free slot with its current generation accepted\n");
+            ok = 0;
+        }
+    }
 
     /* Fill the table; the 65th unwrap fails with no state change. */
     for (i = 0; i < HDS_MAX_KEYS; i++) {
@@ -478,6 +487,11 @@ static void test_usage(const char *diff_dir, const entry *keys) {
             } else {
                 denials++;
                 if (r != HDS_ERR_USAGE) denials_accepted++;
+                /* Multi-bit request only partly held by the key (U plus one missing bit). */
+                denials++;
+                if (hds_engine_acquire(eng, ref, u | (1u << b), &sp) != HDS_ERR_USAGE) {
+                    denials_accepted++;
+                }
             }
         }
         if (hds_engine_acquire(eng, ref, u, &sp) != HDS_OK) grants_refused++;
@@ -492,7 +506,7 @@ static void test_usage(const char *diff_dir, const entry *keys) {
     memset(k, 0, sizeof k);
     printf("usage check: %d denials accepted, %d grants refused (%d denials, %d grants)\n",
            denials_accepted, grants_refused, denials, grants);
-    if (denials_accepted != 0 || grants_refused != 0 || denials != 186 || grants != 255) {
+    if (denials_accepted != 0 || grants_refused != 0 || denials != 372 || grants != 255) {
         fail("T4: usage");
     }
     if (!args) fail("T4: required usage 0 / unknown bit / NULL slot not rejected as ARG");
