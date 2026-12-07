@@ -49,6 +49,22 @@ class RootV2Test {
                 val b2 = TableBlob.write(v2)
                 assertEquals(1, b1[4].toInt())
                 assertEquals(2, b2[4].toInt())
+                assertEquals(b1.size, b2.size)
+                val folded = BooleanArray(b1.size)
+                folded[4] = true // version (LE u16 low byte)
+                for (j in 0 until 16) {
+                    if (Aes.src(j) >= 8) {
+                        val off = TableBlob.HEADER_LEN + j * 256 * 4 // round 1 Tyi, table j
+                        for (o in off until off + 256 * 4) folded[o] = true
+                    }
+                    if (j >= 8) {
+                        val off = TableBlob.HEADER_LEN + 9 * TableBlob.ROUND_LEN + j * 256 // T10, table j
+                        for (o in off until off + 256) folded[o] = true
+                    }
+                }
+                for (o in b1.indices) {
+                    if (!folded[o]) assertEquals("$label blob byte $o outside the folded regions", b1[o], b2[o])
+                }
             }
         }
     }
