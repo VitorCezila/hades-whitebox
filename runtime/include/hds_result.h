@@ -27,7 +27,7 @@ typedef uint32_t HDS_Result;
 #define HDS_ERR_ARG          ((HDS_Result)0x0F3E6C26u) /* NULL pointer or invalid parameter */
 #define HDS_ERR_TABLE_FULL   ((HDS_Result)0x28CCF808u) /* no free key slot */
 #define HDS_ERR_INTERNAL     ((HDS_Result)0x14CEE695u) /* RNG failure, bad root/domain at init */
-#define HDS_ERR_AUTH         ((HDS_Result)0x9F1D9C0Du) /* reserved for step 2.6 (GCM tag mismatch) */
+#define HDS_ERR_AUTH         ((HDS_Result)0x9F1D9C0Du) /* GCM tag mismatch; output zeroed */
 
 /* Every code above, for the Hamming-distance test. */
 #define HDS_RESULT_ALL                                                                  \

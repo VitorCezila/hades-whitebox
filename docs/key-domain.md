@@ -1,6 +1,6 @@
 # Key domain — Phase 2 plan (protected domain, handles, blobs)
 
-_Status: plan for review. Last updated: 2026-12-07 (step 2.5 decisions in §6, §7)._
+_Status: plan for review. Last updated: 2026-12-07 (step 2.5 decisions in §6, §7; step 2.6 in §8)._
 
 This is the specification for Phase 2 of the roadmap (`design.md` §10): `KeyHandle`,
 `unwrap`/`wrap`/`import`, AES-GCM over an encoded key and diversified blobs. Each sub-step listed
@@ -207,6 +207,24 @@ alg     = 0x01 AES-128 | 0x02 AES-256
 - Supported parameters: IV 96 bits only and tag 128 bits, which keeps the API small. The CAVP
   cases with other lengths are filtered **by parameter in the runner, never by editing the files**.
   The runner counts and reports what it skipped.
+
+**Step 2.6 decisions (2026-12-07):**
+
+- **API shape follows `design.md` §6.** `HDS_Cipher_Encrypt` / `HDS_Cipher_Decrypt(engine, ref,
+  HDS_CipherParams*, in, len, out, out_len)`. The params carry `mode` (`HDS_MODE_AES_GCM`, a fixed
+  random constant compared exactly), the 12-byte IV (written by encrypt, read by decrypt) and the
+  AAD. The output is `C ‖ T` and the IV travels separately, like Kotlin's `AesGcm(iv, aad)`.
+  `*out_len` is the capacity on entry and the written length on `HDS_OK`.
+- **ISW order.** `c1 = ((r ⊕ a0·h1) ⊕ a1·h0) ⊕ a1·h1`, `c0 = (a0·h0) ⊕ r`, so r enters before any
+  cross term. The H shares are refreshed with fresh randomness before every product, and `Y_0` starts
+  as a fresh split `(m, m)`. The GF(2¹²⁸) product is §6.3 Algorithm 1 with mask-select in place of
+  the branch and conditional reduction.
+- **Verify, then decrypt.** GHASH over (A, C) and the tag are computed first. GCTR runs only after
+  the constant-time compare succeeds, so a bad tag never produces plaintext, not even transiently.
+- **Limits** (§5.2.1.1): `len(P) ≤ (2³² − 2)·16` bytes and `len(A) ≤ 2⁶¹ − 1` bytes, otherwise
+  `HDS_ERR_ARG`.
+- **Not enforced in Phase 2:** the §8.3 cap of 2³² RBG-IV invocations per key. Slots are
+  in-memory, and Phase 3 decides whether a per-slot counter is needed.
 
 ## 9. Key-to-key operations and the HDS1 blob
 

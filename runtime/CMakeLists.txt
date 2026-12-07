@@ -28,7 +28,7 @@ endif()
 
 # --- The runtime itself. Never links the reference oracle. ---
 set(_runtime_sources src/hds_root.c src/hds_kw.c src/hds_rng.c src/hds_domain.c src/hds_maes.c
-                     src/hds_engine.c)
+                     src/hds_gcm.c src/hds_engine.c)
 add_library(hades_runtime STATIC ${_runtime_sources})
 target_include_directories(hades_runtime PUBLIC include)
 if(WIN32)
@@ -60,7 +60,7 @@ endif()
 # linked into hades_runtime or any shipped artifact.
 set(_ref_dir ${CMAKE_CURRENT_SOURCE_DIR}/../reference)
 add_library(hades_test_aes_ref STATIC ${_ref_dir}/src/aes_ref.c ${_ref_dir}/src/kw_ref.c
-            ${_ref_dir}/test/kw_vectors.c)
+            ${_ref_dir}/src/gcm_ref.c ${_ref_dir}/test/kw_vectors.c)
 target_include_directories(hades_test_aes_ref PUBLIC ${_ref_dir}/include ${_ref_dir}/test)
 
 # c1_stageC_seed1.c is the generator's --emit-c output (symbol hades_test_blob), linked in to
@@ -224,3 +224,51 @@ add_test(NAME engine_detects_disabled_usage_check COMMAND engine_test ${HADES_TE
 set_tests_properties(engine_detects_disabled_usage_check PROPERTIES
   PASS_REGULAR_EXPRESSION "usage check: [1-9][0-9]* denials accepted"
   FAIL_REGULAR_EXPRESSION "AddressSanitizer|UndefinedBehaviorSanitizer|runtime error:")
+
+# --- AES-GCM over a handle, masked GHASH (docs/key-domain.md §8, §10 row 2.6) ---
+
+# CAVP gcmEncryptExtIV / gcmDecrypt 128/256 (96-bit IV, 128-bit tag; other parameters skipped by
+# parameter and counted), differential vs the reference GCM, tampering, RNG independence, IV
+# freshness, usage/refs/arguments. Keys enter through HDS_Key_Unwrap under the C.1 root.
+add_executable(gcm_test test/gcm_test.c test/test_support.c ${_ref_dir}/test/rsp_reader.c)
+target_include_directories(gcm_test PRIVATE ${_ref_dir}/test)
+target_link_libraries(gcm_test PRIVATE hades_runtime_testhooks hades_test_aes_ref)
+add_test(NAME gcm_test COMMAND gcm_test ${HADES_TEST_BLOB_DIR} ${_ref_dir}/vectors)
+
+# Negative control (row 2.6): with the tag check disabled by the test hook, FAIL vectors must be
+# reported as accepted.
+add_test(NAME gcm_detects_skipped_tag_check
+         COMMAND gcm_test ${HADES_TEST_BLOB_DIR} ${_ref_dir}/vectors --skip-tag-check)
+set_tests_properties(gcm_detects_skipped_tag_check PROPERTIES
+  PASS_REGULAR_EXPRESSION "gcmDecrypt128\\.rsp: [0-9]+ cases.*FAIL vectors accepted: [1-9][0-9]*"
+  FAIL_REGULAR_EXPRESSION "AddressSanitizer|UndefinedBehaviorSanitizer|runtime error:")
+
+# Negative control: proves the CAVP comparison CAN fail. A build-dir copy of gcmEncryptExtIV128 has
+# the tag of the first (96-bit IV, 128-bit tag) case flipped (25.. -> 35..); the vendored files are
+# never touched.
+set(_gcm_corrupt_dir ${CMAKE_CURRENT_BINARY_DIR}/gcm_vectors_corrupted)
+file(COPY ${_ref_dir}/vectors/gcmEncryptExtIV128.rsp ${_ref_dir}/vectors/gcmEncryptExtIV256.rsp
+          ${_ref_dir}/vectors/gcmDecrypt128.rsp ${_ref_dir}/vectors/gcmDecrypt256.rsp
+     DESTINATION ${_gcm_corrupt_dir})
+file(READ ${_gcm_corrupt_dir}/gcmEncryptExtIV128.rsp _gcmenc)
+string(REPLACE "Tag = 250327c674aaf477aef2675748cf6971" "Tag = 350327c674aaf477aef2675748cf6971"
+       _gcmenc_bad "${_gcmenc}")
+if(_gcmenc_bad STREQUAL _gcmenc)
+  message(FATAL_ERROR "negative control: target vector not found in gcmEncryptExtIV128.rsp")
+endif()
+file(WRITE ${_gcm_corrupt_dir}/gcmEncryptExtIV128.rsp "${_gcmenc_bad}")
+add_test(NAME gcm_detects_corrupt_vector COMMAND gcm_test ${HADES_TEST_BLOB_DIR} ${_gcm_corrupt_dir})
+set_tests_properties(gcm_detects_corrupt_vector PROPERTIES
+  PASS_REGULAR_EXPRESSION
+  "gcmEncryptExtIV128\\.rsp \\[Keylen = 128, IVlen = 96, PTlen = 0, AADlen = 0, Taglen = 128\\] Count=0: Tag first diverging byte: index 0 \\(expected 35, actual 25\\)"
+  FAIL_REGULAR_EXPRESSION "AddressSanitizer|UndefinedBehaviorSanitizer|runtime error:")
+
+# GHASH leak scan: no 4-byte window of the clear H_g or any clear Y_i in the GCM ctx at any probe.
+add_test(NAME gcm_leak_scan COMMAND gcm_test ${HADES_TEST_BLOB_DIR} ${_ref_dir}/vectors --leak-scan)
+
+# Negative control: a zero-mask RNG must trip the GHASH leak scan.
+add_test(NAME gcm_leak_scan_detects_zero_mask
+         COMMAND gcm_test ${HADES_TEST_BLOB_DIR} ${_ref_dir}/vectors --leak-scan --zero-mask)
+set_tests_properties(gcm_leak_scan_detects_zero_mask PROPERTIES
+  PASS_REGULAR_EXPRESSION "gcm leak scan: [1-9][0-9]* hits \\(zero-mask RNG\\)"
+  FAIL_REGULAR_EXPRESSION "AddressSanitizer|UndefinedBehaviorSanitizer|runtime error:|probe count mismatch")

@@ -53,6 +53,11 @@ unsigned hds_test_slots_in_use(HDS_Engine *engine);
 int hds_test_set_generation(HDS_Engine *engine, unsigned idx, uint32_t generation);
 /* Negative control (key-domain §10 row 2.5): nonzero disables the usage check in acquire. */
 void hds_test_disable_usage_check(int disable);
+/* HDS_Cipher_Encrypt with the CALLER's params->iv (CAVP encrypt vectors, key-domain §8). The
+ * shipped library has no chosen-IV entry point. */
+HDS_Result hds_test_cipher_encrypt_iv(HDS_Engine *engine, HDS_KeyRef ref,
+                                      const HDS_CipherParams *params, const uint8_t *in, size_t len,
+                                      uint8_t *out, size_t *out_len);
 #endif
 
 #ifdef __cplusplus
