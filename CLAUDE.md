@@ -187,6 +187,9 @@ ctest --test-dir build/reference --output-on-failure
 # example data seeds, 12,000-block differential; maes_rng_test; maes_leak_scan + zero-mask control);
 # key engine + Model A HDS_Key_Unwrap (engine_test: H ‖ k envelope round-trip vs reference KW for
 # 102 keys x {128, 256}, INVALID_BLOB with no slot, refs, usage gate; result_codes_test: Hamming ≥ 12);
+# AES-GCM over a handle with masked GHASH (gcm_test: CAVP gcmEncryptExtIV/gcmDecrypt 128/256 at
+# 96-bit IV + 128-bit tag, 375 per file, the rest skipped by parameter and counted; differential vs
+# reference GCM, tampering, RNG independence, IV freshness, usage/args; --leak-scan over the GCM ctx);
 # negative controls in all.
 # exportTestBlobs writes ~380 MB of example-key blobs under generator/build/ (gitignored), plus
 # domain/d{1,2,3}.hdse (E for example data seeds, docs/table-format.md HDSE v1).
