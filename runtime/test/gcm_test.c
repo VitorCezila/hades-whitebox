@@ -212,6 +212,9 @@ static int run_record(const char *file, int decrypt, size_t file_key_len, const 
             } else if (!all_zero(out, r->ct_len)) {
                 printf("%s: rejected, but the output was not zeroed\n", src);
                 ok = 0;
+            } else if (olen != sizeof out) {
+                printf("%s: rejected, but *out_len was written\n", src);
+                ok = 0;
             }
         } else if (res != HDS_OK || olen != r->ct_len) {
             printf("%s: valid vector was rejected\n", src);
