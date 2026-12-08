@@ -174,7 +174,13 @@ jobs:
       - name: Gradle plugin - fixture app builds, exports, seal, secrets, diversification (TestKit)
         run: ./gradlew -p plugin test --stacktrace
 
-      # Builds the app and the hades AAR (debug + release), including the native .so for every ABI.
+      # Demo backend (docs/android.md §9): the JDK's AES-KW == RFC 3394 §4.1/§4.6, envelope = KW(root,
+      # H ‖ k256) with H per key-domain §7, payload = iv ‖ C ‖ T decrypted by the JDK, fresh k per issue.
+      - name: Demo backend (JVM)
+        run: ./gradlew :demo:backend:test --stacktrace
+
+      # Builds the hades AAR (debug + release), :hades-test and :demo (debug only: example secrets),
+      # each with its plugin-built libhades.so.
       - name: Build (incl. native library)
         run: ./gradlew assemble --stacktrace
 
@@ -225,8 +231,8 @@ jobs:
         run: ./gradlew :hades:testDebugUnitTest --stacktrace
 
       # Built before the emulator boots, so the emulator time is spent on the tests.
-      - name: Build :hades-test (plugin-built libhades.so, x86_64) and its test APK
-        run: ./gradlew :hades-test:assembleDebug :hades-test:assembleDebugAndroidTest --stacktrace
+      - name: Build :hades-test and :demo (plugin-built libhades.so) and their test APKs
+        run: ./gradlew :hades-test:assembleDebug :hades-test:assembleDebugAndroidTest :demo:assembleDebug :demo:assembleDebugAndroidTest --stacktrace
 
       - name: Enable KVM
         run: |
@@ -241,8 +247,12 @@ jobs:
       # unwrap with a KEK; every envelope bit flip -> InvalidBlob; usage, handles, arguments, table
       # full, wrong thread, closed instance. Then the negative control (android-it-control.sh): the
       # suite rebuilt with the JNI decrypt perturbed must fail in exactly the decrypt tests.
+      # Then the demo (row 3.8, closes Phase 3): the payload :demo:backend issued at build time with
+      # JDK AES-KW + AES/GCM decrypts from the demo APK's assets to the expected plaintext; every bit
+      # flip of iv ‖ C ‖ T -> AEADBadTagException; an envelope under another root key -> InvalidBlob;
+      # control (demo-it-control.sh): with the decrypt perturbed only the plaintext test fails.
       # Must never be skipped or made non-blocking.
-      - name: Instrumented API tests + negative control (x86_64 emulator, API 34)
+      - name: Instrumented API + demo tests + negative controls (x86_64 emulator, API 34)
         # reactivecircus/android-emulator-runner v2.38.0, pinned by commit.
         uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
         with:
@@ -254,6 +264,8 @@ jobs:
           script: |
             ./gradlew :hades-test:connectedDebugAndroidTest --stacktrace
             bash .github/scripts/android-it-control.sh
+            ./gradlew :demo:connectedDebugAndroidTest --stacktrace
+            bash .github/scripts/demo-it-control.sh
 
       - name: Upload instrumented test results
         if: always()
@@ -264,6 +276,8 @@ jobs:
             hades/build/test-results/testDebugUnitTest/
             hades-test/build/outputs/androidTest-results/
             build/android-it/
+            demo/build/outputs/androidTest-results/
+            build/demo-it/
           if-no-files-found: ignore
 
   # -------------------------------------------------------------------------
