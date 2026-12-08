@@ -17,7 +17,8 @@
  *      (test-only decode); it differs from the PERSISTENT export of the same key;
  *   S2 cross-scope matrix: scope byte {01, 02} × tag {app, session} × MAC key {k_mac, k_sess},
  *      each built with the reference CMAC over the test encoder's ê: only (01, app, k_mac) and
- *      (02, session, k_sess) import; the other 6 are rejected with no slot;
+ *      (02, session, k_sess) import; the other 6 are rejected with no slot; and 6 unknown scope
+ *      bytes (00, 03, 04, 42, 81, FF) with a VALID tag and MAC under either pair are rejected;
  *   S3 every single-bit flip of SESSION blobs (48 and 64 B, 3 domains) rejected with no slot;
  *   S4 another data seed: a SESSION blob of domain n rejected by the engines of the other domains;
  *   S5 second process (fork + exec of this binary): the child rejects the parent's blob with no
@@ -291,13 +292,31 @@ static void test_cross_scope(void) {
                     printf("S2: cross-scope combo %d (domain %d, %d B) accepted\n", combo, s + 1, kl);
                 }
             }
+            /* Unknown scope bytes with a fully VALID tag and MAC, under either pair: all rejected. */
+            for (combo = 0; combo < 2 * 6; combo++) {
+                static const uint8_t unknown[6] = {0x00, 0x03, 0x04, 0x42, 0x81, 0xFF};
+                int sess = combo & 1;
+                size_t body = 16u + (size_t)kl, len = body + 16u;
+                uint8_t b[64];
+                memcpy(b, "HDS1", 4);
+                memcpy(b + 4, sess ? tag : doms[s].app_tag, 8);
+                b[12] = kl == 16 ? HDS_ALG_AES128 : HDS_ALG_AES256;
+                b[13] = HDS_USAGE_DECRYPT | HDS_USAGE_EXPORT;
+                b[14] = unknown[combo >> 1];
+                b[15] = 0;
+                memcpy(b + 16, e, (size_t)kl);
+                ref_mac(s, sess ? e_sess : doms[s].e_mac, b, body, b + body);
+                total++;
+                if (rejected(eng_b[s], b, len)) ok++;
+                else printf("S2: unknown scope byte %02x with a valid MAC accepted\n", b[14]);
+            }
             memset(k, 0, sizeof k);
         }
     }
     memset(e_sess, 0, sizeof e_sess);
-    printf("  cross-scope (scope byte x tag x MAC key): %d/%d as expected (%d valid imported, %d rejected)\n",
+    printf("  cross-scope (scope byte x tag x MAC key, + unknown scope bytes): %d/%d as expected (%d valid imported, %d rejected)\n",
            ok, total, accepted, ok - accepted);
-    if (ok != total || total != 48 || accepted != 12 || in_use_total() != 0) fail("S2: cross-scope");
+    if (ok != total || total != 120 || accepted != 12 || in_use_total() != 0) fail("S2: cross-scope");
 }
 
 /* ---- S3: single-bit flips ----------------------------------------------------------------- */

@@ -307,6 +307,9 @@ HDS_Result HDS_Key_UnwrapWith(HDS_Engine *engine, HDS_KeyRef kek, const uint8_t 
 
 static const uint8_t HDS1_MAGIC[4] = {0x48u, 0x44u, 0x53u, 0x31u}; /* "HDS1" */
 
+/* 1 if bytes a == b, else 0, branch-free: (a ^ b) − 1 borrows past bit 8 only when a ^ b == 0. */
+static unsigned byte_eq(unsigned a, unsigned b) { return (((a ^ b) & 0xFFu) - 1u) >> 8 & 1u; }
+
 typedef char hds1_tag_len_matches[(HDS_DOMAIN_TAG_LEN == HDS_SESSION_TAG_LEN) ? 1 : -1];
 typedef char hds1_mac_len_matches[(HDS_DOMAIN_MAC_KEY_LEN == HDS_SESSION_KEY_LEN) ? 1 : -1];
 
@@ -360,7 +363,7 @@ HDS_Result HDS_Key_Import(HDS_Engine *engine, const uint8_t *blob, size_t len, H
     bad |= (unsigned)blob[12] ^ exp_alg;
     bad |= (unsigned)blob[13] & ~HDS_USAGE_ALL & 0xFFu; /* unknown usage bits */
     bad |= (((unsigned)blob[13] - 1u) >> 8) & 1u;         /* usage == 0 */
-    bad |= (scope ^ HDS1_SCOPE_WIRE_PERSISTENT) & (scope ^ HDS1_SCOPE_WIRE_SESSION); /* known scope */
+    bad |= 1u ^ (byte_eq(scope, HDS1_SCOPE_WIRE_PERSISTENT) | byte_eq(scope, HDS1_SCOPE_WIRE_SESSION));
     bad |= (unsigned)blob[15];
     if (hds_maes_init(&ctx, &engine->dom, mac_e, HDS_DOMAIN_MAC_KEY_LEN) == 0) {
         rc = hds_cmacm_verify(&ctx, blob, body_len, blob + body_len, HDS_CMAC_TAG_LEN);
