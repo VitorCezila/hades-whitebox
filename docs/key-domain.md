@@ -229,7 +229,8 @@ alg     = 0x01 AES-128 | 0x02 AES-256
 - **Limits** (§5.2.1.1): `len(P) ≤ (2³² − 2)·16` bytes and `len(A) ≤ 2⁶¹ − 1` bytes, otherwise
   `HDS_ERR_ARG`.
 - **Not enforced in Phase 2:** the §8.3 cap of 2³² RBG-IV invocations per key. Slots are
-  in-memory, and Phase 3 decides whether a per-slot counter is needed.
+  in-memory, and Phase 3 decides whether a per-slot counter is needed. (Decided: per-slot
+  counter, implemented in step 3.4, `android.md` §7.)
 
 ## 9. Key-to-key operations and the HDS1 blob
 
@@ -264,7 +265,7 @@ alg     = 0x01 AES-128 | 0x02 AES-256
 | 4 | 8 | app tag | 8 B from `DRBG(data_seed, "hades/blob-tag/v1")`. Rejects another app's blobs |
 | 12 | 1 | alg | `0x01` AES-128, `0x02` AES-256 |
 | 13 | 1 | usage | Bits of §6 |
-| 14 | 1 | scope | `0x01` PERSISTENT (the only value in Phase 2) |
+| 14 | 1 | scope | `0x01` PERSISTENT; `0x02` SESSION (step 3.4, `android.md` §6: session tag in the tag field, CMAC under the per-process k_sess) |
 | 15 | 1 | reserved | `0` |
 | 16 | 16 or 32 | encoded key | ê (§3) |
 | 32 or 48 | 16 | MAC | AES-CMAC over bytes `0 .. 31` or `0 .. 47` |
@@ -291,9 +292,13 @@ The total is 48 B (AES-128) or 64 B (AES-256).
   a single exit; the MAC is always computed (amended in step 2.8, this list was first written as an
   ordered early-exit chain). Any failure returns `HDS_ERR_INVALID_BLOB` and creates no slot. On
   success it copies ê into a slot. There is **no decoding** (Model B, `design.md` §5).
+  Since step 3.4, the public scope byte first selects the expected tag and MAC key (`0x02` →
+  session, anything else → data seed), and the scope check accepts `0x01` or `0x02`
+  (`android.md` §6).
 - `HDS_Key_Export(engine, key, scope, out, out_len)` requires `EXPORT` and
   `scope == HDS_SCOPE_PERSISTENT` (a fixed random 32-bit constant, diversified in Phase 3; the wire
-  byte is `0x01`; any other value is `HDS_ERR_ARG`). It writes the slot's alg, usage and ê into the
+  byte is `0x01`; any other value is `HDS_ERR_ARG`; step 3.4 adds `HDS_SCOPE_SESSION`, wire byte
+  `0x02`). It writes the slot's alg, usage and ê into the
   layout and MACs it through the masked cipher. CMAC is deterministic, so exporting an imported
   blob reproduces it byte for byte.
 - **Model B producer.** Until `hades-keytool` exists (Phase 6), the generator emits HDS1 test blobs

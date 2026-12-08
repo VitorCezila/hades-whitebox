@@ -196,10 +196,20 @@ HDSE_used = W ⊕ KDF(M ‖ D, …)          (at load, inside HDS_Engine_Init)
 
 This implements `design.md` §5, "Export scope".
 
-- **Per-process secret.** On first engine init, under `pthread_once`, the process draws an 8 B
-  session tag and a 16 B ê_sess straight from the RNG. A uniformly random ê is the image of a
-  uniformly random k_sess under E, so nothing is ever decoded. The values live in a process-global
-  struct, are never persisted, and are zeroized by a destructor when the library is unloaded.
+- **Per-process secret.** The process draws an 8 B session tag and a 16 B ê_sess straight from the
+  RNG. A uniformly random ê is the image of a uniformly random k_sess under E, so nothing is ever
+  decoded. The values live in a process-global struct (`runtime/src/hds_session.c`), are never
+  persisted, and are zeroized by a destructor when the library is unloaded.
+  - **Amended in step 3.4 (2026-12-08):** this plan first said "on first engine init, under
+    `pthread_once`". A `fork()` child inherits the parent's memory, so with a one-shot init it
+    would accept the parent's SESSION blobs, which breaks `design.md` §5, "the same process only".
+    The secret is instead drawn lazily, under a mutex, on the first SESSION export or import. An
+    RNG failure leaves it undrawn (`HDS_ERR_INTERNAL`) and the next call retries. A
+    `pthread_atfork` child handler wipes it, so a forked child draws its own. Windows (the dev box)
+    has no `fork` and no handler.
+  - ê_sess is read under the importing engine's E. Engines of **different** data seeds in one
+    process (host tests only) therefore reject each other's SESSION blobs. The shipped `.so` has a
+    single E (§4), so every engine in the process shares them.
 - **Blob.** It uses the HDS1 layout (`key-domain.md` §9.2) with **scope byte `0x02`**, the session
   tag in the app-tag field and the AES-CMAC under k_sess (through the masked core). Its length is
   48 or 64 B, like PERSISTENT.
@@ -217,7 +227,7 @@ This implements `design.md` §5, "Export scope".
   released.
 - `HDS_Cipher_Encrypt` checks `gcm_invocations < 2³²` **before** drawing the IV. At the cap it
   returns `HDS_ERR_USAGE` with zeroed output. On success the counter increments. Decrypt doesn't
-  count.
+  count. (Step 3.4: the test-only chosen-IV path counts too, so there is a single code path.)
 - **Honest limit:** the counter is per slot. Exporting a key and importing it again starts a new
   count. A per-key budget would need persistent state, which is out of scope.
 
