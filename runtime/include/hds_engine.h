@@ -95,19 +95,22 @@ HDS_Result HDS_Key_Wrap(HDS_Engine *engine, HDS_KeyRef key, HDS_KeyRef kek, uint
 HDS_Result HDS_Key_UnwrapWith(HDS_Engine *engine, HDS_KeyRef kek, const uint8_t *blob, size_t len,
                               HDS_KeyRef *out);
 
-/* ---- HDS1 import / export PERSISTENT (key-domain §9.2) ----------------------------------- */
+/* ---- HDS1 import / export, PERSISTENT and SESSION (key-domain §9.2, android.md §6) --------- */
 
-/* HDS_SCOPE_PERSISTENT is in hds_result.h (diversified per build). The HDS1 wire byte for
- * PERSISTENT is 0x01. */
+/* HDS_SCOPE_PERSISTENT / HDS_SCOPE_SESSION are in hds_result.h (diversified per build). HDS1 wire
+ * bytes: PERSISTENT 0x01 (app tag, CMAC under the data-seed MAC key), SESSION 0x02 (the process's
+ * session tag, CMAC under the process's session key: valid only in the process that made it). */
 #define HDS_HDS1_LEN_128 48 /* "HDS1" ‖ tag(8) ‖ alg ‖ usage ‖ scope ‖ 0 ‖ ê(16) ‖ CMAC(16) */
 #define HDS_HDS1_LEN_256 64 /* the same with ê(32) */
 
 /*
  * Model B import (key-domain §9.2, design.md §5): `blob` is an HDS1 blob, len 48 (AES-128) or 64
  * (AES-256), produced for this app's data seed (generator / hades-keytool, or HDS_Key_Export).
- * The magic, the app tag, alg vs length, the usage bits (nonzero, none unknown), scope = 0x01,
- * reserved = 0 and the AES-CMAC under the data-seed MAC key are all checked, with one decision.
- * ê is stored as-is; nothing is decoded.
+ * The scope byte selects the expected tag and MAC key: 0x02 → this process's session tag and key,
+ * anything else → the app tag and the data-seed MAC key. The magic, the tag, alg vs length, the
+ * usage bits (nonzero, none unknown), scope ∈ {0x01, 0x02}, reserved = 0 and the AES-CMAC are all
+ * checked, with one decision. ê is stored as-is; nothing is decoded. A SESSION blob from another
+ * process (or a fork() child of this one) fails.
  *
  * Returns HDS_OK and writes *out; HDS_ERR_INVALID_BLOB (any check failed: no slot is created);
  * HDS_ERR_TABLE_FULL; HDS_ERR_ARG; HDS_ERR_INTERNAL (RNG failure). *out is written only on HDS_OK.
@@ -116,9 +119,9 @@ HDS_Result HDS_Key_Import(HDS_Engine *engine, const uint8_t *blob, size_t len, H
 
 /*
  * Exports the key behind `key` as an HDS1 blob of this app (key-domain §9.2). `key` must carry
- * HDS_USAGE_EXPORT; `scope` must be HDS_SCOPE_PERSISTENT (the only scope in Phase 2). The blob
- * keeps the key's alg and usage, carries ê (never the clear key) and is MACed through the masked
- * cipher. *out_len is the capacity of out on entry and 48 / 64 on HDS_OK.
+ * HDS_USAGE_EXPORT; `scope` is HDS_SCOPE_PERSISTENT or HDS_SCOPE_SESSION. The blob keeps the
+ * key's alg and usage, carries ê (never the clear key) and is MACed through the masked cipher.
+ * *out_len is the capacity of out on entry and 48 / 64 on HDS_OK.
  *
  * Returns HDS_OK; HDS_ERR_ARG (NULL, unknown scope, capacity); HDS_ERR_BAD_HANDLE; HDS_ERR_USAGE;
  * HDS_ERR_INTERNAL (RNG failure). out and *out_len are written only on HDS_OK.
@@ -149,8 +152,13 @@ typedef struct {
  * out: C ‖ T, len + 16 bytes. *out_len is the capacity of out on entry and len + 16 on HDS_OK.
  * in == out is allowed (no partial overlap).
  *
+ * SP 800-38D §8.3: each slot allows 2³² encryptions (RBG-based IVs). Past that, encrypt returns
+ * HDS_ERR_USAGE with out zeroed and no IV drawn; decrypt is unaffected. The count is per slot
+ * (android.md §7): it restarts when the key is loaded into a new slot.
+ *
  * Returns HDS_OK; HDS_ERR_ARG (NULL, wrong mode, capacity, length limits); HDS_ERR_BAD_HANDLE;
- * HDS_ERR_USAGE; HDS_ERR_INTERNAL (RNG failure; out zeroed).
+ * HDS_ERR_USAGE (missing ENCRYPT, or the invocation cap; out zeroed); HDS_ERR_INTERNAL (RNG
+ * failure; out zeroed).
  */
 HDS_Result HDS_Cipher_Encrypt(HDS_Engine *engine, HDS_KeyRef ref, HDS_CipherParams *params,
                               const uint8_t *in, size_t len, uint8_t *out, size_t *out_len);

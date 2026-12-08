@@ -186,8 +186,9 @@ stay valid:
 A blob carries its format version. Importing an older-version `PERSISTENT` blob returns a distinct
 "needs upgrade" result, and an explicit upgrade call re-encodes it inside the protected domain
 (never through plaintext). Persistence across builds is resolved by the data/code seed split (§11).
-Phase 2 ships `wrap(key, kek)` (RFC 3394) and `PERSISTENT`; `SESSION` comes in Phase 3 and
-`DEVICE` in Phase 5.
+Phase 2 ships `wrap(key, kek)` (RFC 3394) and `PERSISTENT`; Phase 3 adds `SESSION` (HDS1 scope
+byte `0x02`, bound to a per-process secret that a `fork()` child does not inherit;
+`docs/android.md` §6), and `DEVICE` comes in Phase 5.
 
 ---
 

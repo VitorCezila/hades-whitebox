@@ -10,8 +10,8 @@
 **Phase 3 — Android.** The Phase 3 plan is written (`docs/android.md`): plugin-built `.so` per
 app, diversified constants/symbols, self-check sealed into the domain (no compare), `SESSION`,
 per-slot GCM IV counter, JNI + Kotlin API, JVM demo backend.
-3.3 is done (generator-drawn `hds_consts.h` + `hds_symbols.h`; runtime suite green under 3 code seeds).
-Next: 3.4, `SESSION` scope + per-slot GCM IV counter.
+3.4 is done (`SESSION` scope bound to a per-process secret that fork children don't inherit;
+per-slot GCM IV cap at 2³²). Next: 3.5, embedded root + sealed HDSE + self-check on load.
 
 ## Milestones
 
@@ -55,7 +55,7 @@ Each item is one PR; its oracle and negative control are in `docs/android.md` §
 - [x] Phase 3 plan (`docs/android.md`; self-check entangled, GCM IV per-slot cap, code seed per release, JVM backend)
 - [x] 3.2 Reference + runtime SHA-256 / HMAC-SHA-256 / SP 800-108 HMAC KDF (CAVP, RFC 4231)
 - [x] 3.3 Generator emits diversified `hds_consts.h` + `hds_symbols.h` from the code seed
-- [ ] 3.4 `SESSION` scope + per-slot GCM IV counter
+- [x] 3.4 `SESSION` scope + per-slot GCM IV counter
 - [ ] 3.5 Embedded root + sealed HDSE + self-check on load (host shared lib, tamper sweep)
 - [ ] 3.6 Gradle plugin: DSL, seeds, NDK build per ABI, seal, jniLibs
 - [ ] 3.7 JNI + Kotlin API (`Hades`, `KeyHandle`), emulator tests
@@ -97,7 +97,9 @@ _(One line per metric, latest only. Filled in as things get measured.)_
 - Reference SHA-256 / HMAC-SHA-256 / SP 800-108 KDF (host, ASan/UBSan): FIPS 180-4 examples + CAVP SHA256ShortMsg/LongMsg (129, one-shot and byte by byte) + SHA256Monte (100) + RFC 4231 1–7 + CAVP HMAC L=32 (225) + CAVP KDFCTR HMAC_SHA256 BEFORE_FIXED RLEN 8/16/24/32 (160) — 760/760 pass in CI (run 48047507238); 3 negative controls caught (flipped MD, Mac, KO); vector files SHA-256-pinned
 - Runtime SHA-256 / HMAC / KDF, unmasked by design (host, ASan/UBSan): the same vectors one-shot + chunked, KDFCTR RLEN=32 (40), 18,000-case differential vs reference, 203/203 generator KDF fixtures (seal contract) — 19,074/19,074 pass in CI (run 48047507238); 3 negative controls caught (perturbed reference, flipped KO, flipped fixture)
 - Generator KDF (JVM): CAVP KDFCTR HMAC_SHA256 BEFORE_FIXED RLEN=32 (40) + JDK HmacSHA256 vs RFC 4231 1–7 — pass in CI (run 48047507238); 1 negative control caught
-- Diversified constants + symbols (row 3.3): CodeHeadersTest 5/5 (500 seeds, min in-set distance 12, 54 runtime functions mapped, header scan == source scan); whole runtime suite under 3 example code seeds 43/43 each + plain 42/42 (ASan/UBSan, BoringSSL differential incl.); 40/40 library globals renamed to h_<hex> — all pass in CI (run 48055013605); 3 negative controls caught (Hamming-11 candidate redrawn, duplicated code in hds_consts.h, plain names trip symbols_all_mapped)
+- Diversified constants + symbols (row 3.3, scope set now PERSISTENT + SESSION): CodeHeadersTest (500 seeds, min in-set distance 12, 59 runtime functions mapped, header scan == source scan); whole runtime suite under 3 example code seeds 47/47 each + plain 46/46 (ASan/UBSan, BoringSSL differential incl.); every library global renamed to h_<hex> — all pass in CI (run 48070563834); 3 negative controls caught (Hamming-11 candidate redrawn, duplicated code in hds_consts.h, plain names trip symbols_all_mapped)
+- SESSION scope (row 3.4, host, ASan/UBSan): session_test round-trip across engines + GCM + reference CMAC under k_sess 24/24; scope byte × tag × MAC key matrix + 6 unknown scope bytes with valid MACs 120/120 (12 valid imported); 2,688/2,688 bit flips rejected with no slot; another data seed 12/12 rejected; fork + exec second process rejects the parent's blob; fork child (no exec) rejects it; reset / RNG failure + retry; gates — all pass in CI (run 48070563834, plain + 3 code seeds); 2 negative controls caught (MAC compare skipped: 1,956 flips accepted; fork reset disabled: child accepts). hds1_test T6 25/25 after a scope-check fix (run 48068861389 had accepted scope byte 0x00)
+- GCM IV cap (row 3.4, SP 800-38D §8.3, per slot): gcm_test T8 counter at 2³² − 1 → 1 encryption, then 3/3 refused with `USAGE`, zeroed output and IV; decrypt unaffected; fresh slot starts at 0; T5 counter 10,000 — pass in CI (run 48070563834); negative control caught (cap check disabled: 0/3 refused)
 - BGE on plain Chow root: _not run yet_
 - DCA traces to recover root key: _not run yet_
 - DCA on the masked working-key core: _not run yet_ (Phase 4; first order, expected to fall to second-order/collision)

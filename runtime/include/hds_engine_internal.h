@@ -32,7 +32,11 @@ typedef struct {
     uint8_t usage;                    /* HDS_USAGE_* bits */
     uint8_t key_len;                  /* 16 or 32 */
     uint8_t e[HDS_SLOT_MAX_KEY];      /* ê = E(k); never the clear key */
+    uint64_t gcm_invocations;         /* GCM encryptions so far (SP 800-38D §8.3); 0 on fill */
 } hds_slot;
+
+/* SP 800-38D §8.3: at most 2³² RBG-based IV invocations per key; enforced per slot (android §7). */
+#define HDS_GCM_MAX_INVOCATIONS (((uint64_t)1) << 32)
 
 /*
  * Resolves `ref` and checks that the key carries every bit of `required` (nonzero, within
@@ -59,6 +63,10 @@ void hds_test_disable_usage_check(int disable);
 void hds_test_disable_unwrap_integrity(int disable);
 /* HDS_Cipher_Encrypt with the CALLER's params->iv (CAVP encrypt vectors, key-domain §8). The
  * shipped library has no chosen-IV entry point. */
+/* Sets the GCM invocation counter of a valid ref (drives the 2³² cap test). HDS_OK or BAD_HANDLE. */
+HDS_Result hds_test_set_gcm_invocations(HDS_Engine *engine, HDS_KeyRef ref, uint64_t count);
+/* Negative control (android.md §10 row 3.4): nonzero makes encrypt ignore the GCM invocation cap. */
+void hds_test_disable_gcm_cap(int disable);
 HDS_Result hds_test_cipher_encrypt_iv(HDS_Engine *engine, HDS_KeyRef ref,
                                       const HDS_CipherParams *params, const uint8_t *in, size_t len,
                                       uint8_t *out, size_t *out_len);

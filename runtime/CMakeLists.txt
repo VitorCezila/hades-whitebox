@@ -45,9 +45,12 @@ endif()
 # --- The runtime itself. Never links the reference oracle. ---
 set(_runtime_sources src/hds_root.c src/hds_kw.c src/hds_rng.c src/hds_domain.c src/hds_maes.c
                      src/hds_gcm.c src/hds_kwm.c src/hds_cmacm.c src/hds_engine.c
-                     src/hds_sha256.c)
+                     src/hds_sha256.c src/hds_session.c)
+# hds_session.c: the SESSION secret's mutex and pthread_atfork (docs/android.md §6).
+find_package(Threads REQUIRED)
 add_library(hades_runtime STATIC ${_runtime_sources})
 target_include_directories(hades_runtime PUBLIC include)
+target_link_libraries(hades_runtime PUBLIC Threads::Threads)
 if(WIN32)
   target_link_libraries(hades_runtime PUBLIC bcrypt)
 endif()
@@ -58,6 +61,7 @@ endif()
 add_library(hades_runtime_testhooks STATIC ${_runtime_sources})
 target_include_directories(hades_runtime_testhooks PUBLIC include)
 target_compile_definitions(hades_runtime_testhooks PUBLIC HADES_TEST_HOOKS)
+target_link_libraries(hades_runtime_testhooks PUBLIC Threads::Threads)
 if(WIN32)
   target_link_libraries(hades_runtime_testhooks PUBLIC bcrypt)
 endif()
@@ -329,6 +333,14 @@ set_tests_properties(gcm_leak_scan_detects_zero_mask PROPERTIES
   PASS_REGULAR_EXPRESSION "gcm leak scan: [1-9][0-9]* hits \\(zero-mask RNG\\)"
   FAIL_REGULAR_EXPRESSION "AddressSanitizer|UndefinedBehaviorSanitizer|runtime error:|probe count mismatch")
 
+# Negative control (android.md §10 row 3.4): with the GCM invocation cap check disabled by the test
+# hook, T8 must report the cap not enforced.
+add_test(NAME gcm_detects_disabled_iv_cap
+         COMMAND gcm_test ${HADES_TEST_BLOB_DIR} ${_ref_dir}/vectors --no-gcm-cap)
+set_tests_properties(gcm_detects_disabled_iv_cap PROPERTIES
+  PASS_REGULAR_EXPRESSION "IV cap not enforced: YES"
+  FAIL_REGULAR_EXPRESSION "AddressSanitizer|UndefinedBehaviorSanitizer|runtime error:")
+
 # --- AES-KW over a KEK context, masked core (docs/key-domain.md §9.1, §10 row 2.7) ---
 
 # RFC 3394 §4.1/§4.3/§4.6 and all 2,000 CAVP KW_AE/AD_128/256 cases through hds_kwm (KEK loaded
@@ -449,6 +461,32 @@ add_test(NAME hds1_detects_skipped_mac
 set_tests_properties(hds1_detects_skipped_mac PROPERTIES
   PASS_REGULAR_EXPRESSION "bit flips accepted: [1-9][0-9]*"
   FAIL_REGULAR_EXPRESSION "AddressSanitizer|UndefinedBehaviorSanitizer|runtime error:")
+
+# --- SESSION export scope (docs/android.md §6, §10 row 3.4) ---
+
+# S1 round-trip across two engines + GCM + reference CMAC under k_sess; S2 the 8-way cross-scope
+# matrix (scope byte x tag x MAC key); S3 every single-bit flip; S4 another data seed; S5 a second
+# process (fork + exec of this binary); S6 a fork child without exec; S7 session reset and RNG
+# failure / retry; S8 gates. S5/S6 are Linux only.
+add_executable(session_test test/session_test.c test/maes_support.c test/test_support.c)
+target_include_directories(session_test PRIVATE ${_ref_dir}/test)
+target_link_libraries(session_test PRIVATE hades_runtime_testhooks hades_test_aes_ref)
+add_test(NAME session_test COMMAND session_test ${HADES_TEST_BLOB_DIR})
+set_tests_properties(session_test PROPERTIES
+  FAIL_REGULAR_EXPRESSION "AddressSanitizer|UndefinedBehaviorSanitizer|runtime error:")
+
+# Negative controls (row 3.4): with the MAC compare skipped, S3 must report accepted bit flips;
+# with the fork-child reset disabled, a forked child must accept its parent's SESSION blob.
+add_test(NAME session_detects_skipped_mac COMMAND session_test ${HADES_TEST_BLOB_DIR} --skip-mac-check)
+set_tests_properties(session_detects_skipped_mac PROPERTIES
+  PASS_REGULAR_EXPRESSION "bit flips accepted: [1-9][0-9]*"
+  FAIL_REGULAR_EXPRESSION "AddressSanitizer|UndefinedBehaviorSanitizer|runtime error:")
+if(NOT WIN32)
+  add_test(NAME session_detects_inherited_secret COMMAND session_test ${HADES_TEST_BLOB_DIR} --no-fork-reset)
+  set_tests_properties(session_detects_inherited_secret PROPERTIES
+    PASS_REGULAR_EXPRESSION "fork child accepted parent blob: 1"
+    FAIL_REGULAR_EXPRESSION "AddressSanitizer|UndefinedBehaviorSanitizer|runtime error:")
+endif()
 
 # --- SHA-256 / HMAC-SHA-256 / SP 800-108 KDF for the self-check (docs/android.md §5, §10 row 3.2) ---
 

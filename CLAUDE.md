@@ -201,6 +201,10 @@ ctest --test-dir build/reference --output-on-failure
 # reference CMAC, RNG independence; --leak-scan); HDS1 HDS_Key_Import / HDS_Key_Export (hds1_test:
 # generator fixtures import as ê and export byte for byte, decrypt their CAVP gcmDecrypt cases,
 # round-trip, another data seed / every bit flip / MAC-valid malformed rejected, gates);
+# SESSION export scope (session_test: round-trip across engines + GCM + reference CMAC under k_sess,
+# scope byte x tag x MAC key matrix, every bit flip, another data seed, fork + exec second process,
+# fork child without exec, reset / RNG failure, gates; --skip-mac-check / --no-fork-reset controls);
+# per-slot GCM IV cap at 2^32 (gcm_test T8; gcm_detects_disabled_iv_cap);
 # runtime SHA-256 / HMAC / SP 800-108 KDF for the self-check (sha_test: the same vector runners as
 # sha_kat, 18,000-case differential vs reference, the generator's kdf/ fixtures = seal contract);
 # negative controls in all.

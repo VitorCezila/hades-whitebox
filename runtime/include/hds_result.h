@@ -46,10 +46,12 @@ typedef uint32_t HDS_Result;
 #define HDS_MODE_ALL {HDS_MODE_AES_GCM}
 #define HDS_MODE_COUNT 1
 
-/* Scope constant: compared exactly (HDS_Key_Export). The HDS1 wire byte for PERSISTENT is 0x01. */
+/* Scope constants: compared exactly (HDS_Key_Export). HDS1 wire bytes: PERSISTENT 0x01,
+ * SESSION 0x02 (android.md §6). */
 #define HDS_SCOPE_PERSISTENT ((uint32_t)0x233859E6u)
-#define HDS_SCOPE_ALL {HDS_SCOPE_PERSISTENT}
-#define HDS_SCOPE_COUNT 1
+#define HDS_SCOPE_SESSION    ((uint32_t)0xC5E7A21Bu)
+#define HDS_SCOPE_ALL {HDS_SCOPE_PERSISTENT, HDS_SCOPE_SESSION}
+#define HDS_SCOPE_COUNT 2
 #endif /* HADES_GENERATED_CONSTS */
 
 #ifdef __cplusplus
