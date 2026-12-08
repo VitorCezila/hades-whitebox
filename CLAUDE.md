@@ -158,7 +158,7 @@ harden → product.
 > assistant uses them instead of guessing.
 
 ```
-# build (Android: app + hades AAR incl. native .so)
+# build (Android: hades AAR + the plugin-built :hades-test / :demo apps incl. libhades.so)
 ./gradlew assemble
 
 # vector tests (correctness) — reference AES-128/256 vs FIPS-197 + NIST AESAVS, reference AES-KW
@@ -256,6 +256,13 @@ ctest --test-dir build/runtime --output-on-failure --verbose
 ./gradlew :hades-test:connectedDebugAndroidTest       # HadesApiTest on an emulator/device (x86_64 lib only)
 #   negative control: add -Phades.testOnly.perturbDecrypt=true -> the 5 decrypt tests must fail
 #   (.github/scripts/android-it-control.sh checks the JUnit XML; CI job android-it, API 34 emulator)
+
+# Demo + example backend (android.md §9, §10 row 3.8; closes Phase 3). :demo (debug only, exampleSecrets(),
+# arm64-v8a + x86_64) ships the envelope.bin / payload.bin that :demo:backend (JVM CLI, JDK AES-KW + AES/GCM,
+# published FIPS-197 C.1 root key, no Hades code) writes at build time.
+./gradlew :demo:backend:test                          # JDK KW vs RFC 3394 §4.1/§4.6, envelope/payload layout
+./gradlew :demo:connectedDebugAndroidTest             # DemoPayloadTest: plaintext, every payload bit flip, other root key
+#   negative control: .github/scripts/demo-it-control.sh (perturbDecrypt -> only the plaintext test fails)
 
 # attack suite (security)
 # (Phase 4)
