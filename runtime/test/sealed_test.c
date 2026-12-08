@@ -15,8 +15,8 @@
  *                   exactly the public API (plus linker-defined ones)
  *   T4 (hooks lib)  each KAT corrupted → init HDS_OK, unwrap and import HDS_ERR_INVALID_BLOB, nothing else
  *   T5 (shipped)    tamper sweep: 1 byte flipped at N uniform offsets of the non-writable PT_LOADs;
- *                   each flip in a forked child (20 s alarm, address space capped at its size at
- *                   fork + 1 GiB, files at 64 MiB, output discarded; the parent removes the
+ *                   each flip in a forked child (20 s alarm, killed by the parent above 512 MiB
+ *                   RSS, files capped at 64 MiB, output discarded; the parent removes the
  *                   tampered copy and reports the largest child RSS). Tiered rules
  *                   (android.md row 3.5 amendment, 2026-12-08):
  *                     every class: no WORKING key (an unwrap or import whose key decrypts the case)
@@ -384,33 +384,45 @@ static char sweep_dir[1024] = ".";            /* tampered copies go next to the 
 static int quiet_children = 1;                /* --flip: keep the child's output for diagnosis */
 
 /*
- * Bounds a sweep child so that one tampered library can't starve the host (a runner OOM takes the
- * whole CI job down with no log). The address-space cap is relative: ASan has already reserved its
- * shadow and allocator space before the fork, and RLIMIT_AS only refuses GROWTH beyond the limit.
- * A child that tries to grow by more than 1 GiB fails its allocation, and ASan aborts: CRASH.
+ * Bounds a sweep child so that one tampered library can't starve the host: a runner OOM takes the
+ * whole CI job down with no log (main, run 48094615253). Measured in run 48106687745: one child
+ * reached 6.85 GB of RSS before its 20 s alarm.
+ *
+ * Memory is watched by the PARENT. It polls the child's resident set (/proc/<pid>/statm) every
+ * 2 ms and SIGKILLs it above CHILD_RSS_LIMIT_KB; the child then counts as CRASH. An rlimit can't
+ * do this under ASan: the allocator and shadow space are reserved before the fork, so RLIMIT_AS or
+ * RLIMIT_DATA never sees the growth. Well-behaved children peak near 35 MB. Files written by the
+ * child are capped at 64 MiB.
  */
-#define CHILD_AS_HEADROOM (1024ull * 1024 * 1024)
+#define CHILD_RSS_LIMIT_KB (512L * 1024)
 #define CHILD_FSIZE_LIMIT (64ull * 1024 * 1024)
 
 static void limit_child(void) {
     struct rlimit rl;
-    unsigned long long pages = 0;
-    FILE *f = fopen("/proc/self/statm", "r");
-    if (f != NULL) {
-        if (fscanf(f, "%llu", &pages) != 1) pages = 0;
-        fclose(f);
-    }
-    if (pages == 0) _exit(100 + LOADFAIL); /* never run a tampered library unbounded */
-    rl.rlim_cur = rl.rlim_max = (rlim_t)(pages * (unsigned long long)sysconf(_SC_PAGESIZE) + CHILD_AS_HEADROOM);
-    if (setrlimit(RLIMIT_AS, &rl) != 0) _exit(100 + LOADFAIL);
     rl.rlim_cur = rl.rlim_max = (rlim_t)CHILD_FSIZE_LIMIT;
     if (setrlimit(RLIMIT_FSIZE, &rl) != 0) _exit(100 + LOADFAIL);
 }
 
-/* One flip in a bounded child. *rss_kb (if not NULL) receives the child's peak RSS in KiB. */
+/* Resident set of pid in KiB, or -1 (exited, or not readable). */
+static long child_rss_kb(pid_t pid) {
+    char path[64];
+    unsigned long long size = 0, resident = 0;
+    FILE *f;
+    snprintf(path, sizeof path, "/proc/%ld/statm", (long)pid);
+    f = fopen(path, "r");
+    if (f == NULL) return -1;
+    if (fscanf(f, "%llu %llu", &size, &resident) != 2) resident = 0;
+    fclose(f);
+    return (long)(resident * (unsigned long long)sysconf(_SC_PAGESIZE) / 1024u);
+}
+
+/*
+ * One flip in a bounded child. *rss_kb (if not NULL) receives the child's peak RSS in KiB, negated
+ * when the RSS watchdog killed it.
+ */
 static int run_flip(const elf_file *ef, size_t off, uint8_t x, long *rss_kb) {
     pid_t pid;
-    int status;
+    int status, killed = 0;
     struct rusage ru;
     char path[1100];
     pid = fork();
@@ -444,11 +456,23 @@ static int run_flip(const elf_file *ef, size_t off, uint8_t x, long *rss_kb) {
         _exit(100 + out);
     }
     memset(&ru, 0, sizeof ru);
-    if (wait4(pid, &status, 0, &ru) != pid) return CRASH;
+    for (;;) {
+        pid_t r = wait4(pid, &status, WNOHANG, &ru);
+        if (r == pid) break;
+        if (r < 0 && errno != EINTR) return CRASH;
+        if (child_rss_kb(pid) > CHILD_RSS_LIMIT_KB) {
+            kill(pid, SIGKILL);
+            if (wait4(pid, &status, 0, &ru) != pid) return CRASH;
+            killed = 1;
+            break;
+        }
+        usleep(2000);
+    }
     /* The child unlinks its copy after dlopen; one that crashed or timed out before that can't. */
     snprintf(path, sizeof path, "%s/hds_sweep_%ld", sweep_dir, (long)pid);
     unlink(path);
-    if (rss_kb != NULL) *rss_kb = ru.ru_maxrss;
+    if (rss_kb != NULL) *rss_kb = killed ? -ru.ru_maxrss : ru.ru_maxrss;
+    if (killed) return CRASH;
     if (WIFSIGNALED(status)) return WTERMSIG(status) == SIGALRM ? TIMEOUT : CRASH;
     if (WIFEXITED(status) && WEXITSTATUS(status) >= 100 && WEXITSTATUS(status) < 100 + N_OUTCOMES) {
         return WEXITSTATUS(status) - 100;
@@ -469,7 +493,7 @@ static unsigned sweep(const char *label, const char *path, unsigned flips) {
                                                MAP_SHARED | MAP_ANONYMOUS, -1, 0);
     long *rss = (long *)mmap(NULL, flips * sizeof(long), PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
     long rss_max = 0;
-    unsigned rss_at = 0;
+    unsigned rss_at = 0, rss_killed = 0;
     unsigned hist[N_CLASSES][N_OUTCOMES], strict_bad = 0, working = 0;
     uint64_t st = sweep_seed;
     if (offs == NULL || xs == NULL || res == MAP_FAILED || rss == MAP_FAILED) exit(2);
@@ -511,13 +535,16 @@ static unsigned sweep(const char *label, const char *path, unsigned flips) {
         for (o = 0; o < N_OUTCOMES; o++) printf(" %s %u%s", OUTCOME[o], hist[k][o], o + 1 < N_OUTCOMES ? "," : "\n");
     }
     for (i = 0; i < flips; i++) {
-        if (rss[i] > rss_max) {
-            rss_max = rss[i];
+        long r = rss[i] < 0 ? -rss[i] : rss[i];
+        if (rss[i] < 0) rss_killed++;
+        if (r > rss_max) {
+            rss_max = r;
             rss_at = i;
         }
     }
-    printf("%s: largest child peak RSS %ld KiB (flip %u at 0x%zx, %s)\n", label, rss_max, rss_at, offs[rss_at],
-           OUTCOME[res[rss_at] < N_OUTCOMES ? res[rss_at] : CRASH]);
+    printf("%s: largest child peak RSS %ld KiB (flip %u at 0x%zx, %s); %u child(ren) killed at the %ld KiB RSS cap\n",
+           label, rss_max, rss_at, offs[rss_at], OUTCOME[res[rss_at] < N_OUTCOMES ? res[rss_at] : CRASH], rss_killed,
+           CHILD_RSS_LIMIT_KB);
     printf("%s: working keys under tamper: %u; data-class flips not silent: %u\n", label, working, strict_bad);
     if (sweep_override == NULL) {
         if (working != 0) fail("T5: a tampered library yielded a working key");
