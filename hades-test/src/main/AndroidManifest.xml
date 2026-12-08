@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Test-only host app for the Hades instrumented tests (docs/android.md §10 row 3.7). No UI. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <application android:label="Hades API tests" android:allowBackup="false" />
+</manifest>
