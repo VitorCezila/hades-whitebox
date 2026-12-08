@@ -7,13 +7,11 @@
 
 ## Current focus
 
-**Phase 3 — Android.** The Phase 3 plan is written (`docs/android.md`): plugin-built `.so` per
-app, diversified constants/symbols, self-check sealed into the domain (no compare), `SESSION`,
-per-slot GCM IV counter, JNI + Kotlin API, JVM demo backend.
-3.7 is done: the Kotlin API (`Hades`, `KeyHandle`, AAR now Kotlin only) over a JNI bridge with
-`RegisterNatives` and engine refs, run on an x86_64 emulator from the plugin-built test app
-`:hades-test`. The C self-check works on Android (every unwrap would fail otherwise), and
-`--no-gc-sections` is gone. Next: 3.8, `demo/` + JVM backend (closes Phase 3).
+**Phase 4 — Break.** Phase 3 is closed: the plugin-built demo app (`demo/`) unwraps a Model A
+envelope and decrypts a payload that the example backend (`demo/backend`, JDK crypto only) issued
+under the published example root key, checked on an x86_64 emulator in CI. Next: the Phase 4 plan
+(`attacks/`: BGE, DCA, DFA against the Phase 1–3 artifacts, with a cost per layer), which also
+settles the open questions marked "Phase 4" below.
 
 ## Milestones
 
@@ -22,7 +20,7 @@ per-slot GCM IV counter, JNI + Kotlin API, JVM demo backend.
 | 0 — Study | ✅ done | `design.md` + `CLAUDE.md` written; vectors to be gathered in Phase 1 |
 | 1 — Core | ✅ done | AES-128 Chow root (`unwrap` only) + AES-KW in C; passes FIPS-197 and RFC 3394 on host |
 | 2 — Key domain | ✅ done | `KeyHandle`, `unwrap`/`wrap`/`import`, AES-GCM over encoded key; round-trip + differential vs BoringSSL |
-| 3 — Android | ⬜ todo | Gradle plugin + per-build seed, AAR with JNI, self-check on load; demo app decrypts a backend payload |
+| 3 — Android | ✅ done | Gradle plugin + per-build seed, AAR with JNI, self-check on load; demo app decrypts a backend payload |
 | 4 — Break | ⬜ todo | `attacks/` with BGE, DCA, DFA vs phases 1–2; report with attack cost per layer |
 | 5 — Harden | ⬜ todo | External encodings, masking, anti-DFA, obfuscation, silent failure, `bindToDevice`; before/after metric each |
 | 6 — Product | ⬜ todo | Threat model, benchmarks, `hades-keytool`, Maven Central; honest README + demo backend |
@@ -61,7 +59,11 @@ Each item is one PR; its oracle and negative control are in `docs/android.md` §
 - [x] 3.5 Embedded root + sealed HDSE + self-check on load (host shared lib, tamper sweep)
 - [x] 3.6 Gradle plugin: DSL, seeds, NDK build per ABI, seal, jniLibs
 - [x] 3.7 JNI + Kotlin API (`Hades`, `KeyHandle`), emulator tests
-- [ ] 3.8 `demo/` + JVM backend: demo decrypts a backend payload (closes Phase 3)
+- [x] 3.8 `demo/` + JVM backend: demo decrypts a backend payload (closes Phase 3)
+
+## Next up (Phase 4)
+
+- [ ] Phase 4 plan (`docs/attacks.md`: BGE, DCA, DFA targets, harness, metrics per layer; the open questions marked Phase 4)
 
 ## Open questions
 
@@ -111,6 +113,7 @@ _(One line per metric, latest only. Filled in as things get measured.)_
 - Sealed host library (row 3.5, x86-64 Linux, ASan/UBSan, -fvisibility=hidden, -z text, stripped, example secrets): C self-check M ‖ D == JVM sealer M_exp ‖ D_exp; 7/7 KATs == published (KAT 7 vs reference AES under test-only Ê); shipped library Model A + GCM 40/40 and HDS1 import + GCM 40/40 (gcmDecrypt128/256 IV96/Tag128, 18 FAIL → AUTH); exports = the 10 public functions; 7/7 corrupted KATs and the unsealed image silent — pass in CI, plain + 3 code seeds (run 48084232068); 2 negative controls caught (self-check override: 54–57 working keys in 64 flips; resealing refused)
 - Tamper sweep (row 3.5, tiered, plain build, 1,000 flips over 888,973 non-writable bytes): working keys 0; data bytes 643/643 silent (0 crash, 0 timeout); .text 171 = 106 silent / 61 crash / 4 timeout; loader 186 = 105 silent / 78 crash / 1 timeout / 2 load refused — run 48084232068 (code-seed builds, 250 flips each: 0 working, data 166/166 silent). Integrity obfuscation only; re-seal cost not measured (Phase 4). Sweep children are RSS-capped at 512 MiB by the parent (a tampered child reached 7.36 GB uncapped and took main's runner down, run 48094615253); with main's seed: 2 + 1 + 1 + 1 children killed at the cap, 0 working keys, data bytes silent (run 48111139496)
 - Kotlin API + JNI (row 3.7, x86_64 API 34 emulator, example root key): ApiShapeTest 5/5 (JVM reflection); HadesApiTest 11/11: Model A differential vs platform AES/GCM 200 keys both directions, CAVP gcmDecrypt128/256 IV96/Tag128 750/750 (FAIL → AEADBadTagException, files SHA-256-pinned), PERSISTENT round-trip, SESSION across 2 instances, KW wrap == RFC 3394, 256/256 envelope bit flips → InvalidBlob, usage/handle/arg/table-full/thread errors — pass in CI (run 48127400810); negative control caught (decrypt perturbed: 5/5 decrypt tests fail, 6/6 others pass)
+- Demo + backend (row 3.8, x86_64 API 34 emulator, example root key): DemoBackendTest 6/6 (JDK AES-KW == RFC 3394 §4.1/§4.6, envelope = KW(root, H ‖ k256), payload decrypts under the JDK); DemoPayloadTest 3/3: the shipped backend payload decrypts to the expected plaintext through `DemoPayload.open`, 856/856 bit flips of iv ‖ C ‖ T → AEADBadTagException, other-root envelope → InvalidBlob — pass in CI (run 48150320767); negative control caught (decrypt perturbed: plaintext test fails at [0], 2/2 rejection tests pass)
 - BGE on plain Chow root: _not run yet_
 - DCA traces to recover root key: _not run yet_
 - DCA on the masked working-key core: _not run yet_ (Phase 4; first order, expected to fall to second-order/collision)
