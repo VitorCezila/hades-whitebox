@@ -112,6 +112,25 @@ jobs:
           cmake --build build/runtime
           ctest --test-dir build/runtime --output-on-failure --verbose
 
+      # Diversified constants and symbols (docs/android.md §3, §10 row 3.3): the whole runtime suite
+      # above, rebuilt against the generator's hds_consts.h + hds_symbols.h for each of 3 EXAMPLE code
+      # seeds (written by exportTestBlobs under codeseed/), same flags. Adds symbols_all_mapped (no
+      # HDS_/hds_ global left in the library) and the duplicated-constant negative control; the
+      # plain build above runs symbols_all_mapped as its own control (plain names must trip it).
+      # Must never be skipped or made non-blocking.
+      - name: Test vectors - C runtime suite under 3 example code seeds (diversified constants + symbols, host)
+        run: |
+          for n in 1 2 3; do
+            echo "::group::code seed s$n"
+            cmake -S runtime -B build/runtime-cs$n -DCMAKE_BUILD_TYPE=Debug -DHADES_RUNTIME_SANITIZE=ON \
+              -DHADES_TEST_BLOB_DIR="$PWD/generator/build/test-blobs" \
+              -DHADES_CODE_HEADERS_DIR="$PWD/generator/build/test-blobs/codeseed/s$n" \
+              -DHADES_BORINGSSL_DIR="$PWD/build/boringssl-dist" -DHADES_BSSL_SEED="${{ github.run_id }}"
+            cmake --build build/runtime-cs$n
+            ctest --test-dir build/runtime-cs$n --output-on-failure --verbose
+            echo "::endgroup::"
+          done
+
       # ubuntu-latest ships the Android SDK + cmdline-tools at $ANDROID_HOME; no third-party action needed.
       - name: Install SDK platform, NDK and CMake
         run: |
