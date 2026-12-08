@@ -3,7 +3,7 @@
 White-box cryptography library for Android. This document is the source of truth for the project;
 `CLAUDE.md` and the code defer to it.
 
-_Last updated: 2026-12-02_
+_Last updated: 2026-12-07_
 
 ---
 
@@ -399,6 +399,7 @@ before hardening on purpose, so that each countermeasure has a before/after numb
   (2013) — improved BGE.
 - `docs/chow-math.md` — the Phase 1 root's formulas.
 - `docs/key-domain.md` — the Phase 2 protected domain, handles and HDS1 blob.
+- `docs/android.md` — the Phase 3 plan: Gradle plugin, sealed self-check, `SESSION`, JNI, demo.
 - Side-Channel Marvels (https://github.com/SideChannelMarvels) and the CHES WhibOx challenges
   (https://whibox.io/contests/).
 - NIST CMVP non-proprietary security policies (https://csrc.nist.gov/projects/cryptographic-module-validation-program)
