@@ -213,6 +213,12 @@ ctest --test-dir build/reference --output-on-failure
 cmake -S runtime -B build/runtime -DHADES_TEST_BLOB_DIR=$PWD/generator/build/test-blobs   # CI adds: -DCMAKE_BUILD_TYPE=Debug -DHADES_RUNTIME_SANITIZE=ON
 cmake --build build/runtime
 ctest --test-dir build/runtime --output-on-failure --verbose
+#   Diversified constants + symbols (android.md §3, row 3.3): exportTestBlobs also writes
+#   codeseed/s{1,2,3}/hds_consts.h + hds_symbols.h from example code seeds (CodeHeaders.kt;
+#   CodeHeadersTest in :generator:test). Rebuild the whole suite against one seed's headers with
+#   -DHADES_CODE_HEADERS_DIR=$PWD/generator/build/test-blobs/codeseed/s1 (CI runs s1..s3 in
+#   build/runtime-cs<n>); adds symbols_all_mapped (nm: no HDS_/hds_ global left; the plain build runs
+#   it as its control) and result_codes_detects_duplicate.
 #   BoringSSL differential (Phase 2 close, key-domain §10 row 2.9; bssl_diff_test + 2 negative
 #   controls): build BoringSSL at BORINGSSL_COMMIT from .github/workflows/ci.yml (crypto target
 #   only), put include/ + lib/libcrypto.a in one dir, and add to the runtime configure:
