@@ -163,7 +163,9 @@ harden → product.
 
 # vector tests (correctness) — reference AES-128/256 vs FIPS-197 + NIST AESAVS, reference AES-KW
 # vs RFC 3394 §4.1/§4.3/§4.6 + NIST CAVP KW_AE/AD_128/256, reference CMAC vs SP 800-38B App. D + CAVP CMACGen/Ver,
-# reference GCM vs CAVP gcmEncryptExtIV/gcmDecrypt (128/256); host-only, no SDK/NDK
+# reference GCM vs CAVP gcmEncryptExtIV/gcmDecrypt (128/256), reference SHA-256 / HMAC-SHA-256 /
+# SP 800-108 counter KDF vs FIPS 180-4 + CAVP SHA256Short/Long/Monte, RFC 4231 + CAVP HMAC L=32,
+# CAVP KDFCTR HMAC_SHA256 BEFORE_FIXED (sha_kat); host-only, no SDK/NDK
 cmake -S reference -B build/reference            # CI adds: -DCMAKE_BUILD_TYPE=Debug -DHADES_REF_SANITIZE=ON
 cmake --build build/reference
 ctest --test-dir build/reference --output-on-failure
@@ -172,7 +174,8 @@ ctest --test-dir build/reference --output-on-failure
 #   (endpoint security on some dev boxes blocks unsigned test binaries; CI is the authoritative run)
 
 # Chow table generator (JVM; runs locally too): FIPS-197 A.1/C.1, CAVP HMAC_DRBG, stages A/B/C,
-# AESAVS DECRYPT, 10,200-block differential vs JDK AES, negative controls
+# AESAVS DECRYPT, 10,200-block differential vs JDK AES, SP 800-108 KDF vs CAVP KDFCTR RLEN=32
+# (KdfTest), negative controls
 ./gradlew :generator:test
 #   CLI (stage C, root format v2 = E of the data seed on bytes 8..15; key = 32 hex chars, seeds =
 #   32 raw bytes each; never commit any of them):
@@ -198,10 +201,13 @@ ctest --test-dir build/reference --output-on-failure
 # reference CMAC, RNG independence; --leak-scan); HDS1 HDS_Key_Import / HDS_Key_Export (hds1_test:
 # generator fixtures import as ê and export byte for byte, decrypt their CAVP gcmDecrypt cases,
 # round-trip, another data seed / every bit flip / MAC-valid malformed rejected, gates);
+# runtime SHA-256 / HMAC / SP 800-108 KDF for the self-check (sha_test: the same vector runners as
+# sha_kat, 18,000-case differential vs reference, the generator's kdf/ fixtures = seal contract);
 # negative controls in all.
 # exportTestBlobs writes ~380 MB of example-key blobs under generator/build/ (gitignored), plus
-# domain/d{1,2,3}.hdse (HDSE v2: E, HDS1 app tag, ê_mac; d1_v1.hdse is the rejected v1 control)
-# and hds1/ (HDS1 fixtures from published keys). The generator JVM tests add SP 800-38B App. D +
+# domain/d{1,2,3}.hdse (HDSE v2: E, HDS1 app tag, ê_mac; d1_v1.hdse is the rejected v1 control),
+# hds1/ (HDS1 fixtures from published keys) and kdf/ (labelled-KDF fixtures, public-seed inputs).
+# The generator JVM tests add SP 800-38B App. D +
 # CAVP CMAC for its CMAC (CmacTest) and the HDSE v2 / HDS1 layout (Hds1Test).
 ./gradlew :generator:exportTestBlobs                # writes generator/build/test-blobs
 cmake -S runtime -B build/runtime -DHADES_TEST_BLOB_DIR=$PWD/generator/build/test-blobs   # CI adds: -DCMAKE_BUILD_TYPE=Debug -DHADES_RUNTIME_SANITIZE=ON
