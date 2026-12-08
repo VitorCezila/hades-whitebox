@@ -45,7 +45,12 @@ foreach(_pin
     "KW_AD_128.txt=45af11e9bcbbace141a46c014bde3eb872f666e48dcb0298201f0f47926304e4"
     "KW_AE_128.txt=ede25239dc6c6e6d045e35783bca1c46b93630272980ba3eea8eaaf3216203d3"
     "KW_AD_256.txt=92a4b36140bfc40c2c01f4aec620d65cfa5bacca55dd6b769fbbc1b338e84c85"
-    "KW_AE_256.txt=58db9474ba937a8235d15d07ddab38179e957ec1d5e5a017c13387ac68a8026e")
+    "KW_AE_256.txt=58db9474ba937a8235d15d07ddab38179e957ec1d5e5a017c13387ac68a8026e"
+    "SHA256ShortMsg.rsp=75e1cb83994638481808e225b9eb0c1ebd0c232d952ac42b61abce6363be283c"
+    "SHA256LongMsg.rsp=6fac36f37360bcf74ffcf4465c18e30d6d5a04cc90885b901fc3130c16060974"
+    "SHA256Monte.rsp=29ea30c6bb4b84e425fb8c1d731c6bb852dac935825f2bd1143e5d3c4f10bfb9"
+    "HMAC.rsp=cf27b6ad24fc3d72f8d18f8cee8a2b366302395cc50f5d9e607fbce4e98001eb"
+    "KDFCTR_gen.rsp=d3f568ad2a034b6b5b0bf0c7944170aa1a39c140b20d172a716b497792e8f713")
   string(REPLACE "=" ";" _pin "${_pin}")
   list(GET _pin 0 _vf)
   list(GET _pin 1 _vh)
