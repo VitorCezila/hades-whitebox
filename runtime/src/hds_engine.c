@@ -27,8 +27,13 @@
  * scope ‖ reserved ‖ ê ‖ CMAC_{k_mac}. k_mac is used only through the masked core loaded from
  * ê_mac (hds_cmacm). Import checks the length first, then folds magic, tag, alg/length, usage,
  * scope, reserved and the MAC (always computed) into one decision; on success ê is copied as-is,
- * with no decoding (Model B). Export needs EXPORT and the PERSISTENT scope constant, writes the
- * slot's ê and MACs it; CMAC is deterministic, so an imported blob exports byte for byte.
+ * with no decoding (Model B). Export needs EXPORT and a scope constant, writes the slot's ê and
+ * MACs it; CMAC is deterministic, so an imported blob exports byte for byte.
+ *
+ * SESSION scope (android.md §6): the same layout with scope byte 0x02, the process's session tag
+ * in the app-tag field and the CMAC under k_sess (ê_sess, hds_session). Import selects the tag and
+ * MAC key from the public scope byte: 0x02 → session, anything else → data seed (so an unknown
+ * scope is still evaluated, and still fails). The rest of the folded decision is unchanged.
  */
 #include "hds_engine.h"
 
@@ -45,6 +50,7 @@
 #include "hds_maes.h"
 #include "hds_rng.h"
 #include "hds_root.h"
+#include "hds_session.h"
 
 #define H_MAGIC 0x48u   /* 'H' */
 #define H_VERSION 0x01u
@@ -55,6 +61,7 @@
 #define HDS1_LEN_128 (HDS1_HDR_LEN + 16u + HDS_CMAC_TAG_LEN) /* 48 */
 #define HDS1_LEN_256 (HDS1_HDR_LEN + 32u + HDS_CMAC_TAG_LEN) /* 64 */
 #define HDS1_SCOPE_WIRE_PERSISTENT 0x01u
+#define HDS1_SCOPE_WIRE_SESSION 0x02u
 
 struct hds_engine {
     hds_root root;      /* points into the caller's blob (zero-copy) */
@@ -290,21 +297,35 @@ HDS_Result HDS_Key_UnwrapWith(HDS_Engine *engine, HDS_KeyRef kek, const uint8_t 
 
 static const uint8_t HDS1_MAGIC[4] = {0x48u, 0x44u, 0x53u, 0x31u}; /* "HDS1" */
 
-/* magic ‖ app tag ‖ alg ‖ usage ‖ scope ‖ reserved for slot s. */
-static void hds1_header(const hds_domain *d, const hds_slot *s, uint8_t hdr[HDS1_HDR_LEN]) {
+typedef char hds1_tag_len_matches[(HDS_DOMAIN_TAG_LEN == HDS_SESSION_TAG_LEN) ? 1 : -1];
+typedef char hds1_mac_len_matches[(HDS_DOMAIN_MAC_KEY_LEN == HDS_SESSION_KEY_LEN) ? 1 : -1];
+
+/* The tag and the MAC key (as ê) a scope wire byte selects: SESSION → the process's session
+ * secret, anything else → the data seed's. The wire byte is public. 0, or -1 on an RNG failure. */
+static int scope_keys(const hds_domain *d, unsigned wire, uint8_t tag[HDS_DOMAIN_TAG_LEN],
+                      uint8_t mac_e[HDS_DOMAIN_MAC_KEY_LEN]) {
+    if (wire == HDS1_SCOPE_WIRE_SESSION) return hds_session_get(tag, mac_e);
+    memcpy(tag, d->app_tag, HDS_DOMAIN_TAG_LEN);
+    memcpy(mac_e, d->e_mac, HDS_DOMAIN_MAC_KEY_LEN);
+    return 0;
+}
+
+/* magic ‖ tag ‖ alg ‖ usage ‖ scope ‖ reserved for slot s. */
+static void hds1_header(const uint8_t tag[HDS_DOMAIN_TAG_LEN], unsigned wire, const hds_slot *s,
+                        uint8_t hdr[HDS1_HDR_LEN]) {
     memcpy(hdr, HDS1_MAGIC, 4);
-    memcpy(hdr + 4, d->app_tag, HDS_DOMAIN_TAG_LEN);
+    memcpy(hdr + 4, tag, HDS_DOMAIN_TAG_LEN);
     hdr[12] = s->alg;
     hdr[13] = s->usage;
-    hdr[14] = HDS1_SCOPE_WIRE_PERSISTENT;
+    hdr[14] = (uint8_t)wire;
     hdr[15] = 0u;
 }
 
 HDS_Result HDS_Key_Import(HDS_Engine *engine, const uint8_t *blob, size_t len, HDS_KeyRef *out) {
     hds_maes_ctx ctx;
-    uint8_t h[H_LEN];
+    uint8_t h[H_LEN], tag[HDS_DOMAIN_TAG_LEN], mac_e[HDS_DOMAIN_MAC_KEY_LEN];
     size_t key_len, body_len;
-    unsigned idx, bad = 0, i, exp_alg;
+    unsigned idx, bad = 0, i, exp_alg, scope;
     int rc = -1;
 
     if (engine == NULL || blob == NULL || out == NULL) return HDS_ERR_ARG;
@@ -315,18 +336,28 @@ HDS_Result HDS_Key_Import(HDS_Engine *engine, const uint8_t *blob, size_t len, H
     idx = free_slot(engine);
     if (idx == HDS_MAX_KEYS) return HDS_ERR_TABLE_FULL;
 
+    /* The public scope byte selects the expected tag and MAC key (android.md §6). */
+    scope = blob[14];
+    if (scope_keys(&engine->dom, scope, tag, mac_e) != 0) {
+        wipe(tag, sizeof tag);
+        wipe(mac_e, sizeof mac_e);
+        return HDS_ERR_INTERNAL;
+    }
+
     /* Every field check and the MAC are folded into one decision; no early exit. */
     for (i = 0; i < 4; i++) bad |= (unsigned)(blob[i] ^ HDS1_MAGIC[i]);
-    for (i = 0; i < HDS_DOMAIN_TAG_LEN; i++) bad |= (unsigned)(blob[4 + i] ^ engine->dom.app_tag[i]);
+    for (i = 0; i < HDS_DOMAIN_TAG_LEN; i++) bad |= (unsigned)(blob[4 + i] ^ tag[i]);
     bad |= (unsigned)blob[12] ^ exp_alg;
     bad |= (unsigned)blob[13] & ~HDS_USAGE_ALL & 0xFFu; /* unknown usage bits */
     bad |= (((unsigned)blob[13] - 1u) >> 8) & 1u;         /* usage == 0 */
-    bad |= (unsigned)blob[14] ^ HDS1_SCOPE_WIRE_PERSISTENT;
+    bad |= (scope ^ HDS1_SCOPE_WIRE_PERSISTENT) & (scope ^ HDS1_SCOPE_WIRE_SESSION); /* known scope */
     bad |= (unsigned)blob[15];
-    if (hds_maes_init(&ctx, &engine->dom, engine->dom.e_mac, HDS_DOMAIN_MAC_KEY_LEN) == 0) {
+    if (hds_maes_init(&ctx, &engine->dom, mac_e, HDS_DOMAIN_MAC_KEY_LEN) == 0) {
         rc = hds_cmacm_verify(&ctx, blob, body_len, blob + body_len, HDS_CMAC_TAG_LEN);
     }
     wipe(&ctx, sizeof ctx);
+    wipe(tag, sizeof tag);
+    wipe(mac_e, sizeof mac_e);
     if (rc < 0) return HDS_ERR_INTERNAL;
     bad |= (unsigned)(rc != 0);
     if (bad != 0) return HDS_ERR_INVALID_BLOB;
@@ -344,11 +375,17 @@ HDS_Result HDS_Key_Export(HDS_Engine *engine, HDS_KeyRef key, uint32_t scope, ui
                           size_t *out_len) {
     const hds_slot *s = NULL;
     hds_maes_ctx ctx;
-    uint8_t buf[HDS1_LEN_256];
+    uint8_t buf[HDS1_LEN_256], tag[HDS_DOMAIN_TAG_LEN], mac_e[HDS_DOMAIN_MAC_KEY_LEN];
     size_t body_len, need;
     HDS_Result res;
+    unsigned wire;
 
-    if (engine == NULL || out == NULL || out_len == NULL || scope != HDS_SCOPE_PERSISTENT) {
+    if (engine == NULL || out == NULL || out_len == NULL) return HDS_ERR_ARG;
+    if (scope == HDS_SCOPE_PERSISTENT) {
+        wire = HDS1_SCOPE_WIRE_PERSISTENT;
+    } else if (scope == HDS_SCOPE_SESSION) {
+        wire = HDS1_SCOPE_WIRE_SESSION;
+    } else {
         return HDS_ERR_ARG;
     }
     res = hds_engine_acquire(engine, key, HDS_USAGE_EXPORT, &s);
@@ -357,17 +394,21 @@ HDS_Result HDS_Key_Export(HDS_Engine *engine, HDS_KeyRef key, uint32_t scope, ui
     need = body_len + HDS_CMAC_TAG_LEN;
     if (*out_len < need) return HDS_ERR_ARG;
 
-    hds1_header(&engine->dom, s, buf);
-    memcpy(buf + HDS1_HDR_LEN, s->e, s->key_len); /* ê as-is: never decoded or re-encoded */
     res = HDS_ERR_INTERNAL;
-    if (hds_maes_init(&ctx, &engine->dom, engine->dom.e_mac, HDS_DOMAIN_MAC_KEY_LEN) == 0 &&
-        hds_cmacm_generate(&ctx, buf, body_len, buf + body_len) == 0) {
-        memcpy(out, buf, need);
-        *out_len = need;
-        res = HDS_OK;
+    if (scope_keys(&engine->dom, wire, tag, mac_e) == 0) {
+        hds1_header(tag, wire, s, buf);
+        memcpy(buf + HDS1_HDR_LEN, s->e, s->key_len); /* ê as-is: never decoded or re-encoded */
+        if (hds_maes_init(&ctx, &engine->dom, mac_e, HDS_DOMAIN_MAC_KEY_LEN) == 0 &&
+            hds_cmacm_generate(&ctx, buf, body_len, buf + body_len) == 0) {
+            memcpy(out, buf, need);
+            *out_len = need;
+            res = HDS_OK;
+        }
     }
     wipe(&ctx, sizeof ctx);
     wipe(buf, sizeof buf);
+    wipe(tag, sizeof tag);
+    wipe(mac_e, sizeof mac_e);
     return res;
 }
 
