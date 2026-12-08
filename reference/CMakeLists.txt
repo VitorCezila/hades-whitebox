@@ -60,8 +60,15 @@ foreach(_pin
   endif()
 endforeach()
 
-add_library(hades_aes_ref STATIC src/aes_ref.c src/kw_ref.c src/cmac_ref.c src/gcm_ref.c)
+add_library(hades_aes_ref STATIC src/aes_ref.c src/kw_ref.c src/cmac_ref.c src/gcm_ref.c
+            src/sha256_ref.c src/hmac_ref.c src/kdf_ref.c)
 target_include_directories(hades_aes_ref PUBLIC include)
+
+# Reference SHA-256 / HMAC-SHA-256 / SP 800-108 KDF vs FIPS 180-4 examples, CAVP SHA256*,
+# HMAC [L=32], RFC 4231, KDFCTR HMAC_SHA256 BEFORE_FIXED (docs/android.md §10 row 3.2).
+add_executable(sha_kat test/sha_kat.c test/sha2_vectors.c test/rsp_reader.c)
+target_include_directories(sha_kat PRIVATE test)
+target_link_libraries(sha_kat PRIVATE hades_aes_ref)
 
 add_executable(fips197_kat test/kat_main.c)
 target_link_libraries(fips197_kat PRIVATE hades_aes_ref)
@@ -86,6 +93,50 @@ add_test(NAME fips197_kat COMMAND fips197_kat ${CMAKE_CURRENT_SOURCE_DIR}/vector
 add_test(NAME kw_kat COMMAND kw_kat ${CMAKE_CURRENT_SOURCE_DIR}/vectors)
 add_test(NAME cmac_kat COMMAND cmac_kat ${CMAKE_CURRENT_SOURCE_DIR}/vectors)
 add_test(NAME gcm_kat COMMAND gcm_kat ${CMAKE_CURRENT_SOURCE_DIR}/vectors)
+add_test(NAME sha_kat COMMAND sha_kat ${CMAKE_CURRENT_SOURCE_DIR}/vectors)
+
+# SHA-256 / HMAC / KDF negative controls (build-dir copies; the vendored files are never touched).
+# One expected byte is flipped in each file and each runner must report exactly that divergence:
+#  - SHA256ShortMsg Len = 8: MD 28.. -> 38..;
+#  - HMAC.rsp [L=32] Count 0: Mac 05.. -> 15..;
+#  - KDFCTR_gen.rsp HMAC_SHA256 BEFORE_FIXED RLEN=32 COUNT=0: KO 10.. -> 20..
+set(_sha_corrupt_dir ${CMAKE_CURRENT_BINARY_DIR}/sha_vectors_corrupted)
+file(COPY ${CMAKE_CURRENT_SOURCE_DIR}/vectors/SHA256ShortMsg.rsp
+          ${CMAKE_CURRENT_SOURCE_DIR}/vectors/SHA256LongMsg.rsp
+          ${CMAKE_CURRENT_SOURCE_DIR}/vectors/SHA256Monte.rsp
+          ${CMAKE_CURRENT_SOURCE_DIR}/vectors/HMAC.rsp
+          ${CMAKE_CURRENT_SOURCE_DIR}/vectors/KDFCTR_gen.rsp
+     DESTINATION ${_sha_corrupt_dir})
+foreach(_ctl
+    "SHA256ShortMsg.rsp|MD = 28969cdfa74a12c82f3bad960b0b000aca2ac329deea5c2328ebc6f2ba9802c1|MD = 38969cdfa74a12c82f3bad960b0b000aca2ac329deea5c2328ebc6f2ba9802c1"
+    "HMAC.rsp|Mac = 05d1243e6465ed9620c9aec1c351a186|Mac = 15d1243e6465ed9620c9aec1c351a186"
+    "KDFCTR_gen.rsp|KO = 10621342bfb0fd40046c0e29f2cfdbf0|KO = 20621342bfb0fd40046c0e29f2cfdbf0")
+  string(REPLACE "|" ";" _ctl "${_ctl}")
+  list(GET _ctl 0 _cf)
+  list(GET _ctl 1 _cold)
+  list(GET _ctl 2 _cnew)
+  file(READ ${_sha_corrupt_dir}/${_cf} _ctext)
+  string(REPLACE "${_cold}" "${_cnew}" _ctext_bad "${_ctext}")
+  if(_ctext_bad STREQUAL _ctext)
+    message(FATAL_ERROR "negative control: target vector not found in ${_cf}")
+  endif()
+  file(WRITE ${_sha_corrupt_dir}/${_cf} "${_ctext_bad}")
+endforeach()
+add_test(NAME sha_kat_detects_corrupt_digest COMMAND sha_kat ${_sha_corrupt_dir})
+set_tests_properties(sha_kat_detects_corrupt_digest PROPERTIES
+  PASS_REGULAR_EXPRESSION
+  "SHA256ShortMsg\\.rsp Len=8: first diverging byte: index 0 \\(expected 38, actual 28\\)"
+  FAIL_REGULAR_EXPRESSION "AddressSanitizer|UndefinedBehaviorSanitizer|runtime error:|FATAL")
+add_test(NAME sha_kat_detects_corrupt_hmac COMMAND sha_kat ${_sha_corrupt_dir})
+set_tests_properties(sha_kat_detects_corrupt_hmac PROPERTIES
+  PASS_REGULAR_EXPRESSION
+  "HMAC\\.rsp \\[L=32\\] Count=0 Klen=40 Tlen=16: first diverging byte: index 0 \\(expected 15, actual 05\\)"
+  FAIL_REGULAR_EXPRESSION "AddressSanitizer|UndefinedBehaviorSanitizer|runtime error:|FATAL")
+add_test(NAME sha_kat_detects_corrupt_kdf COMMAND sha_kat ${_sha_corrupt_dir})
+set_tests_properties(sha_kat_detects_corrupt_kdf PROPERTIES
+  PASS_REGULAR_EXPRESSION
+  "RLEN=32\\] COUNT=0 L=128: first diverging byte: index 0 \\(expected 20, actual 10\\)"
+  FAIL_REGULAR_EXPRESSION "AddressSanitizer|UndefinedBehaviorSanitizer|runtime error:|FATAL")
 
 # GCM negative controls (build-dir copies; the vendored files are never touched):
 #  - gcmEncryptExtIV128 first group, Count 0: Tag 25.. -> 35..; the runner must report it;
