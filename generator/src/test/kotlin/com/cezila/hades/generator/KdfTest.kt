@@ -78,16 +78,22 @@ class KdfTest {
         assertEquals("KDFCTR_gen.rsp records", 4800, total)
         assertEquals("HMAC_SHA256 BEFORE_FIXED RLEN=32 cases", 40, recs.size)
         assertEquals(setOf(128, 160, 256, 320), recs.map { it.lBits }.toSet())
-        for (r in recs) {
-            assertArrayEquals("COUNT=${r.count} L=${r.lBits}", r.ko, Kdf.ctr(r.ki, r.fixed, r.ko.size))
-        }
+        assertEquals("mismatching CAVP cases", emptyList<String>(), mismatches(recs))
     }
 
+    /** The comparison the CAVP test uses: the COUNT/L of every record whose KO Kdf.ctr does not reproduce. */
+    private fun mismatches(recs: List<Rec>): List<String> =
+        recs.filterNot { Kdf.ctr(it.ki, it.fixed, it.ko.size).contentEquals(it.ko) }.map { "COUNT=${it.count} L=${it.lBits}" }
+
+    /** Negative control: the same record set with one KO byte flipped (COUNT=0, KO 10.. -> 20..) must
+     *  make the CAVP comparison report exactly that record. */
     @Test
     fun negativeControlFlippedKoIsCaught() {
-        val r = records().first.first()
-        val bad = r.ko.copyOf().also { it[0] = (it[0].toInt() xor 0x10).toByte() }
-        assertFalse(bad.contentEquals(Kdf.ctr(r.ki, r.fixed, r.ko.size)))
+        val recs = records().first
+        val first = recs.first()
+        assertEquals(0x10, first.ko[0].toInt() and 0xff)
+        val corrupted = listOf(Rec(first.count, first.lBits, first.ki, first.fixed, first.ko.copyOf().also { it[0] = 0x20 })) + recs.drop(1)
+        assertEquals(listOf("COUNT=0 L=128"), mismatches(corrupted))
     }
 
     @Test

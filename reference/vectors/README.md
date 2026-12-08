@@ -141,7 +141,10 @@ Copied **verbatim and unmodified** (CRLF line endings preserved) from the NIST C
 
 ## RFC 4231 (HMAC-SHA-256 test cases 1–7)
 
-Transcribed with section citations into `reference/test/hmac_kat.c` and `runtime/test/sha_test.c`.
+Transcribed with section citations into `reference/test/sha2_vectors.c` (run by both
+`reference/test/sha_kat.c` and `runtime/test/sha_test.c`) and
+`generator/src/test/kotlin/.../KdfTest.kt` (against the JDK's HmacSHA256). The FIPS 180-4 example
+digests ("abc", the 448-bit message) are transcribed into the same `sha2_vectors.c`.
 Source: <https://www.rfc-editor.org/rfc/rfc4231> §4.2–§4.8.
 
 ## SP 800-38B Appendix D (CMAC examples)
