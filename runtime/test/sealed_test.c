@@ -15,7 +15,9 @@
  *                   exactly the public API (plus linker-defined ones)
  *   T4 (hooks lib)  each KAT corrupted → init HDS_OK, unwrap and import HDS_ERR_INVALID_BLOB, nothing else
  *   T5 (shipped)    tamper sweep: 1 byte flipped at N uniform offsets of the non-writable PT_LOADs;
- *                   each flip in a forked child (20 s alarm, output discarded). Tiered rules
+ *                   each flip in a forked child (20 s alarm, address space capped at its size at
+ *                   fork + 1 GiB, files at 64 MiB, output discarded; the parent removes the
+ *                   tampered copy and reports the largest child RSS). Tiered rules
  *                   (android.md row 3.5 amendment, 2026-12-08):
  *                     every class: no WORKING key (an unwrap or import whose key decrypts the case)
  *                     data (.rodata, .eh_frame*, bytes outside any section past the phdrs):
@@ -42,6 +44,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
+#include <sys/resource.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -380,16 +383,42 @@ static const uint8_t *sweep_override = NULL; /* --override-control */
 static char sweep_dir[1024] = ".";            /* tampered copies go next to the library (not /tmp: noexec) */
 static int quiet_children = 1;                /* --flip: keep the child's output for diagnosis */
 
-static int run_flip(const elf_file *ef, size_t off, uint8_t x) {
+/*
+ * Bounds a sweep child so that one tampered library can't starve the host (a runner OOM takes the
+ * whole CI job down with no log). The address-space cap is relative: ASan has already reserved its
+ * shadow and allocator space before the fork, and RLIMIT_AS only refuses GROWTH beyond the limit.
+ * A child that tries to grow by more than 1 GiB fails its allocation, and ASan aborts: CRASH.
+ */
+#define CHILD_AS_HEADROOM (1024ull * 1024 * 1024)
+#define CHILD_FSIZE_LIMIT (64ull * 1024 * 1024)
+
+static void limit_child(void) {
+    struct rlimit rl;
+    unsigned long long pages = 0;
+    FILE *f = fopen("/proc/self/statm", "r");
+    if (f != NULL) {
+        if (fscanf(f, "%llu", &pages) != 1) pages = 0;
+        fclose(f);
+    }
+    if (pages == 0) _exit(100 + LOADFAIL); /* never run a tampered library unbounded */
+    rl.rlim_cur = rl.rlim_max = (rlim_t)(pages * (unsigned long long)sysconf(_SC_PAGESIZE) + CHILD_AS_HEADROOM);
+    if (setrlimit(RLIMIT_AS, &rl) != 0) _exit(100 + LOADFAIL);
+    rl.rlim_cur = rl.rlim_max = (rlim_t)CHILD_FSIZE_LIMIT;
+    if (setrlimit(RLIMIT_FSIZE, &rl) != 0) _exit(100 + LOADFAIL);
+}
+
+/* One flip in a bounded child. *rss_kb (if not NULL) receives the child's peak RSS in KiB. */
+static int run_flip(const elf_file *ef, size_t off, uint8_t x, long *rss_kb) {
     pid_t pid;
     int status;
+    struct rusage ru;
+    char path[1100];
     pid = fork();
     if (pid < 0) {
         printf("FATAL fork: %s\n", strerror(errno));
         exit(2);
     }
     if (pid == 0) {
-        char path[1100];
         lib_api a;
         int fd, out;
         if (quiet_children) {
@@ -399,9 +428,10 @@ static int run_flip(const elf_file *ef, size_t off, uint8_t x) {
                 dup2(devnull, 2);
             }
         }
-        snprintf(path, sizeof path, "%s/hds_sweep_XXXXXX", sweep_dir);
         alarm(20);
-        fd = mkstemp(path);
+        limit_child();
+        snprintf(path, sizeof path, "%s/hds_sweep_%ld", sweep_dir, (long)getpid());
+        fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0700);
         if (fd < 0) _exit(100 + LOADFAIL);
         ef->bytes[off] ^= x; /* the child's copy only */
         if (write(fd, ef->bytes, ef->len) != (ssize_t)ef->len) _exit(100 + LOADFAIL);
@@ -413,7 +443,12 @@ static int run_flip(const elf_file *ef, size_t off, uint8_t x) {
         out = classify(&a, sweep_case, sweep_env, sweep_env_len, sweep_hds1, sweep_hds1_len);
         _exit(100 + out);
     }
-    if (waitpid(pid, &status, 0) != pid) return CRASH;
+    memset(&ru, 0, sizeof ru);
+    if (wait4(pid, &status, 0, &ru) != pid) return CRASH;
+    /* The child unlinks its copy after dlopen; one that crashed or timed out before that can't. */
+    snprintf(path, sizeof path, "%s/hds_sweep_%ld", sweep_dir, (long)pid);
+    unlink(path);
+    if (rss_kb != NULL) *rss_kb = ru.ru_maxrss;
     if (WIFSIGNALED(status)) return WTERMSIG(status) == SIGALRM ? TIMEOUT : CRASH;
     if (WIFEXITED(status) && WEXITSTATUS(status) >= 100 && WEXITSTATUS(status) < 100 + N_OUTCOMES) {
         return WEXITSTATUS(status) - 100;
@@ -432,9 +467,12 @@ static unsigned sweep(const char *label, const char *path, unsigned flips) {
     uint8_t *xs = (uint8_t *)malloc(flips);
     unsigned char *res = (unsigned char *)mmap(NULL, flips, PROT_READ | PROT_WRITE,
                                                MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+    long *rss = (long *)mmap(NULL, flips * sizeof(long), PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+    long rss_max = 0;
+    unsigned rss_at = 0;
     unsigned hist[N_CLASSES][N_OUTCOMES], strict_bad = 0, working = 0;
     uint64_t st = sweep_seed;
-    if (offs == NULL || xs == NULL || res == MAP_FAILED) exit(2);
+    if (offs == NULL || xs == NULL || res == MAP_FAILED || rss == MAP_FAILED) exit(2);
     elf_load(&ef, path);
     for (i = 0; i < flips; i++) {
         offs[i] = nth_offset(&ef, (size_t)(splitmix64(&st) % ef.span));
@@ -445,7 +483,7 @@ static unsigned sweep(const char *label, const char *path, unsigned flips) {
         pid_t pid = fork();
         if (pid < 0) exit(2);
         if (pid == 0) {
-            for (i = w; i < flips; i += workers) res[i] = (unsigned char)run_flip(&ef, offs[i], xs[i]);
+            for (i = w; i < flips; i += workers) res[i] = (unsigned char)run_flip(&ef, offs[i], xs[i], &rss[i]);
             _exit(0);
         }
     }
@@ -472,6 +510,14 @@ static unsigned sweep(const char *label, const char *path, unsigned flips) {
         printf("  %-6s %4u flips:", CLASS[k], tot);
         for (o = 0; o < N_OUTCOMES; o++) printf(" %s %u%s", OUTCOME[o], hist[k][o], o + 1 < N_OUTCOMES ? "," : "\n");
     }
+    for (i = 0; i < flips; i++) {
+        if (rss[i] > rss_max) {
+            rss_max = rss[i];
+            rss_at = i;
+        }
+    }
+    printf("%s: largest child peak RSS %ld KiB (flip %u at 0x%zx, %s)\n", label, rss_max, rss_at, offs[rss_at],
+           OUTCOME[res[rss_at] < N_OUTCOMES ? res[rss_at] : CRASH]);
     printf("%s: working keys under tamper: %u; data-class flips not silent: %u\n", label, working, strict_bad);
     if (sweep_override == NULL) {
         if (working != 0) fail("T5: a tampered library yielded a working key");
@@ -479,6 +525,7 @@ static unsigned sweep(const char *label, const char *path, unsigned flips) {
         if (hist[CLS_DATA][SILENT] == 0) fail("T5: no data-class flip sampled");
     }
     munmap(res, flips);
+    munmap(rss, flips * sizeof(long));
     free(offs);
     free(xs);
     free(ef.bytes);
@@ -759,7 +806,7 @@ int main(int argc, char **argv) {
         int o;
         elf_load(&ef, shipped);
         quiet_children = 0;
-        o = run_flip(&ef, (size_t)single_flip, 0x01);
+        o = run_flip(&ef, (size_t)single_flip, 0x01, NULL);
         printf("single flip at 0x%lx (%s, %s): %s\n", single_flip, CLASS[class_of(&ef, (size_t)single_flip, &sec)],
                sec, OUTCOME[o]);
     } else {
