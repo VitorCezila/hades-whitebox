@@ -498,8 +498,8 @@ int main(int argc, char **argv) {
         return 1;
     }
     fclose(f);
-    if (HDS_Engine_Init(&eng, blob, HDS_ROOT_BLOB_LEN, domain, sizeof domain) != HDS_OK) {
-        printf("FATAL: HDS_Engine_Init\n");
+    if (hds_engine_init_explicit(&eng, blob, HDS_ROOT_BLOB_LEN, domain, sizeof domain) != HDS_OK) {
+        printf("FATAL: hds_engine_init_explicit\n");
         free(blob);
         return 1;
     }

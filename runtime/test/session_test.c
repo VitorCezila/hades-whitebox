@@ -121,8 +121,8 @@ static int load_engines(const char *dir, int n) {
             fclose(f);
         }
         if (roots[s] == NULL || got != sizeof raw || hds_domain_load(&doms[s], raw, got) != 0 ||
-            HDS_Engine_Init(&eng_a[s], roots[s], HDS_ROOT_BLOB_LEN, raw, got) != HDS_OK ||
-            HDS_Engine_Init(&eng_b[s], roots[s], HDS_ROOT_BLOB_LEN, raw, got) != HDS_OK) {
+            hds_engine_init_explicit(&eng_a[s], roots[s], HDS_ROOT_BLOB_LEN, raw, got) != HDS_OK ||
+            hds_engine_init_explicit(&eng_b[s], roots[s], HDS_ROOT_BLOB_LEN, raw, got) != HDS_OK) {
             return -1;
         }
     }

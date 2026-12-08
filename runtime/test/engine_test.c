@@ -154,9 +154,9 @@ static HDS_Engine *engine_for(const char *diff_dir, const entry *e, int dseed, u
     HDS_Engine *eng = NULL;
     *blob = read_blob(diff_dir, e->file);
     if (*blob == NULL) return NULL;
-    if (HDS_Engine_Init(&eng, *blob, HDS_ROOT_BLOB_LEN, domain_raw[dseed - 1],
+    if (hds_engine_init_explicit(&eng, *blob, HDS_ROOT_BLOB_LEN, domain_raw[dseed - 1],
                         HDS_DOMAIN_FILE_LEN) != HDS_OK || eng == NULL) {
-        printf("%s: HDS_Engine_Init rejected a stage C root\n", e->file);
+        printf("%s: hds_engine_init_explicit rejected a stage C root\n", e->file);
         free(*blob);
         *blob = NULL;
         return NULL;
@@ -534,20 +534,20 @@ static void test_args(const char *dir, const char *diff_dir, const entry *keys) 
     memcpy(dom_bad, dom, sizeof dom_bad);
     dom_bad[HDS_DOMAIN_HEADER_LEN] ^= 0x01; /* A_0 row 0: A·A⁻¹ ≠ I */
 
-    if (HDS_Engine_Init(NULL, root, HDS_ROOT_BLOB_LEN, dom, HDS_DOMAIN_FILE_LEN) != HDS_ERR_ARG) ok = 0;
-    if (HDS_Engine_Init(&eng, NULL, HDS_ROOT_BLOB_LEN, dom, HDS_DOMAIN_FILE_LEN) != HDS_ERR_ARG || eng) ok = 0;
-    if (HDS_Engine_Init(&eng, root, HDS_ROOT_BLOB_LEN, NULL, 0) != HDS_ERR_ARG || eng) ok = 0;
-    if (HDS_Engine_Init(&eng, stage_a, HDS_ROOT_BLOB_LEN, dom, HDS_DOMAIN_FILE_LEN) != HDS_ERR_INTERNAL || eng) {
+    if (hds_engine_init_explicit(NULL, root, HDS_ROOT_BLOB_LEN, dom, HDS_DOMAIN_FILE_LEN) != HDS_ERR_ARG) ok = 0;
+    if (hds_engine_init_explicit(&eng, NULL, HDS_ROOT_BLOB_LEN, dom, HDS_DOMAIN_FILE_LEN) != HDS_ERR_ARG || eng) ok = 0;
+    if (hds_engine_init_explicit(&eng, root, HDS_ROOT_BLOB_LEN, NULL, 0) != HDS_ERR_ARG || eng) ok = 0;
+    if (hds_engine_init_explicit(&eng, stage_a, HDS_ROOT_BLOB_LEN, dom, HDS_DOMAIN_FILE_LEN) != HDS_ERR_INTERNAL || eng) {
         printf("T5: stage A root accepted by the engine\n");
         ok = 0;
     }
-    if (HDS_Engine_Init(&eng, v1, HDS_ROOT_BLOB_LEN, dom, HDS_DOMAIN_FILE_LEN) != HDS_ERR_INTERNAL || eng) {
+    if (hds_engine_init_explicit(&eng, v1, HDS_ROOT_BLOB_LEN, dom, HDS_DOMAIN_FILE_LEN) != HDS_ERR_INTERNAL || eng) {
         printf("T5: v1 root accepted by the engine\n");
         ok = 0;
     }
-    if (HDS_Engine_Init(&eng, root, HDS_ROOT_BLOB_LEN - 1, dom, HDS_DOMAIN_FILE_LEN) != HDS_ERR_INTERNAL ||
-        HDS_Engine_Init(&eng, root, HDS_ROOT_BLOB_LEN, dom, HDS_DOMAIN_FILE_LEN - 1) != HDS_ERR_INTERNAL ||
-        HDS_Engine_Init(&eng, root, HDS_ROOT_BLOB_LEN, dom_bad, HDS_DOMAIN_FILE_LEN) != HDS_ERR_INTERNAL || eng) {
+    if (hds_engine_init_explicit(&eng, root, HDS_ROOT_BLOB_LEN - 1, dom, HDS_DOMAIN_FILE_LEN) != HDS_ERR_INTERNAL ||
+        hds_engine_init_explicit(&eng, root, HDS_ROOT_BLOB_LEN, dom, HDS_DOMAIN_FILE_LEN - 1) != HDS_ERR_INTERNAL ||
+        hds_engine_init_explicit(&eng, root, HDS_ROOT_BLOB_LEN, dom_bad, HDS_DOMAIN_FILE_LEN) != HDS_ERR_INTERNAL || eng) {
         printf("T5: truncated root/E or malformed E accepted\n");
         ok = 0;
     }
@@ -565,18 +565,18 @@ static void test_args(const char *dir, const char *diff_dir, const entry *keys) 
         if (n != 152u) {
             printf("T5: cannot read %s as a 152-byte HDSE v1\n", path);
             ok = 0;
-        } else if (HDS_Engine_Init(&eng, root, HDS_ROOT_BLOB_LEN, hv1, n) != HDS_ERR_INTERNAL || eng) {
+        } else if (hds_engine_init_explicit(&eng, root, HDS_ROOT_BLOB_LEN, hv1, n) != HDS_ERR_INTERNAL || eng) {
             printf("T5: HDSE v1 accepted by the engine\n");
             ok = 0;
         }
         memcpy(hv1, dom, sizeof hv1);
         hv1[4] = 1u; /* a v2 body labelled v1 */
-        if (HDS_Engine_Init(&eng, root, HDS_ROOT_BLOB_LEN, hv1, sizeof hv1) != HDS_ERR_INTERNAL || eng) {
+        if (hds_engine_init_explicit(&eng, root, HDS_ROOT_BLOB_LEN, hv1, sizeof hv1) != HDS_ERR_INTERNAL || eng) {
             printf("T5: HDSE with version 1 accepted by the engine\n");
             ok = 0;
         }
     }
-    if (HDS_Engine_Init(&eng, root, HDS_ROOT_BLOB_LEN, dom, HDS_DOMAIN_FILE_LEN) != HDS_OK || !eng) {
+    if (hds_engine_init_explicit(&eng, root, HDS_ROOT_BLOB_LEN, dom, HDS_DOMAIN_FILE_LEN) != HDS_OK || !eng) {
         printf("T5: valid init failed\n");
         ok = 0;
     } else {

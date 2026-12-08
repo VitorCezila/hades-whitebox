@@ -15,7 +15,9 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "hds_domain.h"
 #include "hds_engine.h"
+#include "hds_root.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -37,6 +39,26 @@ typedef struct {
 
 /* SP 800-38D §8.3: at most 2³² RBG-based IV invocations per key; enforced per slot (android §7). */
 #define HDS_GCM_MAX_INVOCATIONS (((uint64_t)1) << 32)
+
+/*
+ * The Phase 2 init, with the root and domain given by the caller. Internal: used by the host test
+ * builds (hades_runtime / hades_runtime_testhooks), never exported from the sealed library, whose
+ * only init is the argument-free HDS_Engine_Init (docs/android.md §4).
+ *
+ * Creates an engine over a root blob (HDSR v2, stage C only) and the HDSE v2 file of the same data
+ * seed (E, HDS1 app tag, ê_mac). The root is zero-copy: `root_blob` must outlive the engine. E is
+ * copied. Returns HDS_OK, HDS_ERR_ARG (NULL pointer) or HDS_ERR_INTERNAL (malformed or non-stage-C
+ * root, malformed E, allocation failure); *engine is NULL on failure.
+ */
+HDS_Result hds_engine_init_explicit(HDS_Engine **engine, const uint8_t *root_blob, size_t root_len,
+                                    const uint8_t *domain, size_t domain_len);
+
+/*
+ * Creates an engine over an already bound root and a domain, with NO validation (the sealed path,
+ * docs/android.md §4: a rejection there would be the compare the seal removes). The root must
+ * outlive the engine; dom is copied. Returns HDS_OK, HDS_ERR_ARG or HDS_ERR_INTERNAL (allocation).
+ */
+HDS_Result hds_engine_init_bound(HDS_Engine **engine, const hds_root *root, const hds_domain *dom);
 
 /*
  * Resolves `ref` and checks that the key carries every bit of `required` (nonzero, within

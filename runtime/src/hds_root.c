@@ -30,7 +30,8 @@
 #error "table layout does not add up to the body length"
 #endif
 
-/* InvShiftRows source index, chow-math §2: src(r + 4c) = r + 4((c - r) mod 4). */
+/* InvShiftRows source index, chow-math §2: src(r + 4c) = r + 4((c - r) mod 4). Read as SRC[j] & 15:
+ * the table sits in .rodata, and a tampered entry must not index outside s (android.md §4). */
 static const uint8_t SRC[16] = {0, 13, 10, 7, 4, 1, 14, 11, 8, 5, 2, 15, 12, 9, 6, 3};
 
 static uint32_t load_le32(const uint8_t *p) {
@@ -61,6 +62,11 @@ int hds_root_init(hds_root *root, const uint8_t *blob, size_t len) {
     root->body = blob + HDS_ROOT_HEADER_LEN;
     root->stage = blob[6];
     return 0;
+}
+
+void hds_root_bind_unchecked(hds_root *root, const uint8_t *body) {
+    root->body = body;
+    root->stage = HDS_ROOT_STAGE_C;
 }
 
 /*
@@ -103,7 +109,7 @@ void hds_root_decrypt_block(const hds_root *root, const uint8_t in[HDS_ROOT_BLOC
             uint32_t u, v;
             for (r = 0; r < 4u; r++) {
                 j = r + 4u * c;
-                a[r] = load_le32(tyi + 4u * (256u * j + s[SRC[j]]));
+                a[r] = load_le32(tyi + 4u * (256u * j + s[SRC[j] & 15u]));
             }
             u = xor_tree(x1, c, a);
             for (t = 0; t < 4u; t++) {
@@ -116,7 +122,7 @@ void hds_root_decrypt_block(const hds_root *root, const uint8_t in[HDS_ROOT_BLOC
     }
     {
         const uint8_t *t10 = root->body + OFF_T10;
-        for (j = 0; j < 16u; j++) next[j] = t10[256u * j + s[SRC[j]]];
+        for (j = 0; j < 16u; j++) next[j] = t10[256u * j + s[SRC[j] & 15u]];
     }
     memcpy(out, next, 16); /* `out` written last, so in/out may alias */
 

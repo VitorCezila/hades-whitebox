@@ -180,7 +180,7 @@ static int load_engines(const char *dir) {
             fclose(f);
         }
         if (roots[s] == NULL || n != sizeof raw || hds_domain_load(&doms[s], raw, n) != 0 ||
-            HDS_Engine_Init(&engs[s], roots[s], HDS_ROOT_BLOB_LEN, raw, n) != HDS_OK) {
+            hds_engine_init_explicit(&engs[s], roots[s], HDS_ROOT_BLOB_LEN, raw, n) != HDS_OK) {
             return -1;
         }
     }

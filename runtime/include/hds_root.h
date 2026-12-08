@@ -48,6 +48,13 @@ typedef struct {
  */
 int hds_root_init(hds_root *root, const uint8_t *blob, size_t len);
 
+/*
+ * The sealed path (docs/android.md §4): binds `root` to a stage C body of HDS_ROOT_BODY_LEN bytes
+ * with no header check, so a tampered header cannot turn into an early, distinct failure. The
+ * generator guarantees stage C for the embedded array; the self-check covers its bytes.
+ */
+void hds_root_bind_unchecked(hds_root *root, const uint8_t *body);
+
 /* One block through Root' (bytes 8..15 of `in` and `out` under Ê). `in` and `out` may alias. */
 void hds_root_decrypt_block(const hds_root *root, const uint8_t in[HDS_ROOT_BLOCK],
                             uint8_t out[HDS_ROOT_BLOCK]);

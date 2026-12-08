@@ -152,23 +152,37 @@ static hds_slot *resolve(HDS_Engine *engine, HDS_KeyRef ref) {
 static HDS_Result acquire_slot(HDS_Engine *engine, HDS_KeyRef ref, uint32_t required,
                                hds_slot **slot);
 
-HDS_Result HDS_Engine_Init(HDS_Engine **engine, const uint8_t *root_blob, size_t root_len,
-                           const uint8_t *domain, size_t domain_len) {
+HDS_Result hds_engine_init_bound(HDS_Engine **engine, const hds_root *root, const hds_domain *dom) {
     HDS_Engine *e;
     unsigned i;
     if (engine == NULL) return HDS_ERR_ARG;
     *engine = NULL;
-    if (root_blob == NULL || domain == NULL) return HDS_ERR_ARG;
+    if (root == NULL || dom == NULL) return HDS_ERR_ARG;
     e = (HDS_Engine *)calloc(1, sizeof *e);
     if (e == NULL) return HDS_ERR_INTERNAL;
-    if (hds_root_init(&e->root, root_blob, root_len) != 0 || e->root.stage != HDS_ROOT_STAGE_C ||
-        hds_domain_load(&e->dom, domain, domain_len) != 0) {
-        HDS_Engine_Free(e);
-        return HDS_ERR_INTERNAL;
-    }
+    e->root = *root;
+    e->dom = *dom;
     for (i = 0; i < HDS_MAX_KEYS; i++) e->slots[i].generation = 1;
     *engine = e;
     return HDS_OK;
+}
+
+HDS_Result hds_engine_init_explicit(HDS_Engine **engine, const uint8_t *root_blob, size_t root_len,
+                                    const uint8_t *domain, size_t domain_len) {
+    hds_root root;
+    hds_domain dom;
+    HDS_Result res;
+    if (engine == NULL) return HDS_ERR_ARG;
+    *engine = NULL;
+    if (root_blob == NULL || domain == NULL) return HDS_ERR_ARG;
+    if (hds_root_init(&root, root_blob, root_len) != 0 || root.stage != HDS_ROOT_STAGE_C ||
+        hds_domain_load(&dom, domain, domain_len) != 0) {
+        wipe(&dom, sizeof dom);
+        return HDS_ERR_INTERNAL;
+    }
+    res = hds_engine_init_bound(engine, &root, &dom);
+    wipe(&dom, sizeof dom);
+    return res;
 }
 
 void HDS_Engine_Free(HDS_Engine *engine) {

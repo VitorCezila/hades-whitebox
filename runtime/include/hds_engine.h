@@ -43,18 +43,35 @@ typedef uint32_t HDS_KeyRef;
 #define HDS_MAX_KEYS 64
 
 /*
- * Creates an engine over a root blob (HDSR v2, stage C only) and the HDSE v2 file of the same data
- * seed (E, HDS1 app tag, ê_mac). The root is zero-copy: `root_blob` must outlive the engine. E is
- * copied. Returns HDS_OK, HDS_ERR_ARG (NULL pointer) or HDS_ERR_INTERNAL (malformed or non-stage-C
- * root, malformed E, allocation failure); *engine is NULL on failure.
- *
- * Phase 3 replaces the arguments with the root and E embedded in the .so.
+ * HDS_API marks the public surface. Empty by default (static host library). The sealed host shared
+ * library (docs/android.md §4, step 3.5) builds with -fvisibility=hidden and HADES_EXPORT_API, so
+ * only these functions are exported. (The Android .so of step 3.6 exports JNI_OnLoad only.)
  */
-HDS_Result HDS_Engine_Init(HDS_Engine **engine, const uint8_t *root_blob, size_t root_len,
-                           const uint8_t *domain, size_t domain_len);
+#ifndef HDS_API
+#if defined(HADES_EXPORT_API) && (defined(__GNUC__) || defined(__clang__))
+#define HDS_API __attribute__((visibility("default")))
+#else
+#define HDS_API
+#endif
+#endif
+
+#ifdef HADES_EMBEDDED
+/*
+ * The shipped init (docs/android.md §4, §5). Takes no arguments: the root (HDSR v2, stage C) and
+ * the domain are embedded in the library. It runs the self-check on load (HMAC-SHA-256 over the
+ * library's non-writable segments, then the known-answer tests) and unmasks the sealed HDSE with a
+ * key derived from that result. There is no compare: a patched library or a failing KAT yields a
+ * garbage E, and every later operation then fails the way a bad input fails. Nothing here reports
+ * tampering.
+ *
+ * Returns HDS_OK, HDS_ERR_ARG (engine NULL) or HDS_ERR_INTERNAL (allocation failure); *engine is
+ * NULL on failure. The self-check never changes the result.
+ */
+HDS_API HDS_Result HDS_Engine_Init(HDS_Engine **engine);
+#endif
 
 /* Zeroizes every slot and E, then frees the engine. NULL is a no-op. */
-void HDS_Engine_Free(HDS_Engine *engine);
+HDS_API void HDS_Engine_Free(HDS_Engine *engine);
 
 /*
  * Model A (key-domain §7): `blob` = KW_K(H ‖ k), RFC 3394 under the root key, len 32 (AES-128)
@@ -64,7 +81,8 @@ void HDS_Engine_Free(HDS_Engine *engine);
  * Returns HDS_OK and writes *out; HDS_ERR_INVALID_BLOB (bad length, KW integrity failure or bad
  * H: no slot is created); HDS_ERR_TABLE_FULL; HDS_ERR_ARG. *out is written only on HDS_OK.
  */
-HDS_Result HDS_Key_Unwrap(HDS_Engine *engine, const uint8_t *blob, size_t len, HDS_KeyRef *out);
+HDS_API HDS_Result HDS_Key_Unwrap(HDS_Engine *engine, const uint8_t *blob, size_t len,
+                                  HDS_KeyRef *out);
 
 /*
  * Exports the key behind `key` wrapped under the key behind `kek` (key-domain §9.1):
@@ -79,8 +97,8 @@ HDS_Result HDS_Key_Unwrap(HDS_Engine *engine, const uint8_t *blob, size_t len, H
  * Returns HDS_OK; HDS_ERR_ARG (NULL, same ref, capacity); HDS_ERR_BAD_HANDLE; HDS_ERR_USAGE;
  * HDS_ERR_INTERNAL (RNG failure). out and *out_len are written only on HDS_OK.
  */
-HDS_Result HDS_Key_Wrap(HDS_Engine *engine, HDS_KeyRef key, HDS_KeyRef kek, uint8_t *out,
-                        size_t *out_len);
+HDS_API HDS_Result HDS_Key_Wrap(HDS_Engine *engine, HDS_KeyRef key, HDS_KeyRef kek, uint8_t *out,
+                                size_t *out_len);
 
 /*
  * Imports `blob` = KW_kek(H ‖ k) (len 32 or 48, the HDS_Key_Wrap format) under the key behind
@@ -92,8 +110,8 @@ HDS_Result HDS_Key_Wrap(HDS_Engine *engine, HDS_KeyRef key, HDS_KeyRef kek, uint
  * wrong KEK, or bad H: no slot is created); HDS_ERR_TABLE_FULL; HDS_ERR_BAD_HANDLE;
  * HDS_ERR_USAGE; HDS_ERR_ARG; HDS_ERR_INTERNAL (RNG failure). *out is written only on HDS_OK.
  */
-HDS_Result HDS_Key_UnwrapWith(HDS_Engine *engine, HDS_KeyRef kek, const uint8_t *blob, size_t len,
-                              HDS_KeyRef *out);
+HDS_API HDS_Result HDS_Key_UnwrapWith(HDS_Engine *engine, HDS_KeyRef kek, const uint8_t *blob,
+                                      size_t len, HDS_KeyRef *out);
 
 /* ---- HDS1 import / export, PERSISTENT and SESSION (key-domain §9.2, android.md §6) --------- */
 
@@ -115,7 +133,8 @@ HDS_Result HDS_Key_UnwrapWith(HDS_Engine *engine, HDS_KeyRef kek, const uint8_t 
  * Returns HDS_OK and writes *out; HDS_ERR_INVALID_BLOB (any check failed: no slot is created);
  * HDS_ERR_TABLE_FULL; HDS_ERR_ARG; HDS_ERR_INTERNAL (RNG failure). *out is written only on HDS_OK.
  */
-HDS_Result HDS_Key_Import(HDS_Engine *engine, const uint8_t *blob, size_t len, HDS_KeyRef *out);
+HDS_API HDS_Result HDS_Key_Import(HDS_Engine *engine, const uint8_t *blob, size_t len,
+                                  HDS_KeyRef *out);
 
 /*
  * Exports the key behind `key` as an HDS1 blob of this app (key-domain §9.2). `key` must carry
@@ -126,11 +145,11 @@ HDS_Result HDS_Key_Import(HDS_Engine *engine, const uint8_t *blob, size_t len, H
  * Returns HDS_OK; HDS_ERR_ARG (NULL, unknown scope, capacity); HDS_ERR_BAD_HANDLE; HDS_ERR_USAGE;
  * HDS_ERR_INTERNAL (RNG failure). out and *out_len are written only on HDS_OK.
  */
-HDS_Result HDS_Key_Export(HDS_Engine *engine, HDS_KeyRef key, uint32_t scope, uint8_t *out,
-                          size_t *out_len);
+HDS_API HDS_Result HDS_Key_Export(HDS_Engine *engine, HDS_KeyRef key, uint32_t scope, uint8_t *out,
+                                  size_t *out_len);
 
 /* Zeroizes the slot and invalidates every ref to it. Returns HDS_OK or HDS_ERR_BAD_HANDLE. */
-HDS_Result HDS_Key_Release(HDS_Engine *engine, HDS_KeyRef ref);
+HDS_API HDS_Result HDS_Key_Release(HDS_Engine *engine, HDS_KeyRef ref);
 
 /* ---- AES-GCM over a handle (key-domain §8, NIST SP 800-38D) -------------------------------- */
 
@@ -160,8 +179,8 @@ typedef struct {
  * HDS_ERR_USAGE (missing ENCRYPT, or the invocation cap; out zeroed); HDS_ERR_INTERNAL (RNG
  * failure; out zeroed).
  */
-HDS_Result HDS_Cipher_Encrypt(HDS_Engine *engine, HDS_KeyRef ref, HDS_CipherParams *params,
-                              const uint8_t *in, size_t len, uint8_t *out, size_t *out_len);
+HDS_API HDS_Result HDS_Cipher_Encrypt(HDS_Engine *engine, HDS_KeyRef ref, HDS_CipherParams *params,
+                                      const uint8_t *in, size_t len, uint8_t *out, size_t *out_len);
 
 /*
  * GCM-AD (§7.2) under the key behind `ref`, which must carry HDS_USAGE_DECRYPT.
@@ -172,8 +191,9 @@ HDS_Result HDS_Cipher_Encrypt(HDS_Engine *engine, HDS_KeyRef ref, HDS_CipherPara
  * Returns HDS_OK; HDS_ERR_AUTH (tag mismatch: out zeroed, *out_len untouched); HDS_ERR_ARG;
  * HDS_ERR_BAD_HANDLE; HDS_ERR_USAGE; HDS_ERR_INTERNAL (RNG failure; out zeroed).
  */
-HDS_Result HDS_Cipher_Decrypt(HDS_Engine *engine, HDS_KeyRef ref, const HDS_CipherParams *params,
-                              const uint8_t *in, size_t len, uint8_t *out, size_t *out_len);
+HDS_API HDS_Result HDS_Cipher_Decrypt(HDS_Engine *engine, HDS_KeyRef ref,
+                                      const HDS_CipherParams *params, const uint8_t *in, size_t len,
+                                      uint8_t *out, size_t *out_len);
 
 #ifdef __cplusplus
 }
