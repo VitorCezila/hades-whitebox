@@ -404,6 +404,7 @@ before hardening on purpose, so that each countermeasure has a before/after numb
 - `docs/chow-math.md` — the Phase 1 root's formulas.
 - `docs/key-domain.md` — the Phase 2 protected domain, handles and HDS1 blob.
 - `docs/android.md` — the Phase 3 plan: Gradle plugin, sealed self-check, `SESSION`, JNI, demo.
+- `docs/attacks.md` — the Phase 4 plan: attack targets, harness, metrics per layer.
 - Side-Channel Marvels (https://github.com/SideChannelMarvels) and the CHES WhibOx challenges
   (https://whibox.io/contests/).
 - NIST CMVP non-proprietary security policies (https://csrc.nist.gov/projects/cryptographic-module-validation-program)
