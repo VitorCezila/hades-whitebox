@@ -28,7 +28,8 @@ endif()
 
 # --- The runtime itself. Never links the reference oracle. ---
 set(_runtime_sources src/hds_root.c src/hds_kw.c src/hds_rng.c src/hds_domain.c src/hds_maes.c
-                     src/hds_gcm.c src/hds_kwm.c src/hds_cmacm.c src/hds_engine.c)
+                     src/hds_gcm.c src/hds_kwm.c src/hds_cmacm.c src/hds_engine.c
+                     src/hds_sha256.c)
 add_library(hades_runtime STATIC ${_runtime_sources})
 target_include_directories(hades_runtime PUBLIC include)
 if(WIN32)
@@ -63,7 +64,8 @@ endif()
 # linked into hades_runtime or any shipped artifact.
 set(_ref_dir ${CMAKE_CURRENT_SOURCE_DIR}/../reference)
 add_library(hades_test_aes_ref STATIC ${_ref_dir}/src/aes_ref.c ${_ref_dir}/src/kw_ref.c
-            ${_ref_dir}/src/gcm_ref.c ${_ref_dir}/src/cmac_ref.c ${_ref_dir}/test/kw_vectors.c)
+            ${_ref_dir}/src/gcm_ref.c ${_ref_dir}/src/cmac_ref.c ${_ref_dir}/test/kw_vectors.c
+            ${_ref_dir}/src/sha256_ref.c ${_ref_dir}/src/hmac_ref.c ${_ref_dir}/src/kdf_ref.c)
 target_include_directories(hades_test_aes_ref PUBLIC ${_ref_dir}/include ${_ref_dir}/test)
 
 # c1_stageC_seed1.c is the generator's --emit-c output (symbol hades_test_blob), linked in to
@@ -396,6 +398,43 @@ add_test(NAME hds1_detects_skipped_mac
 set_tests_properties(hds1_detects_skipped_mac PROPERTIES
   PASS_REGULAR_EXPRESSION "bit flips accepted: [1-9][0-9]*"
   FAIL_REGULAR_EXPRESSION "AddressSanitizer|UndefinedBehaviorSanitizer|runtime error:")
+
+# --- SHA-256 / HMAC-SHA-256 / SP 800-108 KDF for the self-check (docs/android.md §5, §10 row 3.2) ---
+
+# The same vector runners as reference/test/sha_kat.c (FIPS 180-4, CAVP SHA256*/HMAC/KDFCTR,
+# RFC 4231), plus the differential vs the reference SHA-256 / HMAC / KDF on pseudorandom inputs.
+add_executable(sha_test test/sha_test.c ${_ref_dir}/test/sha2_vectors.c ${_ref_dir}/test/rsp_reader.c)
+target_include_directories(sha_test PRIVATE ${_ref_dir}/test)
+target_link_libraries(sha_test PRIVATE hades_runtime hades_test_aes_ref)
+add_test(NAME sha_test COMMAND sha_test ${_ref_dir}/vectors)
+
+# Negative control: the first reference output of each differential family has one bit flipped;
+# the test must report each of those exact mismatches.
+add_test(NAME sha_detects_perturbed_reference COMMAND sha_test ${_ref_dir}/vectors --perturb-ref)
+set_tests_properties(sha_detects_perturbed_reference PROPERTIES
+  PASS_REGULAR_EXPRESSION
+  "differential SHA-256 case 0 \\(len [0-9]+\\): first diverging byte: index 0.*differential HMAC case 0 .*: first diverging byte: index 0.*differential KDF case 0 .*: first diverging byte: index 0.*differential raw KDF case 0 .*: first diverging byte: index 0"
+  FAIL_REGULAR_EXPRESSION "AddressSanitizer|UndefinedBehaviorSanitizer|runtime error:|FATAL")
+
+# Negative control: a build-dir copy of KDFCTR_gen.rsp with the RLEN=32 COUNT=0 KO flipped
+# (10.. -> 20..); the runtime must report that divergence. The vendored file is never touched.
+set(_sha_corrupt_dir ${CMAKE_CURRENT_BINARY_DIR}/sha_vectors_corrupted)
+file(COPY ${_ref_dir}/vectors/SHA256ShortMsg.rsp ${_ref_dir}/vectors/SHA256LongMsg.rsp
+          ${_ref_dir}/vectors/SHA256Monte.rsp ${_ref_dir}/vectors/HMAC.rsp
+          ${_ref_dir}/vectors/KDFCTR_gen.rsp
+     DESTINATION ${_sha_corrupt_dir})
+file(READ ${_sha_corrupt_dir}/KDFCTR_gen.rsp _kdfctr)
+string(REPLACE "KO = 10621342bfb0fd40046c0e29f2cfdbf0" "KO = 20621342bfb0fd40046c0e29f2cfdbf0"
+       _kdfctr_bad "${_kdfctr}")
+if(_kdfctr_bad STREQUAL _kdfctr)
+  message(FATAL_ERROR "negative control: target vector not found in KDFCTR_gen.rsp")
+endif()
+file(WRITE ${_sha_corrupt_dir}/KDFCTR_gen.rsp "${_kdfctr_bad}")
+add_test(NAME sha_detects_corrupt_kdf_vector COMMAND sha_test ${_sha_corrupt_dir})
+set_tests_properties(sha_detects_corrupt_kdf_vector PROPERTIES
+  PASS_REGULAR_EXPRESSION
+  "RLEN=32\\] COUNT=0 L=128: first diverging byte: index 0 \\(expected 20, actual 10\\)"
+  FAIL_REGULAR_EXPRESSION "AddressSanitizer|UndefinedBehaviorSanitizer|runtime error:|FATAL")
 
 # --- Phase 2 close: differential vs BoringSSL (docs/key-domain.md §1 decision 3, §10 row 2.9) ---
 
