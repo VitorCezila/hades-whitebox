@@ -405,6 +405,23 @@ shows the check can fail.
   `-Phades.testOnly.perturbDecrypt=true`. It requires exactly the five decrypt-checking tests to fail
   and the six others to pass. With `--gc-sections` back on, the sealer finding the marker exactly
   once is the check that gc kept the seal.
+- **Row 3.8 as run (2026-12-08):**
+  - The backend is the Gradle project `:demo:backend`. It uses the JDK's `AES/KW/NoPadding`, the
+    RFC 3394 cipher that JDK 17+ also names `AESWrap`, because it allows `ENCRYPT_MODE` on raw
+    bytes. Its JVM tests pin it to RFC 3394 §4.1/§4.6 and pin the envelope layout (`H ‖ k`,
+    key-domain §7). The payload is encrypted without AAD.
+  - `:demo` runs the backend twice at build time. The `payload` run writes `envelope.bin` and
+    `payload.bin` into the APK's assets. The `other-root` run writes an envelope under a fresh
+    random root key into the **test** APK only.
+  - `DemoPayloadTest` reads the shipped assets and opens them through `DemoPayload.open`, the
+    method the UI calls.
+  - The row's tag-bit control is widened: every bit flip of `iv ‖ C ‖ T` must give
+    `AEADBadTagException`.
+  - Added control: `.github/scripts/demo-it-control.sh` reruns the suite with
+    `-Phades.testOnly.perturbDecrypt=true`. Only the plaintext test may fail, at element [0].
+  - `:demo` is debug only, like `:hades-test`, because the plugin refuses example secrets on
+    release. Its APK is limited by `abiFilters` to the ABIs that carry `libhades.so` (arm64-v8a,
+    x86_64).
 
 ## 11. Not covered (explicit)
 
