@@ -1,0 +1,7 @@
+/* libhades.so exports JNI_OnLoad only (docs/android.md §3). */
+{
+  global:
+    JNI_OnLoad;
+  local:
+    *;
+};
