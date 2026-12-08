@@ -34,6 +34,10 @@
  * in the app-tag field and the CMAC under k_sess (ê_sess, hds_session). Import selects the tag and
  * MAC key from the public scope byte: 0x02 → session, anything else → data seed (so an unknown
  * scope is still evaluated, and still fails). The rest of the folded decision is unchanged.
+ *
+ * GCM IV budget (android.md §7, SP 800-38D §8.3): each slot counts its encryptions; at 2³² the
+ * next encrypt returns HDS_ERR_USAGE with zeroed output, before any IV is drawn. Decrypt does not
+ * count. The count is per slot: an export → import starts a new one.
  */
 #include "hds_engine.h"
 
@@ -72,8 +76,10 @@ struct hds_engine {
 #ifdef HADES_TEST_HOOKS
 static int usage_check_disabled = 0;
 static int unwrap_integrity_disabled = 0;
+static int gcm_cap_disabled = 0;
 void hds_test_disable_usage_check(int disable) { usage_check_disabled = disable; }
 void hds_test_disable_unwrap_integrity(int disable) { unwrap_integrity_disabled = disable; }
+void hds_test_disable_gcm_cap(int disable) { gcm_cap_disabled = disable; }
 #endif
 
 /* Zeroizes through a volatile pointer so the stores are not elided as dead. */
@@ -127,6 +133,7 @@ static HDS_KeyRef slot_commit(HDS_Engine *engine, unsigned idx, const uint8_t h[
     s->usage = h[3];
     s->key_len = (uint8_t)key_len;
     memcpy(s->e, e, key_len);
+    s->gcm_invocations = 0;
     s->in_use = 1;
     return (s->generation << HDS_REF_INDEX_BITS) | idx;
 }
@@ -141,6 +148,9 @@ static hds_slot *resolve(HDS_Engine *engine, HDS_KeyRef ref) {
     if (s->generation == 0 || !s->in_use || s->generation != gen) return NULL;
     return s;
 }
+
+static HDS_Result acquire_slot(HDS_Engine *engine, HDS_KeyRef ref, uint32_t required,
+                               hds_slot **slot);
 
 HDS_Result HDS_Engine_Init(HDS_Engine **engine, const uint8_t *root_blob, size_t root_len,
                            const uint8_t *domain, size_t domain_len) {
@@ -425,6 +435,17 @@ HDS_Result HDS_Key_Release(HDS_Engine *engine, HDS_KeyRef ref) {
 
 HDS_Result hds_engine_acquire(HDS_Engine *engine, HDS_KeyRef ref, uint32_t required,
                               const hds_slot **slot) {
+    hds_slot *s = NULL;
+    HDS_Result r;
+    if (slot == NULL) return HDS_ERR_ARG;
+    r = acquire_slot(engine, ref, required, &s);
+    if (r == HDS_OK) *slot = s;
+    return r;
+}
+
+/* The single ref + usage gate (key-domain §6); mutable for the GCM counter. */
+static HDS_Result acquire_slot(HDS_Engine *engine, HDS_KeyRef ref, uint32_t required,
+                               hds_slot **slot) {
     hds_slot *s;
     if (engine == NULL || slot == NULL || required == 0 || (required & ~HDS_USAGE_ALL) != 0) {
         return HDS_ERR_ARG;
@@ -470,10 +491,17 @@ static HDS_Result gcm_seal_slot(HDS_Engine *engine, const hds_slot *s, const uin
     return r;
 }
 
+/*
+ * GCM-AE under ref. iv_in == NULL: the §8.2.2 RBG-based IV, 96 random bits drawn here, never chosen
+ * by the caller (design.md §6), and copied to iv_out on success. iv_in != NULL: the test-only
+ * chosen-IV path. Both count against the slot's §8.3 budget; at the cap nothing is drawn or sealed.
+ */
 static HDS_Result gcm_encrypt(HDS_Engine *engine, HDS_KeyRef ref, const HDS_CipherParams *p,
-                              const uint8_t iv[12], const uint8_t *in, size_t len, uint8_t *out,
-                              size_t *out_len) {
-    const hds_slot *s = NULL;
+                              const uint8_t *iv_in, uint8_t *iv_out, const uint8_t *in, size_t len,
+                              uint8_t *out, size_t *out_len) {
+    hds_slot *s = NULL;
+    uint8_t iv[HDS_GCM_IV_LEN];
+    unsigned capped;
     HDS_Result r;
     if (engine == NULL || out == NULL || out_len == NULL || (in == NULL && len != 0)) {
         return HDS_ERR_ARG;
@@ -482,23 +510,36 @@ static HDS_Result gcm_encrypt(HDS_Engine *engine, HDS_KeyRef ref, const HDS_Ciph
         len > SIZE_MAX - HDS_GCM_TAG_LEN || *out_len < len + HDS_GCM_TAG_LEN) {
         return HDS_ERR_ARG;
     }
-    r = hds_engine_acquire(engine, ref, HDS_USAGE_ENCRYPT, &s);
+    r = acquire_slot(engine, ref, HDS_USAGE_ENCRYPT, &s);
     if (r != HDS_OK) return r;
+
+    capped = s->gcm_invocations >= HDS_GCM_MAX_INVOCATIONS; /* checked before any IV is drawn */
+#ifdef HADES_TEST_HOOKS
+    if (gcm_cap_disabled) capped = 0;
+#endif
+    if (capped) {
+        wipe(out, len + HDS_GCM_TAG_LEN);
+        return HDS_ERR_USAGE;
+    }
+    if (iv_in != NULL) {
+        memcpy(iv, iv_in, sizeof iv);
+    } else if (hds_rng_fill(iv, sizeof iv) != 0) {
+        wipe(out, len + HDS_GCM_TAG_LEN);
+        return HDS_ERR_INTERNAL;
+    }
     r = gcm_seal_slot(engine, s, iv, p, in, len, out);
-    if (r == HDS_OK) *out_len = len + HDS_GCM_TAG_LEN;
+    if (r == HDS_OK) {
+        s->gcm_invocations++;
+        *out_len = len + HDS_GCM_TAG_LEN;
+        if (iv_out != NULL) memcpy(iv_out, iv, sizeof iv);
+    }
     return r;
 }
 
 HDS_Result HDS_Cipher_Encrypt(HDS_Engine *engine, HDS_KeyRef ref, HDS_CipherParams *params,
                               const uint8_t *in, size_t len, uint8_t *out, size_t *out_len) {
-    uint8_t iv[HDS_GCM_IV_LEN];
-    HDS_Result r;
     if (params == NULL) return HDS_ERR_ARG;
-    /* §8.2.2 RBG-based IV: 96 random bits, never chosen by the caller (design.md §6). */
-    if (hds_rng_fill(iv, sizeof iv) != 0) return HDS_ERR_INTERNAL;
-    r = gcm_encrypt(engine, ref, params, iv, in, len, out, out_len);
-    if (r == HDS_OK) memcpy(params->iv, iv, sizeof iv);
-    return r;
+    return gcm_encrypt(engine, ref, params, NULL, params->iv, in, len, out, out_len);
 }
 
 HDS_Result HDS_Cipher_Decrypt(HDS_Engine *engine, HDS_KeyRef ref, const HDS_CipherParams *params,
@@ -540,7 +581,14 @@ HDS_Result hds_test_cipher_encrypt_iv(HDS_Engine *engine, HDS_KeyRef ref,
                                       const HDS_CipherParams *params, const uint8_t *in, size_t len,
                                       uint8_t *out, size_t *out_len) {
     if (params == NULL) return HDS_ERR_ARG;
-    return gcm_encrypt(engine, ref, params, params->iv, in, len, out, out_len);
+    return gcm_encrypt(engine, ref, params, params->iv, NULL, in, len, out, out_len);
+}
+
+HDS_Result hds_test_set_gcm_invocations(HDS_Engine *engine, HDS_KeyRef ref, uint64_t count) {
+    hds_slot *s = resolve(engine, ref);
+    if (s == NULL) return HDS_ERR_BAD_HANDLE;
+    s->gcm_invocations = count;
+    return HDS_OK;
 }
 
 HDS_Result hds_test_slot_peek(HDS_Engine *engine, HDS_KeyRef ref, hds_slot *out) {

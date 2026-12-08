@@ -152,8 +152,13 @@ typedef struct {
  * out: C ‖ T, len + 16 bytes. *out_len is the capacity of out on entry and len + 16 on HDS_OK.
  * in == out is allowed (no partial overlap).
  *
+ * SP 800-38D §8.3: each slot allows 2³² encryptions (RBG-based IVs). Past that, encrypt returns
+ * HDS_ERR_USAGE with out zeroed and no IV drawn; decrypt is unaffected. The count is per slot
+ * (android.md §7): it restarts when the key is loaded into a new slot.
+ *
  * Returns HDS_OK; HDS_ERR_ARG (NULL, wrong mode, capacity, length limits); HDS_ERR_BAD_HANDLE;
- * HDS_ERR_USAGE; HDS_ERR_INTERNAL (RNG failure; out zeroed).
+ * HDS_ERR_USAGE (missing ENCRYPT, or the invocation cap; out zeroed); HDS_ERR_INTERNAL (RNG
+ * failure; out zeroed).
  */
 HDS_Result HDS_Cipher_Encrypt(HDS_Engine *engine, HDS_KeyRef ref, HDS_CipherParams *params,
                               const uint8_t *in, size_t len, uint8_t *out, size_t *out_len);

@@ -21,14 +21,20 @@
  *      Hades → Hades (in == out on every other case); tag/C/AAD/IV tampering → HDS_ERR_AUTH, zeroed;
  *   T4 identical C ‖ T under two deterministic RNG streams and the OS RNG; GHASH shares differ;
  *   T5 10,000 encrypts → 10,000 distinct IVs (sanity, not a proof);
- *   T6 usage, refs and arguments.
+ *   T6 usage, refs and arguments;
+ *   T8 SP 800-38D §8.3 cap (android.md §7): a slot counter set to 2³² − 1 by a test hook allows
+ *      one encryption; the next three return HDS_ERR_USAGE with zeroed output and IV and an
+ *      untouched out_len; decrypt still works at the cap; a fresh slot starts at 0. T5 also checks
+ *      that the counter reads 10,000.
  *   --leak-scan (T7): every probe point of the GCM ctx is searched for any 4-byte window of the
  *      clear H_g and of every clear Y_i (from a test-local GHASH); 0 hits expected. Buffers only:
  *      no registers or stack; not a DCA result.
  * Negative controls (key-domain §10 row 2.6 and ctest):
  *   --skip-tag-check: open accepts any tag; T2 must report accepted FAIL vectors;
  *   a build-dir vector copy with a flipped tag byte must be reported as a divergence;
- *   --leak-scan --zero-mask: a zero RNG must trip the leak scan.
+ *   --leak-scan --zero-mask: a zero RNG must trip the leak scan;
+ *   --no-gcm-cap (android.md §10 row 3.4): with the cap check disabled, T8 must report the cap not
+ *      enforced.
  *
  * All keys are public (NIST CAVP, FIPS-197 C.1, a fixed splitmix64 stream). Keys are never printed.
  */
@@ -521,9 +527,85 @@ static void test_iv_freshness(void) {
     }
     qsort(ivs, IV_RUNS, 12, cmp_iv);
     for (i = 1; i < IV_RUNS; i++) dup += memcmp(ivs[i - 1], ivs[i], 12) == 0;
-    printf("T5 distinct IVs over %d encrypts: %d duplicates, %d errors\n", IV_RUNS, dup, bad);
+    {
+        hds_slot s;
+        memset(&s, 0, sizeof s);
+        if (hds_test_slot_peek(eng, ref, &s) != HDS_OK || s.gcm_invocations != IV_RUNS) bad++;
+        printf("T5 distinct IVs over %d encrypts: %d duplicates, %d errors, slot counter %llu\n", IV_RUNS, dup,
+               bad, (unsigned long long)s.gcm_invocations);
+        memset(&s, 0, sizeof s);
+    }
     if (dup != 0 || bad != 0) fail("T5: IV freshness");
     release(ref);
+}
+
+/* ---- T8: SP 800-38D §8.3 invocation cap, per slot (android.md §7) ---------------------------- */
+
+/* Returns 1 if the cap held: at 2³² − 1 one encrypt passes, the next is USAGE with zeroed output. */
+static int test_iv_cap(void) {
+    uint8_t key[32], pt[40], out[56], back[40];
+    uint64_t st = 0x49562d6361702121ull;
+    HDS_KeyRef ref, ref2;
+    HDS_CipherParams p, p2;
+    size_t olen, blen;
+    hds_slot s;
+    int ok = 1, capped = 0, i;
+    memset(&s, 0, sizeof s);
+    stream_bytes(&st, key, sizeof key);
+    stream_bytes(&st, pt, sizeof pt);
+    ref = load_key(key, 32, HDS_USAGE_ENCRYPT | HDS_USAGE_DECRYPT);
+    if (ref == 0 || hds_test_set_gcm_invocations(eng, ref, HDS_GCM_MAX_INVOCATIONS - 1u) != HDS_OK) {
+        fail("T8: load key");
+        return 0;
+    }
+    params_init(&p, NULL, pt, 8);
+    olen = sizeof out;
+    if (HDS_Cipher_Encrypt(eng, ref, &p, pt, sizeof pt, out, &olen) != HDS_OK || olen != sizeof out) {
+        printf("T8: the last encryption under the cap failed\n");
+        ok = 0;
+    }
+    /* At the cap, decrypt still works (it doesn't count). */
+    blen = sizeof back;
+    if (HDS_Cipher_Decrypt(eng, ref, &p, out, olen, back, &blen) != HDS_OK || memcmp(back, pt, sizeof pt) != 0) {
+        printf("T8: decrypt at the cap\n");
+        ok = 0;
+    }
+    for (i = 0; i < 3; i++) { /* every call past the cap is refused, IV and output untouched */
+        HDS_Result r;
+        params_init(&p2, NULL, pt, 8);
+        memset(out, 0xa5, sizeof out);
+        olen = sizeof out;
+        r = HDS_Cipher_Encrypt(eng, ref, &p2, pt, sizeof pt, out, &olen);
+        if (r == HDS_ERR_USAGE) {
+            int z;
+            size_t j;
+            for (z = 1, j = 0; j < sizeof out; j++) z &= out[j] == 0;
+            for (j = 0; j < HDS_GCM_IV_LEN; j++) z &= p2.iv[j] == 0;
+            if (z && olen == sizeof out) capped++;
+            else printf("T8: refused, but output, IV or out_len touched\n");
+        }
+    }
+    if (hds_test_slot_peek(eng, ref, &s) != HDS_OK || s.gcm_invocations != HDS_GCM_MAX_INVOCATIONS) ok = 0;
+    if (capped != 3) ok = 0;
+    printf("T8 IV cap: %d/3 encryptions past 2^32 refused with zeroed output; IV cap not enforced: %s\n", capped,
+           capped == 3 ? "no" : "YES");
+    release(ref);
+
+    /* A key loaded again into a fresh slot starts a new count (per-slot budget, android §7). */
+    ref2 = load_key(key, 32, HDS_USAGE_ENCRYPT);
+    olen = sizeof out;
+    params_init(&p2, NULL, NULL, 0);
+    if (ref2 == 0 || hds_test_slot_peek(eng, ref2, &s) != HDS_OK || s.gcm_invocations != 0 ||
+        HDS_Cipher_Encrypt(eng, ref2, &p2, pt, sizeof pt, out, &olen) != HDS_OK ||
+        hds_test_slot_peek(eng, ref2, &s) != HDS_OK || s.gcm_invocations != 1) {
+        printf("T8: a fresh slot does not start at 0\n");
+        ok = 0;
+    }
+    if (ref2 != 0) release(ref2);
+    memset(key, 0, sizeof key);
+    memset(&s, 0, sizeof s);
+    if (!ok) fail("T8: IV cap");
+    return capped == 3;
 }
 
 /* ---- T6: usage, refs, arguments ------------------------------------------------------------ */
@@ -723,14 +805,16 @@ int main(int argc, char **argv) {
     uint8_t *blob, domain[HDS_DOMAIN_FILE_LEN];
     char path[4096];
     FILE *f;
-    int mode_skip = 0, mode_leak = 0, zero_mask = 0, i, rc;
+    int mode_skip = 0, mode_leak = 0, zero_mask = 0, no_cap = 0, i, rc;
     if (argc < 3) {
-        fprintf(stderr, "usage: %s <blob-dir> <vectors-dir> [--skip-tag-check | --leak-scan [--zero-mask]]\n",
+        fprintf(stderr,
+                "usage: %s <blob-dir> <vectors-dir> [--skip-tag-check | --leak-scan [--zero-mask] | --no-gcm-cap]\n",
                 argv[0]);
         return 2;
     }
     for (i = 3; i < argc; i++) {
         if (strcmp(argv[i], "--skip-tag-check") == 0) mode_skip = 1;
+        else if (strcmp(argv[i], "--no-gcm-cap") == 0) no_cap = 1;
         else if (strcmp(argv[i], "--leak-scan") == 0) mode_leak = 1;
         else if (strcmp(argv[i], "--zero-mask") == 0) zero_mask = 1;
         else {
@@ -756,6 +840,12 @@ int main(int argc, char **argv) {
 
     if (mode_leak) {
         rc = leak_scan(zero_mask);
+    } else if (no_cap) {
+        printf("NEGATIVE CONTROL: GCM invocation cap disabled\n");
+        hds_test_disable_gcm_cap(1);
+        (void)test_iv_cap();
+        hds_test_disable_gcm_cap(0);
+        rc = failures != 0;
     } else {
         if (mode_skip) {
             printf("NEGATIVE CONTROL: tag check disabled\n");
@@ -770,6 +860,7 @@ int main(int argc, char **argv) {
             test_rng_independence();
             test_iv_freshness();
             test_usage_args();
+            (void)test_iv_cap();
         }
         rc = failures != 0;
         if (rc) printf("FAILED: %d check(s)\n", failures);

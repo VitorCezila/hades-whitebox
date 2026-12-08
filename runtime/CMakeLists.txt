@@ -333,6 +333,14 @@ set_tests_properties(gcm_leak_scan_detects_zero_mask PROPERTIES
   PASS_REGULAR_EXPRESSION "gcm leak scan: [1-9][0-9]* hits \\(zero-mask RNG\\)"
   FAIL_REGULAR_EXPRESSION "AddressSanitizer|UndefinedBehaviorSanitizer|runtime error:|probe count mismatch")
 
+# Negative control (android.md §10 row 3.4): with the GCM invocation cap check disabled by the test
+# hook, T8 must report the cap not enforced.
+add_test(NAME gcm_detects_disabled_iv_cap
+         COMMAND gcm_test ${HADES_TEST_BLOB_DIR} ${_ref_dir}/vectors --no-gcm-cap)
+set_tests_properties(gcm_detects_disabled_iv_cap PROPERTIES
+  PASS_REGULAR_EXPRESSION "IV cap not enforced: YES"
+  FAIL_REGULAR_EXPRESSION "AddressSanitizer|UndefinedBehaviorSanitizer|runtime error:")
+
 # --- AES-KW over a KEK context, masked core (docs/key-domain.md §9.1, §10 row 2.7) ---
 
 # RFC 3394 §4.1/§4.3/§4.6 and all 2,000 CAVP KW_AE/AD_128/256 cases through hds_kwm (KEK loaded
