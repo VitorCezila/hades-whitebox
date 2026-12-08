@@ -15,6 +15,9 @@ set(CMAKE_C_STANDARD_REQUIRED ON)
 set(CMAKE_C_EXTENSIONS OFF)
 
 option(HADES_SYMBOL_MAP "Force-include the generated hds_symbols.h" ON)
+# TEST-ONLY negative control of docs/android.md §10 row 3.7: the JNI decrypt flips byte 0 of its
+# output, so the instrumented differential must fail. The plugin refuses it on release variants.
+option(HADES_TEST_PERTURB_DECRYPT "Test-only: perturb the JNI decrypt output" OFF)
 if(NOT HADES_GEN_DIR OR NOT EXISTS "${HADES_GEN_DIR}/hds_embedded_data.c"
    OR NOT EXISTS "${HADES_GEN_DIR}/hds_consts.h" OR NOT EXISTS "${HADES_GEN_DIR}/hds_symbols.h")
   message(FATAL_ERROR "HADES_GEN_DIR must hold hds_embedded_data.c, hds_consts.h and hds_symbols.h")
@@ -26,13 +29,15 @@ target_include_directories(hades BEFORE PRIVATE ${HADES_GEN_DIR})
 target_include_directories(hades PRIVATE runtime/include)
 target_compile_definitions(hades PRIVATE HADES_EMBEDDED HADES_GENERATED_CONSTS)
 target_compile_options(hades PRIVATE -Wall -Wextra)
+if(HADES_TEST_PERTURB_DECRYPT)
+  target_compile_definitions(hades PRIVATE HADES_TEST_PERTURB_DECRYPT)
+endif()
 if(HADES_SYMBOL_MAP)
   target_compile_options(hades PRIVATE "SHELL:-include ${HADES_GEN_DIR}/hds_symbols.h")
 endif()
 set_target_properties(hades PROPERTIES C_VISIBILITY_PRESET hidden)
-# --no-gc-sections: until step 3.7 binds the natives, nothing is reachable from JNI_OnLoad, and the
-# NDK's release --gc-sections would drop the runtime and the seal placeholder. Step 3.7 removes it.
+# The NDK's --gc-sections keeps what JNI_OnLoad's RegisterNatives table reaches: the engine, the
+# self-check and the seal placeholder (the sealer refuses a library whose marker is gone).
 target_link_options(hades PRIVATE
   -Wl,--version-script=${CMAKE_CURRENT_SOURCE_DIR}/jni/hades.map
-  -Wl,-z,text
-  -Wl,--no-gc-sections)
+  -Wl,-z,text)
