@@ -10,9 +10,10 @@
 **Phase 3 — Android.** The Phase 3 plan is written (`docs/android.md`): plugin-built `.so` per
 app, diversified constants/symbols, self-check sealed into the domain (no compare), `SESSION`,
 per-slot GCM IV counter, JNI + Kotlin API, JVM demo backend.
-3.5 is done (embedded root, HDSE stored only as W = HDSE ⊕ KDF(M ‖ D), self-check on load with no
-compare; sealed host library + tiered tamper sweep). Next: 3.6, the Gradle plugin (DSL, seeds, NDK
-build per ABI, seal, jniLibs).
+3.6 is done: plugin `com.cezila.hades` (`plugin/`, one task per variant, so the release code seed
+stays in memory; minSdk ≥ 28) builds, strips and seals a diversified `libhades.so` per ABI into
+jniLibs. Next: 3.7, JNI + Kotlin API (`Hades`, `KeyHandle`), emulator tests. It must also drop the
+temporary `--no-gc-sections`.
 
 ## Milestones
 
@@ -58,7 +59,7 @@ Each item is one PR; its oracle and negative control are in `docs/android.md` §
 - [x] 3.3 Generator emits diversified `hds_consts.h` + `hds_symbols.h` from the code seed
 - [x] 3.4 `SESSION` scope + per-slot GCM IV counter
 - [x] 3.5 Embedded root + sealed HDSE + self-check on load (host shared lib, tamper sweep)
-- [ ] 3.6 Gradle plugin: DSL, seeds, NDK build per ABI, seal, jniLibs
+- [x] 3.6 Gradle plugin: DSL, seeds, NDK build per ABI, seal, jniLibs
 - [ ] 3.7 JNI + Kotlin API (`Hades`, `KeyHandle`), emulator tests
 - [ ] 3.8 `demo/` + JVM backend: demo decrypts a backend payload (closes Phase 3)
 
@@ -74,8 +75,6 @@ Each item is one PR; its oracle and negative control are in `docs/android.md` §
   (W ⊕ KDF(M ‖ D); every input is in the file; reviewer estimate 1–3 days), and re-sealing is
   cheap (W is outside M). Measure in Phase 4 on a non-ASan stripped build; Phase 5 decides whether
   the seal key needs material that isn't in the image (`bindToDevice`, a backend secret).
-- `hds_rng.c` uses `getrandom`, which bionic declares from API 28 only: 3.6 must set minSdk ≥ 28 or
-  fall back to `/dev/urandom` (found compiling the runtime for android26 in step 3.5).
 - Mixing bijections: Phase 1 samples uniform GL(n,2); check whether Chow requires full-rank 4×4
   sub-blocks in MB (`docs/chow-math.md` §6) before Phase 5 hardening.
 
@@ -116,4 +115,5 @@ _(One line per metric, latest only. Filled in as things get measured.)_
 - C runtime root v2 (host, ASan/UBSan, Ê in the harness): C.1 (stages A/B/C × 3 seed pairs, 9,000 blocks) + chow-math §11 differential — 102 example keys over 3 seeds × 100 = 10,200 blocks vs reference AES and AESAVS DECRYPT 284/284 (150 table generations) — all pass in CI (run 47871343116); 8 negative controls caught (incl. v1 blob rejected, wrong data seed)
 - Root v1 → v2 regression (JVM): byte-identical except exactly the 8 folded Tyi_1 and 8 T10 tables, stages A/B/C × 3 seed pairs — pass in CI (run 47871343116)
 - Chow root blob (v2): 520,208 B (16 B header + 520,192 B tables, XOR packed), unchanged by folding E; ~32 ms to generate on JVM (local)
-- Table size in APK: _not measured_ (root embedded in the host .so since 3.5; the APK figure comes with 3.6)
+- Plugin (row 3.6, TestKit fixture app, AGP 9.1.1, NDK 28.2): debug `exampleSecrets()` (3 ABIs) + release with random secrets outside the project (2 ARM ABIs): exports == {JNI_OnLoad}, no `HDS_`/`hds_` bytes in the shipped .so or symbol in its unstripped twin, W recomputed over the shipped file found once with the marker gone, no key / seeds / clear HDSE / HDSR-HDSE file in the APK or build log, two release builds differ (bytes + constants), two pinned-seed builds identical, 4 refusals — 4/4 pass in CI (run 48099677023); negative control caught (symbol map disabled: 52 plain names in arm64-v8a and x86_64)
+- Table size in APK: libhades.so (root 520 KB + runtime) = 569,880 B arm64-v8a, 561,788 B armeabi-v7a, 579,440 B x86_64 (stored uncompressed); fixture APK 3,246,838 B release / 4,169,766 B debug (run 48099677023)
