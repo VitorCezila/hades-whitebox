@@ -45,6 +45,9 @@ import java.io.File
  *   codeseed/s{1,2,3}/                — docs/android.md §3 for ExampleSeeds 1..3 (code-seed role):
  *     hds_consts.h, hds_symbols.h     — the runtime suite is rebuilt against each
  *                                       (-DHADES_CODE_HEADERS_DIR, runtime/CMakeLists.txt)
+ *     code_seed.bin                 — the example code seed itself (sealed library, android.md §10 row 3.5)
+ *   sealed/                           — sealed-library inputs: root_key.hex (FIPS-197 C.1 key, published)
+ *                                       and data_seed.bin (ExampleDataSeeds 1, E = domain/d1.hdse)
  */
 fun main(args: Array<String>) {
     require(args.size == 3) { "usage: ExportTestBlobsKt <out-dir> <aesavs-dir> <runtime-include-dir>" }
@@ -68,9 +71,19 @@ fun main(args: Array<String>) {
     exportHds1Set(File(dir, "hds1"), File(args[1]))
     exportKdfSet(File(dir, "kdf"))
     ExampleSeeds.ALL.forEachIndexed { idx, seed ->
-        CodeHeaders.writeHeaders(seed, File(args[2]), File(dir, "codeseed/s${idx + 1}"))
+        val sdir = File(dir, "codeseed/s${idx + 1}")
+        CodeHeaders.writeHeaders(seed, File(args[2]), sdir)
+        // The same EXAMPLE seed as a raw file: the sealed library of code-seed build s<n> embeds and
+        // seals with it (`generator embed` / `seal`, runtime/CMakeLists.txt). Published, test-only.
+        File(sdir, "code_seed.bin").writeBytes(seed)
     }
-    println("wrote example code-seed headers to ${File(dir, "codeseed").path}")
+    println("wrote example code-seed headers and seed files to ${File(dir, "codeseed").path}")
+    // docs/android.md §10 row 3.5: the sealed host library's other inputs. The FIPS-197 C.1 root key
+    // and data seed 1 (domain/d1.hdse is its HDSE) — both PUBLISHED example values, never real.
+    File(dir, "sealed").mkdirs()
+    File(dir, "sealed/root_key.hex").writeText(Fips197Vectors.C1_KEY + "\n")
+    File(dir, "sealed/data_seed.bin").writeBytes(ExampleDataSeeds.EXAMPLE_DATA_SEED_1)
+    println("wrote sealed-library example inputs to ${File(dir, "sealed").path}")
 }
 
 /**
