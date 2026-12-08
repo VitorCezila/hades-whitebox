@@ -84,15 +84,7 @@ private fun embed(args: Array<String>) {
     val out = opts["--out"] ?: fail(USAGE)
     val s = readSecrets(opts)
     val src = try {
-        val data = DataDomain.sample(s.dataSeed)
-        val blob = TableBlob.write(ChowGenerator.generate(s.key, s.seed, data.e, Stage.C))
-        data.wipe()
-        val material = SelfCheckMaterial.fromCodeSeed(s.seed)
-        try {
-            EmbedEmitter.emit(blob, material)
-        } finally {
-            material.wipe()
-        }
+        EmbedEmitter.emitFor(s.key, s.seed, s.dataSeed)
     } finally {
         s.wipe()
     }
