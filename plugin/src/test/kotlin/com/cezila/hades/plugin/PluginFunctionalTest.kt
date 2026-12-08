@@ -75,7 +75,10 @@ class PluginFunctionalTest {
             checkSeal(abi, so, ExampleSecrets.rootKey(), codeSeed, ExampleSecrets.dataSeed())
             println("HADES-SIZE variant=debug abi=$abi so=${so.size}")
         }
-        checkApkHolds(apk, secrets = listOf(DataDomain.sample(ExampleSecrets.dataSeed()).write() to "clear HDSE", codeSeed to "code seed"))
+        // The example root key 000102…0f is not scanned for: 16 sequential bytes may occur legitimately.
+        // releaseBuilds scans for a random root key.
+        checkApkHolds(apk, secrets = listOf(DataDomain.sample(ExampleSecrets.dataSeed()).write() to "clear HDSE",
+            codeSeed to "code seed", ExampleSecrets.dataSeed() to "example data seed"))
         println("HADES-SIZE variant=debug apk=${apk.length()}")
 
         val again = gradle(p, "assembleDebug", "-Phades.testOnly.unstrippedCopy=true")
@@ -133,8 +136,10 @@ class PluginFunctionalTest {
         assertEquals(constsC, constsD)
 
         // Test-only switches are refused on release variants.
-        val refused = gradleFail(p, "assembleRelease", "-Phades.testOnly.noSymbolMap=true")
-        assertTrue(refused.output, refused.output.contains("hades.testOnly.* properties are refused on a release variant"))
+        for (sw in listOf("noSymbolMap", "unstrippedCopy")) {
+            val refused = gradleFail(p, "assembleRelease", "-Phades.testOnly.$sw=true")
+            assertTrue(refused.output, refused.output.contains("hades.testOnly.* properties are refused on a release variant"))
+        }
     }
 
     // ---------------------------------------------------------------- refusals
@@ -148,6 +153,15 @@ class PluginFunctionalTest {
         File(inside, "data.bin").writeBytes(ExampleSecrets.dataSeed())
         val r1 = gradleFail(inside, "assembleDebug")
         assertTrue(r1.output, r1.output.contains("rootKeyFile must lie outside the project directory"))
+
+        // Only the data seed inside the project.
+        val outside = tmp.newFolder("outside-key")
+        File(outside, "root.hex").writeText("000102030405060708090a0b0c0d0e0f") // FIPS-197 C.1 example key
+        val dataInside = fixture(hadesBlock = """rootKeyFile = file("${File(outside, "root.hex").slash()}")
+            |    dataSeedFile = file("data.bin")""".trimMargin())
+        File(dataInside, "data.bin").writeBytes(ExampleSecrets.dataSeed())
+        val r1b = gradleFail(dataInside, "assembleDebug")
+        assertTrue(r1b.output, r1b.output.contains("dataSeedFile must lie outside the project directory"))
 
         // Release with exampleSecrets().
         val ex = fixture(hadesBlock = "exampleSecrets()")
