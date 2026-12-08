@@ -1,0 +1,158 @@
+package com.cezila.hades.generator
+
+import java.io.File
+
+/**
+ * Diversified constants and symbol names drawn from the per-build code seed (docs/android.md §3,
+ * docs/design.md §6). Emits two C headers for the runtime build:
+ *
+ *  - `hds_consts.h`: every `HDS_Result`, `HDS_MODE_*` and `HDS_SCOPE_*` constant as a 32-bit value
+ *    from `DRBG(code_seed, "hades/constants/v1")`. Each candidate is the little-endian u32 of the
+ *    next 4 stream bytes. It is redrawn if it is 0 or all-ones, or if it is fewer than
+ *    [MIN_DISTANCE] bits from an earlier constant of the same set. The draw order is fixed
+ *    ([SETS]); later steps only append, so existing values never move.
+ *  - `hds_symbols.h`: `#define NAME h_<16 hex>` for every non-`static` `HDS_*` / `hds_*` function
+ *    declared in the runtime headers, from `DRBG(code_seed, "hades/symbols/v1")`, names taken in
+ *    sorted order, 8 bytes each, redrawn on collision.
+ *
+ * The DRBG is the same HMAC_DRBG instantiation as the Chow tables (docs/chow-math.md §10), with
+ * other personalization strings, so the published constants and names are independent streams.
+ * The seed is never printed or written into a header. Wire bytes (H, HDS1, alg, usage) are a data
+ * format and are NOT diversified (android.md §3).
+ */
+internal object CodeHeaders {
+    const val MIN_DISTANCE = 12
+    private val CONST_PERSONALIZATION = "hades/constants/v1".toByteArray(Charsets.US_ASCII)
+    private val SYMBOL_PERSONALIZATION = "hades/symbols/v1".toByteArray(Charsets.US_ASCII)
+
+    /** One set of constants that must be pairwise far apart; [cType] is the C cast in the define. */
+    class ConstSet(val tag: String, val cType: String, val names: List<String>)
+
+    /** Normative draw order. Append only (3.4 appends HDS_SCOPE_SESSION to SCOPE). */
+    val SETS: List<ConstSet> = listOf(
+        ConstSet(
+            "RESULT", "HDS_Result",
+            listOf(
+                "HDS_OK", "HDS_ERR_INVALID_BLOB", "HDS_ERR_USAGE", "HDS_ERR_BAD_HANDLE", "HDS_ERR_ARG",
+                "HDS_ERR_TABLE_FULL", "HDS_ERR_INTERNAL", "HDS_ERR_AUTH",
+            ),
+        ),
+        ConstSet("MODE", "uint32_t", listOf("HDS_MODE_AES_GCM")),
+        ConstSet("SCOPE", "uint32_t", listOf("HDS_SCOPE_PERSISTENT")),
+    )
+
+    /** True if [candidate] may join a set that already holds [earlier]. */
+    fun accept(candidate: Int, earlier: List<Int>): Boolean =
+        candidate != 0 && candidate != -1 &&
+            earlier.all { Integer.bitCount(candidate xor it) >= MIN_DISTANCE }
+
+    /** Pulls candidates from [next] until [n] are accepted, in order. */
+    fun drawSet(n: Int, next: () -> Int): List<Int> {
+        val out = ArrayList<Int>(n)
+        while (out.size < n) {
+            val c = next()
+            if (accept(c, out)) out.add(c)
+        }
+        return out
+    }
+
+    /** The constants of every set in [SETS], from one stream consumed set after set. */
+    fun drawConstants(codeSeed: ByteArray): List<List<Int>> {
+        val s = DrbgStream.fromSeed(codeSeed, CONST_PERSONALIZATION)
+        try {
+            val next = { s.nextByte() or (s.nextByte() shl 8) or (s.nextByte() shl 16) or (s.nextByte() shl 24) }
+            return SETS.map { drawSet(it.names.size, next) }
+        } finally {
+            s.wipe()
+        }
+    }
+
+    /**
+     * Every non-static function declared in the `*.h` files of [includeDir], sorted. Comments and
+     * preprocessor lines are stripped, statements split on `;`, `{`, `}`, `typedef` statements
+     * dropped, and the first `HDS_x(` / `hds_x(` of each statement taken. A header with `static`
+     * or `inline` makes the scan fail loudly instead of guessing at a function body.
+     */
+    fun scanSymbols(includeDir: File): List<String> {
+        val headers = includeDir.listFiles { f -> f.isFile && f.name.endsWith(".h") }?.sortedBy { it.name }
+        require(!headers.isNullOrEmpty()) { "no headers in ${includeDir.path}" }
+        val names = sortedSetOf<String>()
+        val fn = Regex("""\b((?:HDS|hds)_[A-Za-z0-9_]+)\s*\(""")
+        for (h in headers) {
+            val code = stripPreprocessor(stripComments(h.readText()))
+            require(!Regex("""\b(static|inline)\b""").containsMatchIn(code)) {
+                "${h.name}: static/inline in a runtime header; extend CodeHeaders.scanSymbols"
+            }
+            for (stmt in code.split(';', '{', '}')) {
+                val t = stmt.trim()
+                if (t.startsWith("typedef")) continue
+                fn.find(t)?.let { names.add(it.groupValues[1]) }
+            }
+        }
+        return names.toList()
+    }
+
+    private fun stripComments(src: String): String =
+        src.replace(Regex("""/\*.*?\*/""", RegexOption.DOT_MATCHES_ALL), " ").replace(Regex("""//[^\n]*"""), "")
+
+    private fun stripPreprocessor(src: String): String =
+        src.replace(Regex("""\\\r?\n"""), " ").lines().filterNot { it.trimStart().startsWith("#") }.joinToString("\n")
+
+    /** NAME → `h_<16 hex>` for each of [names] (sorted first), unique. */
+    fun drawSymbols(codeSeed: ByteArray, names: List<String>): Map<String, String> {
+        val s = DrbgStream.fromSeed(codeSeed, SYMBOL_PERSONALIZATION)
+        try {
+            val out = LinkedHashMap<String, String>()
+            val used = HashSet<String>()
+            for (n in names.sorted()) {
+                var m: String
+                do {
+                    m = "h_" + (0 until 8).joinToString("") { "%02x".format(s.nextByte()) }
+                } while (!used.add(m))
+                out[n] = m
+            }
+            return out
+        } finally {
+            s.wipe()
+        }
+    }
+
+    private const val BANNER =
+        "/* GENERATED by the Hades generator from the per-build code seed (docs/android.md §3).\n" +
+            " * Do not edit, do not commit. Holds no key or seed. */\n"
+
+    /** `hds_consts.h`; [values] as returned by [drawConstants]. Included by hds_result.h. */
+    fun emitConsts(values: List<List<Int>>): String {
+        require(values.size == SETS.size && SETS.indices.all { values[it].size == SETS[it].names.size })
+        val sb = StringBuilder(BANNER)
+        sb.append("#ifndef HADES_HDS_CONSTS_H\n#define HADES_HDS_CONSTS_H\n\n")
+        for ((i, set) in SETS.withIndex()) {
+            set.names.forEachIndexed { j, n ->
+                sb.append("#define $n ((${set.cType})0x%08Xu)\n".format(values[i][j]))
+            }
+        }
+        sb.append('\n')
+        for (set in SETS) {
+            sb.append("#define HDS_${set.tag}_ALL {${set.names.joinToString(", ")}}\n")
+            sb.append("#define HDS_${set.tag}_COUNT ${set.names.size}\n")
+        }
+        sb.append("\n#endif /* HADES_HDS_CONSTS_H */\n")
+        return sb.toString()
+    }
+
+    /** `hds_symbols.h`, force-included (`-include`) into every runtime, JNI and test unit. */
+    fun emitSymbols(map: Map<String, String>): String {
+        val sb = StringBuilder(BANNER)
+        sb.append("#ifndef HADES_HDS_SYMBOLS_H\n#define HADES_HDS_SYMBOLS_H\n\n")
+        for ((n, m) in map) sb.append("#define $n $m\n")
+        sb.append("\n#endif /* HADES_HDS_SYMBOLS_H */\n")
+        return sb.toString()
+    }
+
+    /** Writes both headers for [codeSeed] into [outDir], scanning [runtimeInclude]. */
+    fun writeHeaders(codeSeed: ByteArray, runtimeInclude: File, outDir: File) {
+        outDir.mkdirs()
+        File(outDir, "hds_consts.h").writeText(emitConsts(drawConstants(codeSeed)))
+        File(outDir, "hds_symbols.h").writeText(emitSymbols(drawSymbols(codeSeed, scanSymbols(runtimeInclude))))
+    }
+}
