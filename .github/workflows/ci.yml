@@ -162,6 +162,18 @@ jobs:
           yes | "$SDKMANAGER" --licenses > /dev/null || true
           "$SDKMANAGER" --install "$ANDROID_PLATFORM" "$ANDROID_NDK" "$ANDROID_CMAKE"
 
+      # Gradle plugin com.cezila.hades (docs/android.md §2, §10 row 3.6): TestKit builds of a fixture
+      # app with the NDK installed above - exampleSecrets() debug (3 ABIs) and release with random
+      # secrets outside the project (2 ARM ABIs): exports == {JNI_OnLoad}; no HDS_/hds_ bytes in the
+      # shipped .so and no HDS_/hds_ symbol in its unstripped twin; the seal recomputed over the
+      # shipped file; no key, seed, clear HDSE or HDSR/HDSE file in the APK; two release builds differ,
+      # two pinned-seed builds are identical; refusals (secrets inside the project, release with
+      # example secrets, minSdk < 28, test switches on release); control: symbol map disabled -> the
+      # symbol check trips. Prints HADES-SIZE lines (.so per ABI, APK).
+      # Must never be skipped or made non-blocking.
+      - name: Gradle plugin - fixture app builds, exports, seal, secrets, diversification (TestKit)
+        run: ./gradlew -p plugin test --stacktrace
+
       # Builds the app and the hades AAR (debug + release), including the native .so for every ABI.
       - name: Build (incl. native library)
         run: ./gradlew assemble --stacktrace
