@@ -595,3 +595,105 @@ if(HADES_BORINGSSL_DIR)
 else()
   message(STATUS "HADES_BORINGSSL_DIR not set: bssl_diff_test (BoringSSL differential) not built")
 endif()
+
+# --- Sealed shared library: embedded root + sealed HDSE + self-check on load (docs/android.md §4,
+#     §5, §10 row 3.5). ELF only (dl_iterate_phdr, the ELF sealer): Linux hosts; the Windows dev box
+#     skips it. ---
+#
+# Built like the NDK library of step 3.6: -fPIC, -fvisibility=hidden (only HDS_API is exported),
+# -z text (no text relocations, so the non-writable segments in memory equal the file bytes the
+# sealer hashed), stripped. Inputs are PUBLISHED example values only (exportTestBlobs: the FIPS-197
+# C.1 root key, ExampleDataSeeds 1, the ExampleSeeds code seed of this build). `generator embed`
+# writes the embedded data; `generator seal` runs post-link on the stripped file.
+#   hades_sealed     the shipped configuration (its pre-seal copy is kept as libhades_unsealed.so)
+#   hades_sealed_th  the same plus HADES_TEST_HOOKS (self-check capture, KAT corruption, override);
+#                    sealed with --test-dump-md for the C-vs-JVM M ‖ D check. TEST-ONLY.
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  set(HADES_GENERATOR "" CACHE FILEPATH "generator launcher (./gradlew :generator:installDist: generator/build/install/generator/bin/generator)")
+  set(HADES_SWEEP_FLIPS 1000 CACHE STRING "Tamper-sweep flips of sealed_test (android.md §10 row 3.5: >= 1,000)")
+  set(HADES_SWEEP_SEED "" CACHE STRING "Tamper-sweep offset seed (CI passes the run id)")
+  if(NOT HADES_GENERATOR OR NOT EXISTS "${HADES_GENERATOR}")
+    message(FATAL_ERROR "HADES_GENERATOR must point at the generator launcher from "
+                        "'./gradlew :generator:installDist' (the sealed library tests are mandatory on Linux)")
+  endif()
+  if(HADES_CODE_HEADERS_DIR)
+    set(_cs_dir ${HADES_CODE_HEADERS_DIR})
+  else()
+    set(_cs_dir ${HADES_TEST_BLOB_DIR}/codeseed/s1)
+  endif()
+  set(_sealed_in ${HADES_TEST_BLOB_DIR}/sealed)
+  foreach(_f ${_sealed_in}/root_key.hex ${_sealed_in}/data_seed.bin ${_cs_dir}/code_seed.bin)
+    if(NOT EXISTS ${_f})
+      message(FATAL_ERROR "sealed library input ${_f} missing: rerun ./gradlew :generator:exportTestBlobs")
+    endif()
+  endforeach()
+  set(_secret_args --key-file ${_sealed_in}/root_key.hex --seed-file ${_cs_dir}/code_seed.bin
+                   --data-seed-file ${_sealed_in}/data_seed.bin)
+  set(_sealed_dir ${CMAKE_CURRENT_BINARY_DIR}/sealed)
+  set(_emb_c ${_sealed_dir}/hds_embedded_data.c)
+  add_custom_command(OUTPUT ${_emb_c}
+    COMMAND ${CMAKE_COMMAND} -E make_directory ${_sealed_dir}
+    COMMAND ${HADES_GENERATOR} embed ${_secret_args} --out ${_emb_c}
+    DEPENDS ${_sealed_in}/root_key.hex ${_sealed_in}/data_seed.bin ${_cs_dir}/code_seed.bin
+    COMMENT "Hades: embedded root + self-check material (example secrets)"
+    VERBATIM)
+  add_custom_target(hades_embedded_data DEPENDS ${_emb_c})
+
+  foreach(_t hades_sealed hades_sealed_th)
+    add_library(${_t} SHARED ${_runtime_sources} src/hds_selfcheck.c src/hds_engine_embedded.c ${_emb_c})
+    add_dependencies(${_t} hades_embedded_data)
+    target_include_directories(${_t} PRIVATE include)
+    target_compile_definitions(${_t} PRIVATE HADES_EMBEDDED HADES_EXPORT_API)
+    set_target_properties(${_t} PROPERTIES C_VISIBILITY_PRESET hidden POSITION_INDEPENDENT_CODE ON
+                                           LIBRARY_OUTPUT_DIRECTORY ${_sealed_dir})
+    target_link_options(${_t} PRIVATE -Wl,-z,text -s)
+    target_link_libraries(${_t} PRIVATE Threads::Threads)
+  endforeach()
+  target_compile_definitions(hades_sealed_th PRIVATE HADES_TEST_HOOKS)
+  add_custom_command(TARGET hades_sealed POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E copy $<TARGET_FILE:hades_sealed> ${_sealed_dir}/libhades_unsealed.so
+    COMMAND ${HADES_GENERATOR} seal ${_secret_args} --so $<TARGET_FILE:hades_sealed> --out $<TARGET_FILE:hades_sealed>
+    COMMENT "Hades: sealing libhades_sealed.so (post-link, android.md §5.3)"
+    VERBATIM)
+  add_custom_command(TARGET hades_sealed_th POST_BUILD
+    COMMAND ${HADES_GENERATOR} seal ${_secret_args} --so $<TARGET_FILE:hades_sealed_th>
+            --out $<TARGET_FILE:hades_sealed_th> --test-dump-md $<TARGET_FILE:hades_sealed_th>.md
+    COMMENT "Hades: sealing libhades_sealed_th.so (test hooks, M_exp ‖ D_exp dumped)"
+    VERBATIM)
+
+  # T1 C M ‖ D == JVM; T2 KATs == published; T3 shipped library vs reference KW / CMAC + CAVP GCM,
+  # exports == public API; T4 each KAT corrupted -> silent; T5 tamper sweep (tiered); T6 unsealed ->
+  # silent. Links the generated embedded data only to read y for T2.
+  add_executable(sealed_test test/sealed_test.c test/maes_support.c ${_ref_dir}/test/rsp_reader.c ${_emb_c})
+  add_dependencies(sealed_test hades_embedded_data hades_sealed hades_sealed_th)
+  target_include_directories(sealed_test PRIVATE ${_ref_dir}/test)
+  target_link_libraries(sealed_test PRIVATE hades_test_support hades_runtime hades_test_aes_ref ${CMAKE_DL_LIBS})
+  set(_sealed_args ${HADES_TEST_BLOB_DIR} ${_ref_dir}/vectors $<TARGET_FILE:hades_sealed>
+                   $<TARGET_FILE:hades_sealed_th> $<TARGET_FILE:hades_sealed_th>.md
+                   ${_sealed_dir}/libhades_unsealed.so)
+  set(_sweep_args --flips ${HADES_SWEEP_FLIPS})
+  if(HADES_SWEEP_SEED)
+    list(APPEND _sweep_args --seed ${HADES_SWEEP_SEED})
+  endif()
+  add_test(NAME sealed_test COMMAND sealed_test ${_sealed_args} ${_sweep_args})
+  set_tests_properties(sealed_test PROPERTIES TIMEOUT 2400
+    PASS_REGULAR_EXPRESSION "SEALED OK"
+    FAIL_REGULAR_EXPRESSION "SEALED FAILED|FAIL:|AddressSanitizer|UndefinedBehaviorSanitizer|runtime error:")
+
+  # Negative control (row 3.5): with the hooks library's self-check overridden by the M ‖ D of the
+  # untampered file, tampering goes undetected; the sweep must report working keys.
+  add_test(NAME sealed_detects_override
+           COMMAND sealed_test ${_sealed_args} --flips 64 --override-control)
+  set_tests_properties(sealed_detects_override PROPERTIES TIMEOUT 600
+    PASS_REGULAR_EXPRESSION "override control: working keys under tamper: [1-9][0-9]*"
+    FAIL_REGULAR_EXPRESSION "AddressSanitizer|UndefinedBehaviorSanitizer|runtime error:")
+
+  # Negative control: a sealed library has no marker left, so sealing it again must be refused.
+  add_test(NAME seal_refuses_resealing
+           COMMAND ${HADES_GENERATOR} seal ${_secret_args} --so $<TARGET_FILE:hades_sealed>
+                   --out ${_sealed_dir}/resealed.so)
+  set_tests_properties(seal_refuses_resealing PROPERTIES
+    PASS_REGULAR_EXPRESSION "seal refused: seal marker not found")
+else()
+  message(STATUS "Hades: not an ELF host: the sealed library and sealed_test are not built")
+endif()
