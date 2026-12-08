@@ -7,12 +7,11 @@
 
 ## Current focus
 
-**Phase 3 — Android.** Phase 2 is closed: the C engine holds keys only as ê behind handles
-(Model A unwrap, KEK wrap/unwrap, HDS1 import/export, AES-GCM, masked CMAC), and every operation
-agrees with BoringSSL at a pinned commit on random keys (key-domain §10 row 2.9).
-Next: the Phase 3 plan (`design.md` roadmap row 3: Gradle plugin + per-build seed, AAR with JNI,
-self-check on load, `SESSION` scope, diversified result codes/symbols), written in plan mode and
-reviewed before any code.
+**Phase 3 — Android.** The Phase 3 plan is written (`docs/android.md`): plugin-built `.so` per
+app, diversified constants/symbols, self-check sealed into the domain (no compare), `SESSION`,
+per-slot GCM IV counter, JNI + Kotlin API, JVM demo backend.
+Next: 3.2, reference SHA-256 / HMAC-SHA-256 (oracle first), then the runtime SHA-256, HMAC and
+SP 800-108 KDF that the self-check needs.
 
 ## Milestones
 
@@ -51,15 +50,23 @@ Each item is one PR; its oracle and negative control are in `docs/key-domain.md`
 
 ## Next up (Phase 3)
 
-- [ ] Phase 3 plan (`docs/`): Gradle plugin + per-build seed, AAR/JNI `KeyHandle`, self-check,
-  `SESSION`, diversified result codes and symbols; GCM IV budget decision
+Each item is one PR; its oracle and negative control are in `docs/android.md` §10.
+
+- [x] Phase 3 plan (`docs/android.md`; self-check entangled, GCM IV per-slot cap, code seed per release, JVM backend)
+- [ ] 3.2 Reference + runtime SHA-256 / HMAC-SHA-256 / SP 800-108 HMAC KDF (CAVP, RFC 4231)
+- [ ] 3.3 Generator emits diversified `hds_consts.h` + `hds_symbols.h` from the code seed
+- [ ] 3.4 `SESSION` scope + per-slot GCM IV counter
+- [ ] 3.5 Embedded root + sealed HDSE + self-check on load (host shared lib, tamper sweep)
+- [ ] 3.6 Gradle plugin: DSL, seeds, NDK build per ABI, seal, jniLibs
+- [ ] 3.7 JNI + Kotlin API (`Hades`, `KeyHandle`), emulator tests
+- [ ] 3.8 `demo/` + JVM backend: demo decrypts a backend payload (closes Phase 3)
 
 ## Open questions
 
+- Consumer apps need the NDK, because the plugin builds the diversified `.so` per app (`docs/android.md` §1.5).
+  Revisit in Phase 6 if that blocks adoption.
 - Root A half: KW keeps A clear (root bytes 0..7 have no external encoding until Phase 5,
   key-domain §11); check in Phase 4 how much the clear A exposes to BGE on round 1.
-- GCM IV budget: SP 800-38D §8.3 caps RBG IVs at 2³² invocations per key; not enforced in Phase 2
-  (in-memory slots). Decide in Phase 3 whether a per-slot counter is needed.
 - HDS1 import verify: the last combine yields T ⊕ T_blob, a forgery oracle under a debugger
   (key-domain §9.2). Measure in Phase 4 next to E lifting; harden in Phase 5 if it is cheaper.
 - Mixing bijections: Phase 1 samples uniform GL(n,2); check whether Chow requires full-rank 4×4
