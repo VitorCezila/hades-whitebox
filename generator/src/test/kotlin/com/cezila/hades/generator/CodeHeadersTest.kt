@@ -22,6 +22,12 @@ class CodeHeadersTest {
     private val include = File(System.getProperty("hades.runtime.include") ?: "../runtime/include")
     private val src = File(include.parentFile, "src")
 
+    /** The arrays EmbedEmitter writes (docs/android.md §4). */
+    private val EMBEDDED_OBJECTS = sortedSetOf(
+        "hds_emb_k_sc", "hds_emb_kat_e", "hds_emb_root", "hds_emb_root_kat_in", "hds_emb_seal",
+        "hds_emb_selftest_domain",
+    )
+
     private fun seeds(n: Int): List<ByteArray> {
         val s = DrbgStream.fromSeed(ByteArray(32) { 0x77 }, "hades/test/code-seeds".toByteArray())
         return List(n) { ByteArray(32) { s.nextByte().toByte() } }
@@ -81,8 +87,12 @@ class CodeHeadersTest {
         val scanned = CodeHeaders.scanSymbols(include).toSortedSet()
         assertTrue(defined.size > 40)
         assertTrue(scanned.containsAll(listOf("HDS_Key_Unwrap", "HDS_Engine_Init", "hds_sha256", "hds_test_set_rng")))
-        assertEquals(defined, scanned)
-        println("CodeHeaders: ${scanned.size} runtime functions mapped (header scan == source scan)")
+        // The embedded data objects (hds_embedded.h) are defined in the GENERATED hds_embedded_data.c,
+        // not in runtime/src: they are checked against the emitter's own symbol list instead.
+        val objects = scanned.filter { it.startsWith("hds_emb_") }.toSortedSet()
+        assertEquals(EMBEDDED_OBJECTS, objects)
+        assertEquals(defined, scanned - objects)
+        println("CodeHeaders: ${scanned.size} runtime symbols mapped (${objects.size} embedded objects; header scan == source scan)")
     }
 
     @Test

@@ -30,7 +30,7 @@ jobs:
   build:
     name: Build & host tests
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 75
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -100,23 +100,45 @@ jobs:
       # - bssl_diff_test (docs/key-domain.md §10 row 2.9): random keys, Hades vs BoringSSL - Model A
       #   envelope, GCM-AE/AD, KW wrap/unwrap under a KEK handle, CMAC, HDS1 export tag; seeded by the
       #   run id (printed, reproducible); controls: perturbed Hades output, BoringSSL fed a wrong key;
+      # - sealed_test (docs/android.md §10 row 3.5): the sealed shared library (embedded root, sealed
+      #   HDSE, self-check on load; -fvisibility=hidden, -z text, stripped; example secrets) built and
+      #   sealed by the generator CLI: C M || D == the sealer's, KATs == published, Model A / HDS1 +
+      #   CAVP GCM through the shipped library, each KAT corrupted -> silent, the unsealed image ->
+      #   silent, and a 1,000-flip tamper sweep (tiered: no working key anywhere; data bytes exactly
+      #   silent); controls: self-check override -> working keys, resealing refused;
       # - negative controls in all, plus corrupted-vector runs that must report the divergence and a
       #   zero-mask RNG that must trip the leak scan.
       # Must never be skipped or made non-blocking.
-      - name: Test vectors - C runtime root, AES-KW unwrap, masked AES core, SHA-256/HMAC/KDF, BoringSSL differential (host)
+      - name: Test vectors - C runtime root, AES-KW unwrap, masked AES core, SHA-256/HMAC/KDF, sealed library, BoringSSL differential (host)
         run: |
-          ./gradlew :generator:exportTestBlobs --stacktrace
+          ./gradlew :generator:exportTestBlobs :generator:installDist --stacktrace
           cmake -S runtime -B build/runtime -DCMAKE_BUILD_TYPE=Debug -DHADES_RUNTIME_SANITIZE=ON \
             -DHADES_TEST_BLOB_DIR="$PWD/generator/build/test-blobs" \
-            -DHADES_BORINGSSL_DIR="$PWD/build/boringssl-dist" -DHADES_BSSL_SEED="${{ github.run_id }}"
+            -DHADES_BORINGSSL_DIR="$PWD/build/boringssl-dist" -DHADES_BSSL_SEED="${{ github.run_id }}" \
+            -DHADES_GENERATOR="$PWD/generator/build/install/generator/bin/generator" \
+            -DHADES_SWEEP_SEED="${{ github.run_id }}"
           cmake --build build/runtime
           ctest --test-dir build/runtime --output-on-failure --verbose
+
+      # The sealed host library (EXAMPLE secrets only: FIPS-197 C.1 root key, example seeds) and its
+      # public header, for the wbc-attacker review of android.md §10 row 3.5 (interface + binary only).
+      - name: Upload sealed library (example secrets)
+        uses: actions/upload-artifact@v7
+        with:
+          name: sealed-library-example
+          path: |
+            build/runtime/sealed/libhades_sealed.so
+            runtime/include/hds_engine.h
+            runtime/include/hds_result.h
+          if-no-files-found: error
 
       # Diversified constants and symbols (docs/android.md §3, §10 row 3.3): the whole runtime suite
       # above, rebuilt against the generator's hds_consts.h + hds_symbols.h for each of 3 EXAMPLE code
       # seeds (written by exportTestBlobs under codeseed/), same flags. Adds symbols_all_mapped (no
       # HDS_/hds_ global left in the library) and the duplicated-constant negative control; the
-      # plain build above runs symbols_all_mapped as its own control (plain names must trip it).
+      # plain build above runs symbols_all_mapped as its own control (plain names must trip it). The
+      # sealed library is rebuilt and sealed with each seed's headers and code seed (sweep: 250 flips
+      # each; the plain build runs the full 1,000).
       # Must never be skipped or made non-blocking.
       - name: Test vectors - C runtime suite under 3 example code seeds (diversified constants + symbols, host)
         run: |
@@ -125,7 +147,9 @@ jobs:
             cmake -S runtime -B build/runtime-cs$n -DCMAKE_BUILD_TYPE=Debug -DHADES_RUNTIME_SANITIZE=ON \
               -DHADES_TEST_BLOB_DIR="$PWD/generator/build/test-blobs" \
               -DHADES_CODE_HEADERS_DIR="$PWD/generator/build/test-blobs/codeseed/s$n" \
-              -DHADES_BORINGSSL_DIR="$PWD/build/boringssl-dist" -DHADES_BSSL_SEED="${{ github.run_id }}"
+              -DHADES_BORINGSSL_DIR="$PWD/build/boringssl-dist" -DHADES_BSSL_SEED="${{ github.run_id }}" \
+              -DHADES_GENERATOR="$PWD/generator/build/install/generator/bin/generator" \
+              -DHADES_SWEEP_SEED="${{ github.run_id }}" -DHADES_SWEEP_FLIPS=250
             cmake --build build/runtime-cs$n
             ctest --test-dir build/runtime-cs$n --output-on-failure --verbose
             echo "::endgroup::"

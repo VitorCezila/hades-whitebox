@@ -10,8 +10,9 @@
 **Phase 3 — Android.** The Phase 3 plan is written (`docs/android.md`): plugin-built `.so` per
 app, diversified constants/symbols, self-check sealed into the domain (no compare), `SESSION`,
 per-slot GCM IV counter, JNI + Kotlin API, JVM demo backend.
-3.4 is done (`SESSION` scope bound to a per-process secret that fork children don't inherit;
-per-slot GCM IV cap at 2³²). Next: 3.5, embedded root + sealed HDSE + self-check on load.
+3.5 is done (embedded root, HDSE stored only as W = HDSE ⊕ KDF(M ‖ D), self-check on load with no
+compare; sealed host library + tiered tamper sweep). Next: 3.6, the Gradle plugin (DSL, seeds, NDK
+build per ABI, seal, jniLibs).
 
 ## Milestones
 
@@ -56,7 +57,7 @@ Each item is one PR; its oracle and negative control are in `docs/android.md` §
 - [x] 3.2 Reference + runtime SHA-256 / HMAC-SHA-256 / SP 800-108 HMAC KDF (CAVP, RFC 4231)
 - [x] 3.3 Generator emits diversified `hds_consts.h` + `hds_symbols.h` from the code seed
 - [x] 3.4 `SESSION` scope + per-slot GCM IV counter
-- [ ] 3.5 Embedded root + sealed HDSE + self-check on load (host shared lib, tamper sweep)
+- [x] 3.5 Embedded root + sealed HDSE + self-check on load (host shared lib, tamper sweep)
 - [ ] 3.6 Gradle plugin: DSL, seeds, NDK build per ABI, seal, jniLibs
 - [ ] 3.7 JNI + Kotlin API (`Hades`, `KeyHandle`), emulator tests
 - [ ] 3.8 `demo/` + JVM backend: demo decrypts a backend payload (closes Phase 3)
@@ -69,6 +70,12 @@ Each item is one PR; its oracle and negative control are in `docs/android.md` §
   key-domain §11); check in Phase 4 how much the clear A exposes to BGE on round 1.
 - HDS1 import verify: the last combine yields T ⊕ T_blob, a forgery oracle under a debugger
   (key-domain §9.2). Measure in Phase 4 next to E lifting; harden in Phase 5 if it is cheaper.
+- Seal (3.5 wbc-attacker review): E is statically rebuildable from the untouched `.so`
+  (W ⊕ KDF(M ‖ D); every input is in the file; reviewer estimate 1–3 days), and re-sealing is
+  cheap (W is outside M). Measure in Phase 4 on a non-ASan stripped build; Phase 5 decides whether
+  the seal key needs material that isn't in the image (`bindToDevice`, a backend secret).
+- `hds_rng.c` uses `getrandom`, which bionic declares from API 28 only: 3.6 must set minSdk ≥ 28 or
+  fall back to `/dev/urandom` (found compiling the runtime for android26 in step 3.5).
 - Mixing bijections: Phase 1 samples uniform GL(n,2); check whether Chow requires full-rank 4×4
   sub-blocks in MB (`docs/chow-math.md` §6) before Phase 5 hardening.
 
@@ -100,6 +107,8 @@ _(One line per metric, latest only. Filled in as things get measured.)_
 - Diversified constants + symbols (row 3.3, scope set now PERSISTENT + SESSION): CodeHeadersTest (500 seeds, min in-set distance 12, 59 runtime functions mapped, header scan == source scan); whole runtime suite under 3 example code seeds 47/47 each + plain 46/46 (ASan/UBSan, BoringSSL differential incl.); every library global renamed to h_<hex> — all pass in CI (run 48070563834); 3 negative controls caught (Hamming-11 candidate redrawn, duplicated code in hds_consts.h, plain names trip symbols_all_mapped)
 - SESSION scope (row 3.4, host, ASan/UBSan): session_test round-trip across engines + GCM + reference CMAC under k_sess 24/24; scope byte × tag × MAC key matrix + 6 unknown scope bytes with valid MACs 120/120 (12 valid imported); 2,688/2,688 bit flips rejected with no slot; another data seed 12/12 rejected; fork + exec second process rejects the parent's blob; fork child (no exec) rejects it; reset / RNG failure + retry; gates — all pass in CI (run 48070563834, plain + 3 code seeds); 2 negative controls caught (MAC compare skipped: 1,956 flips accepted; fork reset disabled: child accepts). hds1_test T6 25/25 after a scope-check fix (run 48068861389 had accepted scope byte 0x00)
 - GCM IV cap (row 3.4, SP 800-38D §8.3, per slot): gcm_test T8 counter at 2³² − 1 → 1 encryption, then 3/3 refused with `USAGE`, zeroed output and IV; decrypt unaffected; fresh slot starts at 0; T5 counter 10,000 — pass in CI (run 48070563834); negative control caught (cap check disabled: 0/3 refused)
+- Sealed host library (row 3.5, x86-64 Linux, ASan/UBSan, -fvisibility=hidden, -z text, stripped, example secrets): C self-check M ‖ D == JVM sealer M_exp ‖ D_exp; 7/7 KATs == published (KAT 7 vs reference AES under test-only Ê); shipped library Model A + GCM 40/40 and HDS1 import + GCM 40/40 (gcmDecrypt128/256 IV96/Tag128, 18 FAIL → AUTH); exports = the 10 public functions; 7/7 corrupted KATs and the unsealed image silent — pass in CI, plain + 3 code seeds (run 48084232068); 2 negative controls caught (self-check override: 54–57 working keys in 64 flips; resealing refused)
+- Tamper sweep (row 3.5, tiered, plain build, 1,000 flips over 888,973 non-writable bytes): working keys 0; data bytes 643/643 silent (0 crash, 0 timeout); .text 171 = 106 silent / 61 crash / 4 timeout; loader 186 = 105 silent / 78 crash / 1 timeout / 2 load refused — run 48084232068 (code-seed builds, 250 flips each: 0 working, data 166/166 silent). Integrity obfuscation only; re-seal cost not measured (Phase 4)
 - BGE on plain Chow root: _not run yet_
 - DCA traces to recover root key: _not run yet_
 - DCA on the masked working-key core: _not run yet_ (Phase 4; first order, expected to fall to second-order/collision)
@@ -107,4 +116,4 @@ _(One line per metric, latest only. Filled in as things get measured.)_
 - C runtime root v2 (host, ASan/UBSan, Ê in the harness): C.1 (stages A/B/C × 3 seed pairs, 9,000 blocks) + chow-math §11 differential — 102 example keys over 3 seeds × 100 = 10,200 blocks vs reference AES and AESAVS DECRYPT 284/284 (150 table generations) — all pass in CI (run 47871343116); 8 negative controls caught (incl. v1 blob rejected, wrong data seed)
 - Root v1 → v2 regression (JVM): byte-identical except exactly the 8 folded Tyi_1 and 8 T10 tables, stages A/B/C × 3 seed pairs — pass in CI (run 47871343116)
 - Chow root blob (v2): 520,208 B (16 B header + 520,192 B tables, XOR packed), unchanged by folding E; ~32 ms to generate on JVM (local)
-- Table size in APK: _not measured_ (blob not yet embedded in the .so)
+- Table size in APK: _not measured_ (root embedded in the host .so since 3.5; the APK figure comes with 3.6)

@@ -68,9 +68,11 @@ internal object CodeHeaders {
     }
 
     /**
-     * Every non-static function declared in the `*.h` files of [includeDir], sorted. Comments and
-     * preprocessor lines are stripped, statements split on `;`, `{`, `}`, `typedef` statements
-     * dropped, and the first `HDS_x(` / `hds_x(` of each statement taken. A header with `static`
+     * Every non-static function, and every `extern` array object (the embedded data of
+     * hds_embedded.h, docs/android.md §4), declared in the `*.h` files of [includeDir], sorted.
+     * Comments and preprocessor lines are stripped, statements split on `;`, `{`, `}`, `typedef`
+     * statements dropped, and the first `HDS_x(` / `hds_x(` of each statement taken, or else, for an
+     * `extern` statement, the first `hds_x[`. A header with `static`
      * or `inline` makes the scan fail loudly instead of guessing at a function body.
      */
     fun scanSymbols(includeDir: File): List<String> {
@@ -78,6 +80,7 @@ internal object CodeHeaders {
         require(!headers.isNullOrEmpty()) { "no headers in ${includeDir.path}" }
         val names = sortedSetOf<String>()
         val fn = Regex("""\b((?:HDS|hds)_[A-Za-z0-9_]+)\s*\(""")
+        val obj = Regex("""\b((?:HDS|hds)_[A-Za-z0-9_]+)\s*\[""")
         for (h in headers) {
             val code = stripPreprocessor(stripComments(h.readText()))
             require(!Regex("""\b(static|inline)\b""").containsMatchIn(code)) {
@@ -86,7 +89,12 @@ internal object CodeHeaders {
             for (stmt in code.split(';', '{', '}')) {
                 val t = stmt.trim()
                 if (t.startsWith("typedef")) continue
-                fn.find(t)?.let { names.add(it.groupValues[1]) }
+                val f = fn.find(t)
+                if (f != null) {
+                    names.add(f.groupValues[1])
+                } else if (t.startsWith("extern")) {
+                    obj.find(t)?.let { names.add(it.groupValues[1]) }
+                }
             }
         }
         return names.toList()

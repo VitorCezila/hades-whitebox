@@ -62,6 +62,18 @@ int hds_domain_load(hds_domain *d, const uint8_t *buf, size_t len) {
     return 0;
 }
 
+void hds_domain_load_raw(hds_domain *d, const uint8_t body[HDS_DOMAIN_BODY_LEN]) {
+    int p;
+    for (p = 0; p < HDS_DOMAIN_POSITIONS; p++) {
+        const uint8_t *q = body + 17u * (unsigned)p;
+        memcpy(d->a[p], q, 8);
+        memcpy(d->a_inv[p], q + 8, 8);
+        d->c[p] = q[16];
+    }
+    memcpy(d->app_tag, body + HDS_DOMAIN_E_LEN, HDS_DOMAIN_TAG_LEN);
+    memcpy(d->e_mac, body + HDS_DOMAIN_E_LEN + HDS_DOMAIN_TAG_LEN, HDS_DOMAIN_MAC_KEY_LEN);
+}
+
 int hds_domain_to_shares(const hds_domain *d, const uint8_t *e, size_t n, uint8_t *s0, uint8_t *s1) {
     size_t j;
     if (hds_rng_fill(s1, n) != 0) {

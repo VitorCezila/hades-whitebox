@@ -44,6 +44,13 @@ typedef struct {
  * and any A_p·A_p⁻¹ ≠ I or A_p⁻¹·A_p ≠ I. Returns 0, or -1 (d is then zeroed). */
 int hds_domain_load(hds_domain *d, const uint8_t *buf, size_t len);
 
+/*
+ * The sealed path (docs/android.md §4): reads an HDSE v2 BODY (HDS_DOMAIN_BODY_LEN bytes: E, app
+ * tag, ê_mac) as it is, with no check at all. Under a failed self-check the bytes are pseudorandom
+ * and d holds a garbage E; every use of E is a fixed-length byte operation, so that is safe.
+ */
+void hds_domain_load_raw(hds_domain *d, const uint8_t body[HDS_DOMAIN_BODY_LEN]);
+
 /* y = M·x over GF(2), branch-free. */
 uint8_t hds_gf2_mul8(const uint8_t rows[8], uint8_t x);
 

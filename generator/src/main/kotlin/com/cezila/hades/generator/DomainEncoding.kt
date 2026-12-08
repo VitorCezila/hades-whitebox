@@ -73,8 +73,14 @@ internal class DomainEncoding private constructor(
         val PERSONALIZATION: ByteArray = "hades/domain-encoding/v1".toByteArray(Charsets.US_ASCII)
 
         /** key-domain §3 sampling. The same data seed always gives the same E. */
-        fun sample(dataSeed: ByteArray): DomainEncoding {
-            val s = DrbgStream.fromSeed(dataSeed, PERSONALIZATION)
+        fun sample(dataSeed: ByteArray): DomainEncoding = sample(dataSeed, PERSONALIZATION)
+
+        /**
+         * The same §3 procedure from another stream, e.g. the self-test encoding E_st of
+         * docs/android.md §5.2: `sample(code_seed, "hades/selftest-domain/v1")`.
+         */
+        fun sample(seed: ByteArray, personalization: ByteArray): DomainEncoding {
+            val s = DrbgStream.fromSeed(seed, personalization)
             try {
                 val a = ArrayList<Gf2Matrix>(POSITIONS)
                 val aInv = ArrayList<Gf2Matrix>(POSITIONS)
