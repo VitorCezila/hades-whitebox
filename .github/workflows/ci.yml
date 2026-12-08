@@ -42,7 +42,7 @@ jobs:
       # - reference AES-GCM vs CAVP gcmEncryptExtIV/gcmDecrypt 128/256 (31,500 cases, none skipped);
       # - negative controls for each. Runs before the slow SDK/NDK install so a wrong cipher fails fast.
       # Must never be skipped or made non-blocking.
-      - name: Test vectors - reference AES, AES-KW, CMAC, GCM (FIPS-197, RFC 3394, SP 800-38B/D, host)
+      - name: Test vectors - reference AES, AES-KW, CMAC, GCM, SHA-256, HMAC, KDF (FIPS-197, RFC 3394, SP 800-38B/D, FIPS 180-4/198-1, SP 800-108, host)
         run: |
           cmake -S reference -B build/reference -DCMAKE_BUILD_TYPE=Debug -DHADES_REF_SANITIZE=ON
           cmake --build build/reference
@@ -103,7 +103,7 @@ jobs:
       # - negative controls in all, plus corrupted-vector runs that must report the divergence and a
       #   zero-mask RNG that must trip the leak scan.
       # Must never be skipped or made non-blocking.
-      - name: Test vectors - C runtime root, AES-KW unwrap, masked AES core, BoringSSL differential (host)
+      - name: Test vectors - C runtime root, AES-KW unwrap, masked AES core, SHA-256/HMAC/KDF, BoringSSL differential (host)
         run: |
           ./gradlew :generator:exportTestBlobs --stacktrace
           cmake -S runtime -B build/runtime -DCMAKE_BUILD_TYPE=Debug -DHADES_RUNTIME_SANITIZE=ON \

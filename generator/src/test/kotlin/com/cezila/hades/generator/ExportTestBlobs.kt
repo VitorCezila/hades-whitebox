@@ -38,6 +38,9 @@ import java.io.File
  *                                       128 sections (data seeds round-robin), then FIPS-197 C.1/C.3
  *                                       under every data seed
  *     malformed.txt                   — `<name> <blob-hex>`: data seed 1, one bad field each, VALID MAC
+ *   kdf/                              — docs/android.md §5.3 seal KDF fixtures (runtime/test/sha_test.c):
+ *     manifest.txt                    — `<ki-hex> <label-hex> <context-hex> <out-len> <out-hex>` ("-" =
+ *                                       empty), Kdf.derive on public-seed pseudorandom inputs
  */
 fun main(args: Array<String>) {
     require(args.size == 2) { "usage: ExportTestBlobsKt <out-dir> <aesavs-dir>" }
@@ -59,6 +62,32 @@ fun main(args: Array<String>) {
     exportKwSet(File(dir, "kw"), File(args[1]))
     exportDomainSet(File(dir, "domain"))
     exportHds1Set(File(dir, "hds1"), File(args[1]))
+    exportKdfSet(File(dir, "kdf"))
+}
+
+/**
+ * Labelled SP 800-108 KDF fixtures (Kdf.derive), the generator half of the seal contract of
+ * docs/android.md §5.3: the runtime must reproduce every line. Inputs are pseudorandom from a
+ * public fixed seed (never a real key): the seal shape (64-byte K_I = M ‖ D, "hades/seal/v1", empty
+ * context, 176 bytes), an empty key and empty label/context, then 200 random shapes.
+ */
+private fun exportKdfSet(dir: File) {
+    dir.mkdirs()
+    val rnd = java.util.Random(0x4b44465f53454131L) // public test seed
+    fun bytes(n: Int) = ByteArray(n).also { rnd.nextBytes(it) }
+    fun h(b: ByteArray) = if (b.isEmpty()) "-" else b.toHex()
+    val m = StringBuilder("# TEST-ONLY: public-seed pseudorandom inputs, never real keys.\n")
+    m.append("# <ki-hex> <label-hex> <context-hex> <out-len> <out-hex>  (\"-\" = empty)\n")
+    fun emit(ki: ByteArray, label: ByteArray, ctx: ByteArray, outLen: Int) {
+        m.append("${h(ki)} ${h(label)} ${h(ctx)} $outLen ${Kdf.derive(ki, label, ctx, outLen).toHex()}\n")
+    }
+    emit(bytes(64), "hades/seal/v1".toByteArray(), ByteArray(0), 176)
+    emit(ByteArray(0), ByteArray(0), ByteArray(0), 32)
+    emit(bytes(64), ByteArray(0), ByteArray(0), 1)
+    repeat(200) {
+        emit(bytes(rnd.nextInt(130)), bytes(rnd.nextInt(41)), bytes(rnd.nextInt(41)), 1 + rnd.nextInt(400))
+    }
+    File(dir, "manifest.txt").writeText(m.toString())
 }
 
 /** E of example data seed idx + 1, paired with example code seed idx + 1. */

@@ -45,7 +45,12 @@ foreach(_pin
     "KW_AD_128.txt=45af11e9bcbbace141a46c014bde3eb872f666e48dcb0298201f0f47926304e4"
     "KW_AE_128.txt=ede25239dc6c6e6d045e35783bca1c46b93630272980ba3eea8eaaf3216203d3"
     "KW_AD_256.txt=92a4b36140bfc40c2c01f4aec620d65cfa5bacca55dd6b769fbbc1b338e84c85"
-    "KW_AE_256.txt=58db9474ba937a8235d15d07ddab38179e957ec1d5e5a017c13387ac68a8026e")
+    "KW_AE_256.txt=58db9474ba937a8235d15d07ddab38179e957ec1d5e5a017c13387ac68a8026e"
+    "SHA256ShortMsg.rsp=75e1cb83994638481808e225b9eb0c1ebd0c232d952ac42b61abce6363be283c"
+    "SHA256LongMsg.rsp=6fac36f37360bcf74ffcf4465c18e30d6d5a04cc90885b901fc3130c16060974"
+    "SHA256Monte.rsp=29ea30c6bb4b84e425fb8c1d731c6bb852dac935825f2bd1143e5d3c4f10bfb9"
+    "HMAC.rsp=cf27b6ad24fc3d72f8d18f8cee8a2b366302395cc50f5d9e607fbce4e98001eb"
+    "KDFCTR_gen.rsp=d3f568ad2a034b6b5b0bf0c7944170aa1a39c140b20d172a716b497792e8f713")
   string(REPLACE "=" ";" _pin "${_pin}")
   list(GET _pin 0 _vf)
   list(GET _pin 1 _vh)
@@ -55,8 +60,15 @@ foreach(_pin
   endif()
 endforeach()
 
-add_library(hades_aes_ref STATIC src/aes_ref.c src/kw_ref.c src/cmac_ref.c src/gcm_ref.c)
+add_library(hades_aes_ref STATIC src/aes_ref.c src/kw_ref.c src/cmac_ref.c src/gcm_ref.c
+            src/sha256_ref.c src/hmac_ref.c src/kdf_ref.c)
 target_include_directories(hades_aes_ref PUBLIC include)
+
+# Reference SHA-256 / HMAC-SHA-256 / SP 800-108 KDF vs FIPS 180-4 examples, CAVP SHA256*,
+# HMAC [L=32], RFC 4231, KDFCTR HMAC_SHA256 BEFORE_FIXED (docs/android.md §10 row 3.2).
+add_executable(sha_kat test/sha_kat.c test/sha2_vectors.c test/rsp_reader.c)
+target_include_directories(sha_kat PRIVATE test)
+target_link_libraries(sha_kat PRIVATE hades_aes_ref)
 
 add_executable(fips197_kat test/kat_main.c)
 target_link_libraries(fips197_kat PRIVATE hades_aes_ref)
@@ -81,6 +93,50 @@ add_test(NAME fips197_kat COMMAND fips197_kat ${CMAKE_CURRENT_SOURCE_DIR}/vector
 add_test(NAME kw_kat COMMAND kw_kat ${CMAKE_CURRENT_SOURCE_DIR}/vectors)
 add_test(NAME cmac_kat COMMAND cmac_kat ${CMAKE_CURRENT_SOURCE_DIR}/vectors)
 add_test(NAME gcm_kat COMMAND gcm_kat ${CMAKE_CURRENT_SOURCE_DIR}/vectors)
+add_test(NAME sha_kat COMMAND sha_kat ${CMAKE_CURRENT_SOURCE_DIR}/vectors)
+
+# SHA-256 / HMAC / KDF negative controls (build-dir copies; the vendored files are never touched).
+# One expected byte is flipped in each file and each runner must report exactly that divergence:
+#  - SHA256ShortMsg Len = 8: MD 28.. -> 38..;
+#  - HMAC.rsp [L=32] Count 0: Mac 05.. -> 15..;
+#  - KDFCTR_gen.rsp HMAC_SHA256 BEFORE_FIXED RLEN=32 COUNT=0: KO 10.. -> 20..
+set(_sha_corrupt_dir ${CMAKE_CURRENT_BINARY_DIR}/sha_vectors_corrupted)
+file(COPY ${CMAKE_CURRENT_SOURCE_DIR}/vectors/SHA256ShortMsg.rsp
+          ${CMAKE_CURRENT_SOURCE_DIR}/vectors/SHA256LongMsg.rsp
+          ${CMAKE_CURRENT_SOURCE_DIR}/vectors/SHA256Monte.rsp
+          ${CMAKE_CURRENT_SOURCE_DIR}/vectors/HMAC.rsp
+          ${CMAKE_CURRENT_SOURCE_DIR}/vectors/KDFCTR_gen.rsp
+     DESTINATION ${_sha_corrupt_dir})
+foreach(_ctl
+    "SHA256ShortMsg.rsp|MD = 28969cdfa74a12c82f3bad960b0b000aca2ac329deea5c2328ebc6f2ba9802c1|MD = 38969cdfa74a12c82f3bad960b0b000aca2ac329deea5c2328ebc6f2ba9802c1"
+    "HMAC.rsp|Mac = 05d1243e6465ed9620c9aec1c351a186|Mac = 15d1243e6465ed9620c9aec1c351a186"
+    "KDFCTR_gen.rsp|KO = 10621342bfb0fd40046c0e29f2cfdbf0|KO = 20621342bfb0fd40046c0e29f2cfdbf0")
+  string(REPLACE "|" ";" _ctl "${_ctl}")
+  list(GET _ctl 0 _cf)
+  list(GET _ctl 1 _cold)
+  list(GET _ctl 2 _cnew)
+  file(READ ${_sha_corrupt_dir}/${_cf} _ctext)
+  string(REPLACE "${_cold}" "${_cnew}" _ctext_bad "${_ctext}")
+  if(_ctext_bad STREQUAL _ctext)
+    message(FATAL_ERROR "negative control: target vector not found in ${_cf}")
+  endif()
+  file(WRITE ${_sha_corrupt_dir}/${_cf} "${_ctext_bad}")
+endforeach()
+add_test(NAME sha_kat_detects_corrupt_digest COMMAND sha_kat ${_sha_corrupt_dir})
+set_tests_properties(sha_kat_detects_corrupt_digest PROPERTIES
+  PASS_REGULAR_EXPRESSION
+  "SHA256ShortMsg\\.rsp Len=8: first diverging byte: index 0 \\(expected 38, actual 28\\)"
+  FAIL_REGULAR_EXPRESSION "AddressSanitizer|UndefinedBehaviorSanitizer|runtime error:|FATAL")
+add_test(NAME sha_kat_detects_corrupt_hmac COMMAND sha_kat ${_sha_corrupt_dir})
+set_tests_properties(sha_kat_detects_corrupt_hmac PROPERTIES
+  PASS_REGULAR_EXPRESSION
+  "HMAC\\.rsp \\[L=32\\] Count=0 Klen=40 Tlen=16: first diverging byte: index 0 \\(expected 15, actual 05\\)"
+  FAIL_REGULAR_EXPRESSION "AddressSanitizer|UndefinedBehaviorSanitizer|runtime error:|FATAL")
+add_test(NAME sha_kat_detects_corrupt_kdf COMMAND sha_kat ${_sha_corrupt_dir})
+set_tests_properties(sha_kat_detects_corrupt_kdf PROPERTIES
+  PASS_REGULAR_EXPRESSION
+  "RLEN=32\\] COUNT=0 L=128: first diverging byte: index 0 \\(expected 20, actual 10\\)"
+  FAIL_REGULAR_EXPRESSION "AddressSanitizer|UndefinedBehaviorSanitizer|runtime error:|FATAL")
 
 # GCM negative controls (build-dir copies; the vendored files are never touched):
 #  - gcmEncryptExtIV128 first group, Count 0: Tag 25.. -> 35..; the runner must report it;

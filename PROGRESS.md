@@ -10,8 +10,8 @@
 **Phase 3 — Android.** The Phase 3 plan is written (`docs/android.md`): plugin-built `.so` per
 app, diversified constants/symbols, self-check sealed into the domain (no compare), `SESSION`,
 per-slot GCM IV counter, JNI + Kotlin API, JVM demo backend.
-Next: 3.2, reference SHA-256 / HMAC-SHA-256 (oracle first), then the runtime SHA-256, HMAC and
-SP 800-108 KDF that the self-check needs.
+3.2 is done (SHA-256 / HMAC / SP 800-108 KDF in reference, runtime and generator).
+Next: 3.3, the generator emits diversified `hds_consts.h` + `hds_symbols.h` from the code seed.
 
 ## Milestones
 
@@ -53,7 +53,7 @@ Each item is one PR; its oracle and negative control are in `docs/key-domain.md`
 Each item is one PR; its oracle and negative control are in `docs/android.md` §10.
 
 - [x] Phase 3 plan (`docs/android.md`; self-check entangled, GCM IV per-slot cap, code seed per release, JVM backend)
-- [ ] 3.2 Reference + runtime SHA-256 / HMAC-SHA-256 / SP 800-108 HMAC KDF (CAVP, RFC 4231)
+- [x] 3.2 Reference + runtime SHA-256 / HMAC-SHA-256 / SP 800-108 HMAC KDF (CAVP, RFC 4231)
 - [ ] 3.3 Generator emits diversified `hds_consts.h` + `hds_symbols.h` from the code seed
 - [ ] 3.4 `SESSION` scope + per-slot GCM IV counter
 - [ ] 3.5 Embedded root + sealed HDSE + self-check on load (host shared lib, tamper sweep)
@@ -94,6 +94,9 @@ _(One line per metric, latest only. Filled in as things get measured.)_
 - Generator CMAC (JVM): SP 800-38B App. D + CAVP CMACGen/Ver 128/256 (672) — pass in CI (run 47929740837); HDSE v2 / HDS1 layout tests pass; 1 negative control caught
 - Chow generator (JVM, stage C): FIPS-197 A.1/C.1 + CAVP HMAC_DRBG SHA-256 (240) + AESAVS DECRYPT (284) + 10,200-block differential vs JDK AES — all pass in CI; 3 negative controls caught
 - BoringSSL differential (pinned 3dc4b638, tag 0.20261105.0; host, ASan/UBSan, random keys, seed = run id): Model A envelope 400/400, GCM-AE 1,200/1,200, GCM-AD 1,200/1,200 (+ tamper rejected by both 1,200/1,200), KW wrap 600/600, KW unwrap 800/800 (+ wrong KEK rejected by both 800/800), masked CMAC 1,000/1,000, HDS1 export tag 400/400 — all pass in CI (run 47943894479); 2 negative controls caught every case of every family (perturbed Hades output, BoringSSL fed a wrong key)
+- Reference SHA-256 / HMAC-SHA-256 / SP 800-108 KDF (host, ASan/UBSan): FIPS 180-4 examples + CAVP SHA256ShortMsg/LongMsg (129, one-shot and byte by byte) + SHA256Monte (100) + RFC 4231 1–7 + CAVP HMAC L=32 (225) + CAVP KDFCTR HMAC_SHA256 BEFORE_FIXED RLEN 8/16/24/32 (160) — 760/760 pass in CI (run 48047507238); 3 negative controls caught (flipped MD, Mac, KO); vector files SHA-256-pinned
+- Runtime SHA-256 / HMAC / KDF, unmasked by design (host, ASan/UBSan): the same vectors one-shot + chunked, KDFCTR RLEN=32 (40), 18,000-case differential vs reference, 203/203 generator KDF fixtures (seal contract) — 19,074/19,074 pass in CI (run 48047507238); 3 negative controls caught (perturbed reference, flipped KO, flipped fixture)
+- Generator KDF (JVM): CAVP KDFCTR HMAC_SHA256 BEFORE_FIXED RLEN=32 (40) + JDK HmacSHA256 vs RFC 4231 1–7 — pass in CI (run 48047507238); 1 negative control caught
 - BGE on plain Chow root: _not run yet_
 - DCA traces to recover root key: _not run yet_
 - DCA on the masked working-key core: _not run yet_ (Phase 4; first order, expected to fall to second-order/collision)
