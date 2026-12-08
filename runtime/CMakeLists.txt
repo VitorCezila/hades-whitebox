@@ -55,9 +55,10 @@ if(NOT HADES_TEST_BLOB_DIR OR NOT EXISTS "${HADES_TEST_BLOB_DIR}/c1_stageC_seed1
    OR NOT EXISTS "${HADES_TEST_BLOB_DIR}/domain/manifest.txt"
    OR NOT EXISTS "${HADES_TEST_BLOB_DIR}/domain/d1_v1.hdse"
    OR NOT EXISTS "${HADES_TEST_BLOB_DIR}/hds1/manifest.txt"
-   OR NOT EXISTS "${HADES_TEST_BLOB_DIR}/hds1/malformed.txt")
+   OR NOT EXISTS "${HADES_TEST_BLOB_DIR}/hds1/malformed.txt"
+   OR NOT EXISTS "${HADES_TEST_BLOB_DIR}/kdf/manifest.txt")
   message(FATAL_ERROR "HADES_TEST_BLOB_DIR must point at the output of "
-                      "'./gradlew :generator:exportTestBlobs' (missing c1_stageC_seed1.c, c1_v1_stageC_seed1.hdsr, diff/, kw/, domain/ or hds1/ files)")
+                      "'./gradlew :generator:exportTestBlobs' (missing c1_stageC_seed1.c, c1_v1_stageC_seed1.hdsr, diff/, kw/, domain/, hds1/ or kdf/ files)")
 endif()
 
 # Reference AES oracle, TEST-ONLY: it takes raw keys and is not constant-time. It must never be
@@ -402,15 +403,17 @@ set_tests_properties(hds1_detects_skipped_mac PROPERTIES
 # --- SHA-256 / HMAC-SHA-256 / SP 800-108 KDF for the self-check (docs/android.md §5, §10 row 3.2) ---
 
 # The same vector runners as reference/test/sha_kat.c (FIPS 180-4, CAVP SHA256*/HMAC/KDFCTR,
-# RFC 4231), plus the differential vs the reference SHA-256 / HMAC / KDF on pseudorandom inputs.
+# RFC 4231), the differential vs the reference SHA-256 / HMAC / KDF on pseudorandom inputs, and the
+# generator's labelled-KDF fixtures (kdf/manifest.txt: the seal contract of android.md §5.3).
 add_executable(sha_test test/sha_test.c ${_ref_dir}/test/sha2_vectors.c ${_ref_dir}/test/rsp_reader.c)
 target_include_directories(sha_test PRIVATE ${_ref_dir}/test)
 target_link_libraries(sha_test PRIVATE hades_runtime hades_test_aes_ref)
-add_test(NAME sha_test COMMAND sha_test ${_ref_dir}/vectors)
+set(_kdf_fixtures ${HADES_TEST_BLOB_DIR}/kdf/manifest.txt)
+add_test(NAME sha_test COMMAND sha_test ${_ref_dir}/vectors ${_kdf_fixtures})
 
 # Negative control: the first reference output of each differential family has one bit flipped;
 # the test must report each of those exact mismatches.
-add_test(NAME sha_detects_perturbed_reference COMMAND sha_test ${_ref_dir}/vectors --perturb-ref)
+add_test(NAME sha_detects_perturbed_reference COMMAND sha_test ${_ref_dir}/vectors ${_kdf_fixtures} --perturb-ref)
 set_tests_properties(sha_detects_perturbed_reference PROPERTIES
   PASS_REGULAR_EXPRESSION
   "differential SHA-256 case 0 \\(len [0-9]+\\): first diverging byte: index 0.*differential HMAC case 0 .*: first diverging byte: index 0.*differential KDF case 0 .*: first diverging byte: index 0.*differential raw KDF case 0 .*: first diverging byte: index 0"
@@ -430,10 +433,32 @@ if(_kdfctr_bad STREQUAL _kdfctr)
   message(FATAL_ERROR "negative control: target vector not found in KDFCTR_gen.rsp")
 endif()
 file(WRITE ${_sha_corrupt_dir}/KDFCTR_gen.rsp "${_kdfctr_bad}")
-add_test(NAME sha_detects_corrupt_kdf_vector COMMAND sha_test ${_sha_corrupt_dir})
+add_test(NAME sha_detects_corrupt_kdf_vector COMMAND sha_test ${_sha_corrupt_dir} ${_kdf_fixtures})
 set_tests_properties(sha_detects_corrupt_kdf_vector PROPERTIES
   PASS_REGULAR_EXPRESSION
   "RLEN=32\\] COUNT=0 L=128: first diverging byte: index 0 \\(expected 20, actual 10\\)"
+  FAIL_REGULAR_EXPRESSION "AddressSanitizer|UndefinedBehaviorSanitizer|runtime error:|FATAL")
+
+# Negative control: a build-dir copy of the generator fixtures with the first output nibble of the
+# seal-shaped line (line 3: 64-byte K_I, "hades/seal/v1", empty context, 176 bytes) changed; the
+# runtime must report that line.
+file(READ ${_kdf_fixtures} _kdffix)
+string(REGEX MATCH "\n([0-9a-f]+ [0-9a-f]+ - 176 )([0-9a-f])" _kdffix_m "${_kdffix}")
+if(NOT _kdffix_m)
+  message(FATAL_ERROR "negative control: seal-shaped line not found in kdf/manifest.txt")
+endif()
+set(_kdffix_pre "${CMAKE_MATCH_1}")
+if(CMAKE_MATCH_2 STREQUAL "0")
+  set(_kdffix_new "1")
+else()
+  set(_kdffix_new "0")
+endif()
+string(REPLACE "${_kdffix_m}" "\n${_kdffix_pre}${_kdffix_new}" _kdffix_bad "${_kdffix}")
+file(WRITE ${CMAKE_CURRENT_BINARY_DIR}/kdf_fixtures_corrupted.txt "${_kdffix_bad}")
+add_test(NAME sha_detects_corrupt_kdf_fixture
+         COMMAND sha_test ${_ref_dir}/vectors ${CMAKE_CURRENT_BINARY_DIR}/kdf_fixtures_corrupted.txt)
+set_tests_properties(sha_detects_corrupt_kdf_fixture PROPERTIES
+  PASS_REGULAR_EXPRESSION "generator KDF fixture line 3 \\(ki 64, out 176\\): first diverging byte: index 0"
   FAIL_REGULAR_EXPRESSION "AddressSanitizer|UndefinedBehaviorSanitizer|runtime error:|FATAL")
 
 # --- Phase 2 close: differential vs BoringSSL (docs/key-domain.md §1 decision 3, §10 row 2.9) ---

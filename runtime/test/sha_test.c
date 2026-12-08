@@ -2,7 +2,7 @@
  * sha_test.c — the runtime's SHA-256, HMAC-SHA-256 and SP 800-108 KDF (hds_sha256.c) against the
  * vectors and against the reference oracle (docs/android.md §10 row 3.2).
  *
- * Usage: sha_test <vectors_dir> [--perturb-ref]
+ * Usage: sha_test <vectors_dir> <kdf_manifest> [--perturb-ref]
  *
  *   1. Vectors, through the same runners as reference/test/sha_kat.c (sha2_vectors.c): FIPS 180-4
  *      examples, CAVP SHA256ShortMsg/LongMsg/Monte, RFC 4231 1-7, CAVP HMAC [L=32], CAVP KDFCTR
@@ -13,7 +13,10 @@
  *      (0..1,100 B), 5,000 HMACs (key 0..200 B, message 0..600 B), 2,000 labelled KDFs (K_I
  *      1..100 B incl. 64 B as M ‖ D; out 1..400 B incl. the 176 B seal length) and 1,000 raw
  *      KDFs, every runtime input chunked.
- *   3. KDF argument refusals.
+ *   3. The generator's labelled-KDF fixtures (<blob dir>/kdf/manifest.txt, Kdf.derive on the JDK's
+ *      HmacSHA256): the runtime must reproduce every line. This is the generator <-> runtime
+ *      contract the seal of docs/android.md §5.3 depends on.
+ *   4. KDF argument refusals.
  *
  * --perturb-ref (negative control): flips one bit of the reference output of the first case of
  * each differential family; the test must then report those mismatches and fail.
@@ -25,6 +28,7 @@
 #include "hmac_ref.h"
 #include "kdf_ref.h"
 #include "sha256_ref.h"
+#include "rsp_reader.h"
 #include "sha2_vectors.h"
 
 #include <stdio.h>
@@ -215,6 +219,63 @@ static void diff_kdf(sha2_tally *t)
     }
 }
 
+/* "-" is an empty field. Returns 0, or -1 on bad hex / overflow. */
+static int fixture_hex(const char *s, uint8_t *out, size_t cap, size_t *len)
+{
+    if (strcmp(s, "-") == 0) {
+        *len = 0;
+        return 0;
+    }
+    return rsp_hex(s, out, cap, len);
+}
+
+static void check_fixtures(const char *path, sha2_tally *t)
+{
+    static char line[4096];
+    static char f_ki[512], f_label[512], f_ctx[512], f_out[1024];
+    static uint8_t ki[256], label[256], ctx[256], want[512], got[512];
+    size_t ki_len, label_len, ctx_len, want_len;
+    unsigned out_len, n = 0, lineno = 0;
+    char source[96];
+    FILE *f = fopen(path, "rb");
+
+    if (f == NULL) {
+        printf("FATAL [%s] cannot open %s\n", t->name, path);
+        t->fatal = 1;
+        return;
+    }
+    while (fgets(line, sizeof(line), f) != NULL) {
+        lineno++;
+        if (line[0] == '#' || line[0] == '\n' || line[0] == '\r') {
+            continue;
+        }
+        if (sscanf(line, "%511s %511s %511s %u %1023s", f_ki, f_label, f_ctx, &out_len, f_out) != 5 ||
+            fixture_hex(f_ki, ki, sizeof(ki), &ki_len) != 0 ||
+            fixture_hex(f_label, label, sizeof(label), &label_len) != 0 ||
+            fixture_hex(f_ctx, ctx, sizeof(ctx), &ctx_len) != 0 ||
+            rsp_hex(f_out, want, sizeof(want), &want_len) != 0 || want_len != out_len) {
+            printf("FATAL [%s] %s line %u: malformed fixture\n", t->name, path, lineno);
+            t->fatal = 1;
+            break;
+        }
+        snprintf(source, sizeof(source), "generator KDF fixture line %u (ki %u, out %u)", lineno,
+                 (unsigned)ki_len, out_len);
+        if (hds_kdf_hmac_sha256(ki, ki_len, label, label_len, ctx, ctx_len, got, out_len) != 0) {
+            t->fail++;
+            printf("FAIL [%s] %s: refused\n", t->name, source);
+        } else {
+            sha2_check(t, source, want, got, out_len);
+        }
+        n++;
+    }
+    fclose(f);
+    if (n != 203) {
+        printf("FATAL [%s] %s: read %u fixtures, expected 203\n", t->name, path, n);
+        t->fatal = 1;
+    }
+    printf("  %s: %u generator fixtures\n", path, n);
+}
+
 static void test_refusals(sha2_tally *t)
 {
     static const uint8_t ki[32] = {0};
@@ -236,7 +297,7 @@ int main(int argc, char **argv)
 {
     static const sha2_impl oneshot = {rt_sha256, rt_hmac, rt_kdf_ctr};
     static const sha2_impl chunked = {rt_sha256_chunked, rt_hmac_chunked, rt_kdf_ctr};
-    sha2_tally sets[9] = {
+    sha2_tally sets[10] = {
         {"SHA-256 FIPS 180-4 examples", 0, 0, 0, 0},
         {"SHA-256 CAVP ShortMsg + LongMsg (one-shot)", 0, 0, 0, 0},
         {"SHA-256 CAVP ShortMsg + LongMsg (chunked)", 0, 0, 0, 0},
@@ -245,16 +306,17 @@ int main(int argc, char **argv)
         {"KDF CTR HMAC-SHA-256 BEFORE_FIXED RLEN=32 (CAVP)", 0, 0, 0, 0},
         {"differential vs reference: SHA-256, HMAC", 0, 0, 0, 0},
         {"differential vs reference: KDF (labelled + raw)", 0, 0, 0, 0},
+        {"generator KDF fixtures (seal contract)", 0, 0, 0, 0},
         {"KDF argument refusals", 0, 0, 0, 0},
     };
     unsigned total_pass = 0, total_fail = 0, k;
     int fatal = 0;
 
-    if (argc < 2 || argc > 3 || (argc == 3 && strcmp(argv[2], "--perturb-ref") != 0)) {
-        fprintf(stderr, "usage: %s <vectors_dir> [--perturb-ref]\n", argv[0]);
+    if (argc < 3 || argc > 4 || (argc == 4 && strcmp(argv[3], "--perturb-ref") != 0)) {
+        fprintf(stderr, "usage: %s <vectors_dir> <kdf_manifest> [--perturb-ref]\n", argv[0]);
         return 2;
     }
-    g_perturb = argc == 3;
+    g_perturb = argc == 4;
     printf("Hades runtime SHA-256 / HMAC-SHA-256 / SP 800-108 KDF%s\n",
            g_perturb ? " - NEGATIVE CONTROL: reference outputs perturbed" : "");
 
@@ -273,7 +335,8 @@ int main(int argc, char **argv)
     diff_sha(&sets[6]);
     diff_hmac(&sets[6]);
     diff_kdf(&sets[7]);
-    test_refusals(&sets[8]);
+    check_fixtures(argv[2], &sets[8]);
+    test_refusals(&sets[9]);
 
     printf("\nSummary:\n");
     for (k = 0; k < sizeof(sets) / sizeof(sets[0]); k++) {
