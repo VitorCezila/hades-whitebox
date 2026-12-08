@@ -213,14 +213,17 @@ class HadesApiTest {
     fun wrongThreadAndClosedInstanceThrow() {
         val h = Hades.init(context)
         val key = h.unwrap(envelope(ALG_AES128, USAGE_ENCRYPT, bytes(16)))
-        var other: Throwable? = null
+        var onEncrypt: Throwable? = null
+        var onClose: Throwable? = null
         val t = Thread {
-            other = runCatching { h.encrypt(key, ByteArray(0), bytes(1)) }.exceptionOrNull()
-                ?: runCatching { key.close() }.exceptionOrNull()
+            onEncrypt = runCatching { h.encrypt(key, ByteArray(0), bytes(1)) }.exceptionOrNull()
+            onClose = runCatching { key.close() }.exceptionOrNull()
         }
         t.start()
         t.join()
-        assertTrue("wrong thread: $other", other is IllegalStateException)
+        assertTrue("wrong-thread encrypt: $onEncrypt", onEncrypt is IllegalStateException)
+        assertTrue("wrong-thread KeyHandle.close: $onClose", onClose is IllegalStateException)
+        assertEquals("KeyHandle(closed=false)", key.toString())
         h.close()
         expect<IllegalStateException> { h.unwrap(envelope(ALG_AES128, USAGE_ENCRYPT, bytes(16))) }
         expect<IllegalStateException> { h.encrypt(key, ByteArray(0), bytes(1)) }

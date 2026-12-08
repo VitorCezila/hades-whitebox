@@ -261,6 +261,7 @@ jobs:
         with:
           name: android-it-results
           path: |
+            hades/build/test-results/testDebugUnitTest/
             hades-test/build/outputs/androidTest-results/
             build/android-it/
           if-no-files-found: ignore

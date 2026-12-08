@@ -5,8 +5,9 @@
 #   2. rebuilds :hades-test with -Phades.testOnly.perturbDecrypt=true (the JNI decrypt flips byte 0
 #      of its output; the plugin refuses the switch on release variants) and reruns the suite, which
 #      MUST fail;
-#   3. checks the perturbed run's XML: every decrypt-checking test failed and every other test
-#      passed, so the failure is the perturbation being caught, not a crash or a boot problem.
+#   3. checks the perturbed run's XML: every decrypt-checking test failed on an output-byte
+#      assertion at element [0] and every other test passed, so the failure is the perturbation
+#      being caught, not a crash or a boot problem.
 set -euo pipefail
 
 results=hades-test/build/outputs/androidTest-results/connected/debug
@@ -27,11 +28,19 @@ must_fail = {"modelADifferential", "cavpGcmDecrypt", "persistentExportImportRoun
              "sessionAcrossTwoInstances", "wrapAndUnwrapWithKek"}
 must_pass = {"everyEnvelopeBitFlipIsInvalidBlob", "usageIsEnforced", "handlesAreChecked",
              "argumentsAreChecked", "tableFullAfter64Keys", "wrongThreadAndClosedInstanceThrow"}
+# A caught perturbation is an assertion on the output bytes ("arrays first differed at element
+# [0]"), never a crash or an exception: any other failure cause does not count as caught.
 status = {}
 for f in glob.glob(sys.argv[1] + "/**/*.xml", recursive=True):
     for tc in ET.parse(f).getroot().iter("testcase"):
-        bad = tc.find("failure") is not None or tc.find("error") is not None
-        status[tc.get("name")] = "fail" if bad else "pass"
+        if tc.find("error") is not None:
+            status[tc.get("name")] = "error"
+        elif (fl := tc.find("failure")) is not None:
+            text = (fl.get("message") or "") + (fl.text or "")
+            ok = "AssertionError" in text and "arrays first differed at element [0]" in text
+            status[tc.get("name")] = "fail" if ok else "fail-other"
+        else:
+            status[tc.get("name")] = "pass"
 print("perturbed run:", dict(sorted(status.items())))
 missing = (must_fail | must_pass) - status.keys()
 wrong = [n for n in must_fail if status.get(n) != "fail"] + [n for n in must_pass if status.get(n) != "pass"]
