@@ -7,11 +7,10 @@
 
 ## Current focus
 
-**Phase 4 — Break.** Phase 3 is closed: the plugin-built demo app (`demo/`) unwraps a Model A
-envelope and decrypts a payload that the example backend (`demo/backend`, JDK crypto only) issued
-under the published example root key, checked on an x86_64 emulator in CI. Next: the Phase 4 plan
-(`attacks/`: BGE, DCA, DFA against the Phase 1–3 artifacts, with a cost per layer), which also
-settles the open questions marked "Phase 4" below.
+**Phase 4 — Break.** The Phase 4 plan is written (`docs/attacks.md`): four targets in order
+(Chow root, masked working-key core, E lifting + re-seal, HDS1 verify oracle), measured on the
+Release stripped sealed host library with example secrets only; attack code by `wbc-attacker`,
+tracing/fault tools from Side-Channel Marvels pinned in CI. Next: 4.2, the harness (plumbing only).
 
 ## Milestones
 
@@ -63,24 +62,32 @@ Each item is one PR; its oracle and negative control are in `docs/android.md` §
 
 ## Next up (Phase 4)
 
-- [ ] Phase 4 plan (`docs/attacks.md`: BGE, DCA, DFA targets, harness, metrics per layer; the open questions marked Phase 4)
+Each item is one PR; its oracle and negative control are in `docs/attacks.md` §7.
+
+- [x] Phase 4 plan (`docs/attacks.md`; targets, separation, pinned SCM tooling, example secrets only)
+- [ ] 4.2 Harness: Release `hades_sealed` target, driver, control builds, `attacks` CI job, report format
+- [ ] 4.3 Root: BGE (`wbc-attacker`)
+- [ ] 4.4 Root: DCA and DFA (`wbc-attacker`)
+- [ ] 4.5 Masked working-key core: DCA (`wbc-attacker`)
+- [ ] 4.6 E rebuild + re-seal cost (`wbc-attacker`)
+- [ ] 4.7 HDS1 verify forgery oracle; `docs/attack-report.md` complete (closes Phase 4)
 
 ## Open questions
 
 - Consumer apps need the NDK, because the plugin builds the diversified `.so` per app (`docs/android.md` §1.5).
   Revisit in Phase 6 if that blocks adoption.
 - Root A half: KW keeps A clear (root bytes 0..7 have no external encoding until Phase 5,
-  key-domain §11); check in Phase 4 how much the clear A exposes to BGE on round 1.
+  key-domain §11); check in Phase 4 how much the clear A exposes to BGE on round 1 (4.3/4.4).
 - HDS1 import verify: the last combine yields T ⊕ T_blob, a forgery oracle under a debugger
-  (key-domain §9.2). Measure in Phase 4 next to E lifting; harden in Phase 5 if it is cheaper.
+  (key-domain §9.2). Measure in Phase 4 (4.7) next to E lifting; harden in Phase 5 if it is cheaper.
 - Seal (3.5 wbc-attacker review): E is statically rebuildable from the untouched `.so`
   (W ⊕ KDF(M ‖ D); every input is in the file; reviewer estimate 1–3 days), and re-sealing is
-  cheap (W is outside M). Measure in Phase 4 on a non-ASan stripped build; Phase 5 decides whether
+  cheap (W is outside M). Measure in Phase 4 (4.6) on a non-ASan stripped build; Phase 5 decides whether
   the seal key needs material that isn't in the image (`bindToDevice`, a backend secret).
 - JNI: one global mutex serializes every operation of every `Hades` instance (android.md §8, 3.7).
   Benchmark multi-threaded use in Phase 6; per-engine locking if it matters.
 - Mixing bijections: Phase 1 samples uniform GL(n,2); check whether Chow requires full-rank 4×4
-  sub-blocks in MB (`docs/chow-math.md` §6) before Phase 5 hardening.
+  sub-blocks in MB (`docs/chow-math.md` §6) before Phase 5 hardening (4.3 records the cost).
 
 ## Latest numbers
 
