@@ -43,7 +43,7 @@ static uint16_t load_le16(const uint8_t *p) {
 }
 
 /* Hygiene only (not a security claim): wipe stack temporaries in a way the compiler keeps. */
-static void hds_memzero(void *p, size_t n) {
+static void root_memzero(void *p, size_t n) {
     volatile uint8_t *v = (volatile uint8_t *)p;
     while (n--) *v++ = 0;
 }
@@ -126,8 +126,8 @@ void hds_root_decrypt_block(const hds_root *root, const uint8_t in[HDS_ROOT_BLOC
     }
     memcpy(out, next, 16); /* `out` written last, so in/out may alias */
 
-    hds_memzero(s, sizeof s);
-    hds_memzero(next, sizeof next);
-    hds_memzero(a, sizeof a);
-    hds_memzero(m, sizeof m);
+    root_memzero(s, sizeof s);
+    root_memzero(next, sizeof next);
+    root_memzero(a, sizeof a);
+    root_memzero(m, sizeof m);
 }

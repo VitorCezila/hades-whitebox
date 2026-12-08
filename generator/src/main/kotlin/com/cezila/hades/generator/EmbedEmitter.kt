@@ -16,6 +16,26 @@ package com.cezila.hades.generator
  * The clear HDSE is never written here. Generated into build/, never committed or logged.
  */
 internal object EmbedEmitter {
+    /**
+     * The whole `generator embed` path (CLI and Gradle plugin): the stage C root for [rootKey] under
+     * the code seed and the data seed's E, plus the self-check material of the code seed. The
+     * caller wipes its inputs; every intermediate here is wiped.
+     */
+    fun emitFor(rootKey: ByteArray, codeSeed: ByteArray, dataSeed: ByteArray): String {
+        val data = DataDomain.sample(dataSeed)
+        val blob = try {
+            TableBlob.write(ChowGenerator.generate(rootKey, codeSeed, data.e, Stage.C))
+        } finally {
+            data.wipe()
+        }
+        val material = SelfCheckMaterial.fromCodeSeed(codeSeed)
+        try {
+            return emit(blob, material)
+        } finally {
+            material.wipe()
+        }
+    }
+
     fun emit(rootBlob: ByteArray, material: SelfCheckMaterial): String {
         require(rootBlob.size == TableBlob.HEADER_LEN + TableBlob.BODY_LEN && rootBlob[6].toInt() == Stage.C.code) {
             "the embedded root must be a stage C blob"

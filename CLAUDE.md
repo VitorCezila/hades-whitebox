@@ -241,6 +241,15 @@ ctest --test-dir build/runtime --output-on-failure --verbose
 #   only), put include/ + lib/libcrypto.a in one dir, and add to the runtime configure:
 #   -DHADES_BORINGSSL_DIR=<dir> [-DHADES_BSSL_SEED=<u64>]   (unset: the test is not built)
 
+# Gradle plugin com.cezila.hades (android.md §2, §10 row 3.6): standalone build under plugin/, compiles
+# generator/src/main in and bundles runtime/ + jni/; needs the Android SDK (ANDROID_HOME or ../local.properties)
+# with the NDK + cmake;3.22.1. TestKit fixture app: exports == {JNI_OnLoad}, symbol check on the unstripped
+# twin, seal recomputed over the shipped .so, no secret in the APK, release diversification / pinned-seed
+# reproducibility, refusals, symbol-map-disabled control. Runs locally (JVM + NDK tools, no test binary).
+./gradlew -p plugin test
+#   consumer DSL: hades { rootKeyFile = file(...); dataSeedFile = file(...) [codeSeedFile, abis, cmakeVersion] }
+#   or exampleSecrets() (demo/tests only, refused on release); minSdk >= 28; task hadesBuild<Variant>
+
 # attack suite (security)
 # (Phase 4)
 ```

@@ -77,6 +77,27 @@ hades {
   4. The sealed `.so` is registered with `variant.sources.jniLibs.addGeneratedSourceDirectory`.
 - Nothing generated is committed or logged. The plugin never prints a key, a seed, HDSE, `k_sc` or
   W. The generated directory is under `build/` (gitignored).
+- **Amended in step 3.6 (2026-12-08, user decisions):**
+  - **One task per variant.** The three tasks above are folded into `hadesBuild<Variant>`, which
+    draws or reads the code seed, generates, compiles every ABI, strips (`llvm-strip --strip-all`)
+    and seals inside one task action. Separate tasks would have to write a release build's code seed
+    to `build/` to pass it from generate to seal, which decision 3 forbids. A release variant is
+    never up to date and never cached. When it ends, its `hds_embedded_data.c` and CMake trees are
+    deleted. Only `hds_consts.h` / `hds_symbols.h` remain (they hold no secret; the constants are in
+    the `.so`). Gradle fingerprints the secret files as task inputs, which means it stores a hash of
+    their contents, never the contents.
+  - **minSdk ≥ 28.** `hds_rng.c` uses `getrandom`, which bionic declares from API 28. The plugin
+    refuses a variant with a lower minSdk, and the NDK platform is the app's minSdk. The `hades` AAR
+    and `app/` move to minSdk 28.
+  - **Where it lives.** `plugin/` is a standalone build (`./gradlew -p plugin test`). It compiles
+    `generator/src/main` into its jar, so there is one implementation, still tested by
+    `:generator:test`, and it bundles `runtime/` and `jni/` as a zip resource. Example secrets are
+    `ExampleSecrets` in the plugin: the FIPS-197 C.1 key and ExampleDataSeeds 1, both published.
+  - **Until 3.7 binds the natives**, `JNI_OnLoad` reaches nothing, so the library links with
+    `--no-gc-sections`. Otherwise the NDK's release `--gc-sections` would drop the runtime and the seal
+    placeholder. Step 3.7 removes the flag.
+  - **Test-only switches.** The gradle properties `hades.testOnly.unstrippedCopy` (keep the pre-strip
+    twin) and `hades.testOnly.noSymbolMap` (the §10 row 3.6 control) are refused on release variants.
 
 ## 3. Diversified constants and symbols (code seed)
 
@@ -348,6 +369,16 @@ shows the check can fail.
 - 3.5 gets a `wbc-attacker` review that works from the interface and the compiled `.so` only, and
   asks how hard it is to bypass or re-seal. That is a review, not a number; numbers come in Phase 4.
 - 3.6 records the first "table size in APK" figure.
+- **Row 3.6 amended (2026-12-08): the symbol check runs on the unstripped twin.** The shipped `.so`
+  is stripped and built with hidden visibility, so it holds no function names with or without
+  `hds_symbols.h`. Its `llvm-nm -D` and byte scan for `HDS_`/`hds_` pass either way, and the
+  disabled-map control can't trip them. Both checks still run on the shipped file. The control
+  targets the pre-strip twin (`hades.testOnly.unstrippedCopy`), where every symbol, locals included,
+  must avoid `HDS_`/`hds_`: with the map, the names are `h_<hex>`; without it, `HDS_Key_Unwrap` and
+  others appear. That is why the one static `hds_memzero` in `hds_root.c` was renamed
+  `root_memzero`. The row also gains a seal check on the shipped file:
+  `W = HDSE ⊕ KDF(M_exp ‖ D_exp)` is recomputed with `M_exp` over the shipped bytes, must occur
+  exactly once, and the marker must be gone. The C self-check on Android runs in 3.7 (emulator).
 
 ## 11. Not covered (explicit)
 
