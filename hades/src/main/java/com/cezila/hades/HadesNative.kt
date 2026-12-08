@@ -1,10 +1,32 @@
 package com.cezila.hades
 
-object HadesNative {
+/**
+ * The natives of libhades.so (docs/android.md §8), bound by `JNI_OnLoad` with `RegisterNatives`
+ * (jni/hades_jni.c). The library is built per app by the `com.cezila.hades` Gradle plugin; this AAR
+ * carries none.
+ *
+ * Every argument and result is an opaque ref, a wrapped blob, data or a tag, never a key. Engine
+ * refs index a native table checked with a generation; key refs are the engine's slot refs. A
+ * non-OK result throws ([HadesException] or `AEADBadTagException`) from the native side.
+ *
+ * Internal: the public API is [Hades]. The names and signatures here must match the
+ * `RegisterNatives` table and are kept by consumer-rules.pro.
+ */
+internal object HadesNative {
+    @JvmStatic external fun init(): Int
+    @JvmStatic external fun free(engine: Int)
+    @JvmStatic external fun unwrap(engine: Int, blob: ByteArray): Int
+    @JvmStatic external fun importBlob(engine: Int, blob: ByteArray): Int
 
-    init {
-        System.loadLibrary("hades")
-    }
+    /** scope: 0 PERSISTENT, 1 SESSION. */
+    @JvmStatic external fun export(engine: Int, key: Int, scope: Int): ByteArray
+    @JvmStatic external fun wrap(engine: Int, key: Int, kek: Int): ByteArray
+    @JvmStatic external fun unwrapWith(engine: Int, kek: Int, blob: ByteArray): Int
+    @JvmStatic external fun release(engine: Int, key: Int)
 
-    external fun selfTest(): String
+    /** Returns C ‖ T and writes the native-drawn IV into [ivOut] (12 bytes). */
+    @JvmStatic external fun encrypt(engine: Int, key: Int, aad: ByteArray, plaintext: ByteArray, ivOut: ByteArray): ByteArray
+
+    /** [ciphertext] = C ‖ T; returns P. */
+    @JvmStatic external fun decrypt(engine: Int, key: Int, iv: ByteArray, aad: ByteArray, ciphertext: ByteArray): ByteArray
 }

@@ -1,6 +1,6 @@
 # Android — Phase 3 plan (plugin, embedded runtime, self-check, JNI, demo)
 
-_Status: plan for review. Last updated: 2026-12-07._
+_Status: plan for review. Last updated: 2026-12-08._
 
 This is the specification for Phase 3 of the roadmap (`design.md` §10): a Gradle plugin with a DSL
 and a per-build seed, an AAR with JNI, and a self-check on load. Phase 3 is done when **the demo
@@ -323,6 +323,26 @@ class Hades private constructor(...) : AutoCloseable {
   or a tag. The `Hades` and `KeyHandle` sources hold no key logic (`CLAUDE.md` §4).
 - `mac`, `derive` and `generate` stay v0.3 (`design.md` §7). The smoke stub `HadesNative.selfTest`
   is removed.
+- **Amended in step 3.7 (2026-12-08):**
+  - **Engines are refs too.** The JNI layer keeps a 16-entry engine table checked with an 8-bit
+    generation, and Kotlin holds an `Int` engine ref, never a pointer (`design.md` §6, "Handles are
+    not pointers"). One mutex covers the table and every operation, so a ref can't be freed while
+    another thread is using it. A 17th live `Hades` throws `TableFull`.
+  - **Exceptions.** `HadesException` is a sealed, unchecked class (`InvalidBlob`, `Usage`,
+    `BadHandle`, `InvalidArgument`, `TableFull`, `Internal`), since usage errors are programming
+    errors. `decrypt` declares the platform's checked `AEADBadTagException`. A call from another
+    thread, or on a closed `Hades`, throws `IllegalStateException`. A closed or foreign `KeyHandle`
+    throws `BadHandle` in Kotlin before any native call. `KeyHandle.close` after its `Hades` closed
+    is a no-op.
+  - The natives live on `internal object HadesNative` (static, `RegisterNatives`). Kotlin passes a
+    scope ordinal, so the diversified mode and scope constants never leave C.
+  - The emulator tests run in `:hades-test`, a debug-only application that applies the plugin with
+    `exampleSecrets()` (a user decision). The AAR ships no `.so`.
+  - The Model A envelopes of the tests are built with an RFC 3394 implementation in the test, on
+    the platform's AES-ECB and checked against RFC 3394 §4.1/§4.6, rather than with the platform's
+    `AESWrap` (which providers don't consistently offer on Android).
+  - There is no `Cleaner`-based auto-close: `java.lang.ref.Cleaner` needs API 33 and minSdk is 28,
+    so callers must `close()`.
 
 ## 9. Demo and backend
 
@@ -379,6 +399,12 @@ shows the check can fail.
   `root_memzero`. The row also gains a seal check on the shipped file:
   `W = HDSE ⊕ KDF(M_exp ‖ D_exp)` is recomputed with `M_exp` over the shipped bytes, must occur
   exactly once, and the marker must be gone. The C self-check on Android runs in 3.7 (emulator).
+- **Row 3.7 as run (2026-12-08):** `ApiShapeTest` (JVM, reflection) plus `HadesApiTest` on an
+  x86_64 API 34 emulator (`reactivecircus/android-emulator-runner`, pinned by commit). The negative
+  control (`.github/scripts/android-it-control.sh`) reruns the suite with
+  `-Phades.testOnly.perturbDecrypt=true`. It requires exactly the five decrypt-checking tests to fail
+  and the six others to pass. With `--gc-sections` back on, the sealer finding the marker exactly
+  once is the check that gc kept the seal.
 
 ## 11. Not covered (explicit)
 

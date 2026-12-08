@@ -10,10 +10,10 @@
 **Phase 3 — Android.** The Phase 3 plan is written (`docs/android.md`): plugin-built `.so` per
 app, diversified constants/symbols, self-check sealed into the domain (no compare), `SESSION`,
 per-slot GCM IV counter, JNI + Kotlin API, JVM demo backend.
-3.6 is done: plugin `com.cezila.hades` (`plugin/`, one task per variant, so the release code seed
-stays in memory; minSdk ≥ 28) builds, strips and seals a diversified `libhades.so` per ABI into
-jniLibs. Next: 3.7, JNI + Kotlin API (`Hades`, `KeyHandle`), emulator tests. It must also drop the
-temporary `--no-gc-sections`.
+3.7 is done: the Kotlin API (`Hades`, `KeyHandle`, AAR now Kotlin only) over a JNI bridge with
+`RegisterNatives` and engine refs, run on an x86_64 emulator from the plugin-built test app
+`:hades-test`. The C self-check works on Android (every unwrap would fail otherwise), and
+`--no-gc-sections` is gone. Next: 3.8, `demo/` + JVM backend (closes Phase 3).
 
 ## Milestones
 
@@ -60,7 +60,7 @@ Each item is one PR; its oracle and negative control are in `docs/android.md` §
 - [x] 3.4 `SESSION` scope + per-slot GCM IV counter
 - [x] 3.5 Embedded root + sealed HDSE + self-check on load (host shared lib, tamper sweep)
 - [x] 3.6 Gradle plugin: DSL, seeds, NDK build per ABI, seal, jniLibs
-- [ ] 3.7 JNI + Kotlin API (`Hades`, `KeyHandle`), emulator tests
+- [x] 3.7 JNI + Kotlin API (`Hades`, `KeyHandle`), emulator tests
 - [ ] 3.8 `demo/` + JVM backend: demo decrypts a backend payload (closes Phase 3)
 
 ## Open questions
@@ -75,6 +75,8 @@ Each item is one PR; its oracle and negative control are in `docs/android.md` §
   (W ⊕ KDF(M ‖ D); every input is in the file; reviewer estimate 1–3 days), and re-sealing is
   cheap (W is outside M). Measure in Phase 4 on a non-ASan stripped build; Phase 5 decides whether
   the seal key needs material that isn't in the image (`bindToDevice`, a backend secret).
+- JNI: one global mutex serializes every operation of every `Hades` instance (android.md §8, 3.7).
+  Benchmark multi-threaded use in Phase 6; per-engine locking if it matters.
 - Mixing bijections: Phase 1 samples uniform GL(n,2); check whether Chow requires full-rank 4×4
   sub-blocks in MB (`docs/chow-math.md` §6) before Phase 5 hardening.
 
@@ -108,6 +110,7 @@ _(One line per metric, latest only. Filled in as things get measured.)_
 - GCM IV cap (row 3.4, SP 800-38D §8.3, per slot): gcm_test T8 counter at 2³² − 1 → 1 encryption, then 3/3 refused with `USAGE`, zeroed output and IV; decrypt unaffected; fresh slot starts at 0; T5 counter 10,000 — pass in CI (run 48070563834); negative control caught (cap check disabled: 0/3 refused)
 - Sealed host library (row 3.5, x86-64 Linux, ASan/UBSan, -fvisibility=hidden, -z text, stripped, example secrets): C self-check M ‖ D == JVM sealer M_exp ‖ D_exp; 7/7 KATs == published (KAT 7 vs reference AES under test-only Ê); shipped library Model A + GCM 40/40 and HDS1 import + GCM 40/40 (gcmDecrypt128/256 IV96/Tag128, 18 FAIL → AUTH); exports = the 10 public functions; 7/7 corrupted KATs and the unsealed image silent — pass in CI, plain + 3 code seeds (run 48084232068); 2 negative controls caught (self-check override: 54–57 working keys in 64 flips; resealing refused)
 - Tamper sweep (row 3.5, tiered, plain build, 1,000 flips over 888,973 non-writable bytes): working keys 0; data bytes 643/643 silent (0 crash, 0 timeout); .text 171 = 106 silent / 61 crash / 4 timeout; loader 186 = 105 silent / 78 crash / 1 timeout / 2 load refused — run 48084232068 (code-seed builds, 250 flips each: 0 working, data 166/166 silent). Integrity obfuscation only; re-seal cost not measured (Phase 4). Sweep children are RSS-capped at 512 MiB by the parent (a tampered child reached 7.36 GB uncapped and took main's runner down, run 48094615253); with main's seed: 2 + 1 + 1 + 1 children killed at the cap, 0 working keys, data bytes silent (run 48111139496)
+- Kotlin API + JNI (row 3.7, x86_64 API 34 emulator, example root key): ApiShapeTest 5/5 (JVM reflection); HadesApiTest 11/11: Model A differential vs platform AES/GCM 200 keys both directions, CAVP gcmDecrypt128/256 IV96/Tag128 750/750 (FAIL → AEADBadTagException, files SHA-256-pinned), PERSISTENT round-trip, SESSION across 2 instances, KW wrap == RFC 3394, 256/256 envelope bit flips → InvalidBlob, usage/handle/arg/table-full/thread errors — pass in CI (run 48127400810); negative control caught (decrypt perturbed: 5/5 decrypt tests fail, 6/6 others pass)
 - BGE on plain Chow root: _not run yet_
 - DCA traces to recover root key: _not run yet_
 - DCA on the masked working-key core: _not run yet_ (Phase 4; first order, expected to fall to second-order/collision)
@@ -115,5 +118,5 @@ _(One line per metric, latest only. Filled in as things get measured.)_
 - C runtime root v2 (host, ASan/UBSan, Ê in the harness): C.1 (stages A/B/C × 3 seed pairs, 9,000 blocks) + chow-math §11 differential — 102 example keys over 3 seeds × 100 = 10,200 blocks vs reference AES and AESAVS DECRYPT 284/284 (150 table generations) — all pass in CI (run 47871343116); 8 negative controls caught (incl. v1 blob rejected, wrong data seed)
 - Root v1 → v2 regression (JVM): byte-identical except exactly the 8 folded Tyi_1 and 8 T10 tables, stages A/B/C × 3 seed pairs — pass in CI (run 47871343116)
 - Chow root blob (v2): 520,208 B (16 B header + 520,192 B tables, XOR packed), unchanged by folding E; ~32 ms to generate on JVM (local)
-- Plugin (row 3.6, TestKit fixture app, AGP 9.1.1, NDK 28.2): debug `exampleSecrets()` (3 ABIs) + release with random secrets outside the project (2 ARM ABIs): exports == {JNI_OnLoad}, no `HDS_`/`hds_` bytes in the shipped .so or symbol in its unstripped twin, W recomputed over the shipped file found once with the marker gone, no key / seeds / clear HDSE / HDSR-HDSE file in the APK or build log, two release builds differ (bytes + constants), two pinned-seed builds identical, 4 refusals — 4/4 pass in CI (run 48099677023); negative control caught (symbol map disabled: 52 plain names in arm64-v8a and x86_64)
-- Table size in APK: libhades.so (root 520 KB + runtime) = 569,880 B arm64-v8a, 561,788 B armeabi-v7a, 579,440 B x86_64 (stored uncompressed); fixture APK 3,246,838 B release / 4,169,766 B debug (run 48099677023)
+- Plugin (row 3.6, TestKit fixture app, AGP 9.1.1, NDK 28.2): debug `exampleSecrets()` (3 ABIs) + release with random secrets outside the project (2 ARM ABIs): exports == {JNI_OnLoad}, no `HDS_`/`hds_` bytes in the shipped .so or symbol in its unstripped twin, W recomputed over the shipped file found once with the marker gone, no key / seeds / clear HDSE / HDSR-HDSE file in the APK or build log, two release builds differ (bytes + constants), two pinned-seed builds identical, 4 refusals — 4/4 pass in CI (run 48127400810, after 3.7 dropped `--no-gc-sections` and added the perturbDecrypt refusal); negative control caught (symbol map disabled: 52 plain names in arm64-v8a and x86_64)
+- Table size in APK: libhades.so (root 520 KB + runtime + JNI, `--gc-sections`) = 576,656 B arm64-v8a, 565,976–566,024 B armeabi-v7a, 586,112 B x86_64 (stored uncompressed); fixture APK 3,267,458 B release / 4,192,822 B debug (run 48127400810)

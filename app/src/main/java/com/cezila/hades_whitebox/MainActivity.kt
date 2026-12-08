@@ -9,10 +9,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.tooling.preview.Preview
-import com.cezila.hades.HadesNative
 import com.cezila.hades_whitebox.ui.theme.HadeswhiteboxTheme
 
 class MainActivity : ComponentActivity() {
@@ -22,9 +20,10 @@ class MainActivity : ComponentActivity() {
         setContent {
             HadeswhiteboxTheme {
                 Scaffold(modifier = Modifier.fillMaxSize()) { innerPadding ->
-                    val nativeMessage = remember { HadesNative.selfTest() }
+                    // Step 3.8 turns this module into demo/, which applies the Hades plugin and
+                    // decrypts a backend payload. Until then it carries no native library.
                     NativeStatus(
-                        text = nativeMessage,
+                        text = "Hades demo: arrives in step 3.8",
                         modifier = Modifier.padding(innerPadding)
                     )
                 }
@@ -44,8 +43,7 @@ fun NativeStatus(text: String, modifier: Modifier = Modifier) {
 @Preview(showBackground = true)
 @Composable
 fun NativeStatusPreview() {
-    // The preview can't load libhades.so, so it uses a placeholder.
     HadeswhiteboxTheme {
-        NativeStatus("hades native OK (preview)")
+        NativeStatus("Hades demo: arrives in step 3.8")
     }
 }

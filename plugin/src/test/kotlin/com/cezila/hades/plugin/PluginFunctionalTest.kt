@@ -136,7 +136,7 @@ class PluginFunctionalTest {
         assertEquals(constsC, constsD)
 
         // Test-only switches are refused on release variants.
-        for (sw in listOf("noSymbolMap", "unstrippedCopy")) {
+        for (sw in listOf("noSymbolMap", "unstrippedCopy", "perturbDecrypt")) {
             val refused = gradleFail(p, "assembleRelease", "-Phades.testOnly.$sw=true")
             assertTrue(refused.output, refused.output.contains("hades.testOnly.* properties are refused on a release variant"))
         }

@@ -250,6 +250,13 @@ ctest --test-dir build/runtime --output-on-failure --verbose
 #   consumer DSL: hades { rootKeyFile = file(...); dataSeedFile = file(...) [codeSeedFile, abis, cmakeVersion] }
 #   or exampleSecrets() (demo/tests only, refused on release); minSdk >= 28; task hadesBuild<Variant>
 
+# Kotlin API + JNI (android.md §8, §10 row 3.7). The hades AAR is Kotlin only; :hades-test (debug only)
+# applies the plugin (included via pluginManagement includeBuild("plugin")) with exampleSecrets().
+./gradlew :hades:testDebugUnitTest                    # ApiShapeTest: reflection, no key bytes / serialization
+./gradlew :hades-test:connectedDebugAndroidTest       # HadesApiTest on an emulator/device (x86_64 lib only)
+#   negative control: add -Phades.testOnly.perturbDecrypt=true -> the 5 decrypt tests must fail
+#   (.github/scripts/android-it-control.sh checks the JUnit XML; CI job android-it, API 34 emulator)
+
 # attack suite (security)
 # (Phase 4)
 ```

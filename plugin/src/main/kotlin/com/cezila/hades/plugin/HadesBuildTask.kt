@@ -63,6 +63,7 @@ abstract class HadesBuildTask : DefaultTask() {
     /** Test-only switches (gradle properties `hades.testOnly.*`); refused on release variants. */
     @get:Input abstract val testNoSymbolMap: Property<Boolean>
     @get:Input abstract val testUnstrippedCopy: Property<Boolean>
+    @get:Input abstract val testPerturbDecrypt: Property<Boolean>
 
     @get:Internal abstract val projectRootDir: DirectoryProperty
     @get:Internal abstract val ndkDir: DirectoryProperty
@@ -87,7 +88,7 @@ abstract class HadesBuildTask : DefaultTask() {
         if (release && example) {
             throw GradleException("Hades: exampleSecrets() is for the demo and tests only; a release variant must set rootKeyFile and dataSeedFile")
         }
-        if (release && (testNoSymbolMap.get() || testUnstrippedCopy.get())) {
+        if (release && (testNoSymbolMap.get() || testUnstrippedCopy.get() || testPerturbDecrypt.get())) {
             throw GradleException("Hades: hades.testOnly.* properties are refused on a release variant")
         }
         if (example && (rootKeyFile.isPresent || dataSeedFile.isPresent)) {
@@ -134,6 +135,7 @@ abstract class HadesBuildTask : DefaultTask() {
                     "-DCMAKE_BUILD_TYPE=Release",
                     "-DHADES_GEN_DIR=${gen.invariantSeparatorsPath}",
                     "-DHADES_SYMBOL_MAP=${if (testNoSymbolMap.get()) "OFF" else "ON"}",
+                    "-DHADES_TEST_PERTURB_DECRYPT=${if (testPerturbDecrypt.get()) "ON" else "OFF"}",
                 )
                 run(tools.cmake, "--build", b.path)
                 val linked = File(b, "libhades.so")
