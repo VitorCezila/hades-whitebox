@@ -113,6 +113,11 @@ This implements `design.md` §6, "Diversified result codes" and "Diversified sym
   there would be exactly the compare that decision 1 removes. Garbage E must never crash or loop:
   every use of E is a fixed-length byte or bit operation (to be checked by the §10 row 3.5 tamper
   sweep under ASan/UBSan).
+  - **Amended in step 3.5 (2026-12-08):** the root is bound without its header check as well
+    (`hds_root_bind_unchecked`): a flipped root header must not surface as an early, distinct
+    `INTERNAL`. Every table in `.rodata` that is read as an *index* is bounded where it is used
+    (`SRC[j] & 15` in the root; the KAT output offsets are immediates). A tampered entry gives a
+    wrong value, never an out-of-bounds access.
 
 ## 5. Self-check on load and the seal
 
@@ -160,6 +165,11 @@ The KATs run in this order, each output appended in full:
 - The masked operations give the same output under any mask, so D is deterministic. The plugin
   computes `D_exp` on the JVM from the expected vector outputs (the JDK and the generator's own
   CMAC and Chow code). It does not run the C code.
+- **Pinned in step 3.5 (2026-12-08):** y is drawn from `DRBG(code_seed, "hades/selftest-root/v1")`
+  (16 B). KAT 6 is `gcmEncryptExtIV128` `[Keylen = 128][IVlen = 96][PTlen = 128][AADlen = 128]
+  [Taglen = 128]` Count = 0. The outputs are 64 ‖ 32 ‖ 32 ‖ 24 ‖ 16 ‖ 32 ‖ 16 = 216 B, in table
+  order: KAT 2 and 3 are Enc(pt) ‖ Dec(ct), and KAT 6 is C ‖ T. The JVM computes Root'(y) by the
+  `key-domain.md` §4 formula with the JDK's AES, never through the tables (`SelfCheck.kt`).
 
 ### 5.3 The seal
 
@@ -179,6 +189,12 @@ HDSE_used = W ⊕ KDF(M ‖ D, …)          (at load, inside HDS_Engine_Init)
   or fails `AUTH`. It is non-deterministic across builds and silent.
 - The clear HDSE exists only in the generator's memory during the build and in the engine's heap
   after init (as in Phase 2). `HDSE_used` is zeroized once it is parsed into the engine.
+- **Added in step 3.5 (2026-12-08):**
+  - The sealer also refuses when the 176 B overlap a non-writable `PT_LOAD`, or when their 144-byte
+    tail is not zero. A sealed file has no marker left, so it can't be sealed twice.
+  - `generator seal --test-dump-md <file>` writes `M_exp ‖ D_exp` as hex. It exists for the C-vs-JVM
+    check of §10 row 3.5 only, and the plugin never passes it. It reveals nothing the `.so` doesn't
+    already hold (§5.4).
 
 ### 5.4 Honest limits
 
@@ -191,6 +207,18 @@ HDSE_used = W ⊕ KDF(M ‖ D, …)          (at load, inside HDS_Engine_Init)
   anti-instrumentation, Phase 5.
 - An attacker who patches code **and** re-seals (recomputing M and W from a dumped HDSE) defeats
   it. The cost of doing so is what Phase 4 reports.
+- **Confirmed by the step 3.5 `wbc-attacker` review (2026-12-08, static analysis of the CI-built
+  library only):**
+  - Every input of M and D is in the untouched file: k_sc, the hashed segments, the public KAT
+    vectors, y and the root tables (KAT 7 is just a forward evaluation of the embedded root). So
+    `HDSE = W ⊕ KDF(M ‖ D, …)`, and with it E, can be rebuilt **offline, without running the
+    library**. The reviewer estimates 1–3 days for one crypto reverse engineer, or minutes with one
+    run under a debugger.
+  - Re-sealing after a code patch takes hours more, because W sits outside M.
+  - The entanglement holds: `HDS_Engine_Init` has no branch, compare or distinct code on the result.
+  - The ASan/Debug host build carries source paths and ASan global names (`hds_emb_k_sc`,
+    `hds_emb_seal`, …), which turn the search into a table lookup. Phase 4 numbers must be taken on
+    a non-sanitized, stripped build.
 
 ## 6. `SESSION` scope
 
@@ -305,6 +333,17 @@ shows the check can fail.
 | 3.7 | JNI + Kotlin API | JVM unit: reflection over `KeyHandle`/`Hades` (no method returns key bytes, no `Serializable`/`Parcelable`, `toString` holds no contents); emulator (x86_64 in CI): Model A envelopes made by JDK `AESWrap` unwrap and decrypt JDK GCM ciphertexts, CAVP `gcmDecrypt128/256` IV96/Tag128 subset through the API (FAIL → `AEADBadTagException`), SESSION across two `Hades` instances, wrong-thread and closed-handle use throw | perturbed decrypt output (test-only flag in the instrumented build) caught |
 | 3.8 | **Phase 3 close:** `demo/` + `demo/backend` | backend output decrypted by the demo's instrumented test to the expected plaintext in CI (emulator) | a payload with one flipped tag bit → `AEADBadTagException`; an envelope wrapped under another key → `InvalidBlob` |
 
+- **Row 3.5 amended (2026-12-08, user decision): the tamper sweep is tiered.** A literal "no crash
+  at any offset" can't hold: a flipped `.text` byte breaks the code itself, and a flipped
+  loader-metadata byte (`.rela.dyn`, `.dynsym`, the program headers) can make `dlopen` fail or
+  crash. Each flip runs in a forked child with a timeout.
+  - **Every byte:** no flip may yield a *working* key, meaning an unwrap or import whose key
+    decrypts the CAVP case correctly.
+  - **Data bytes** (`.rodata`, `.eh_frame*`, unsectioned padding): exactly the ordinary codes
+    (`HDS_Engine_Init` OK, unwrap and import `INVALID_BLOB`), with no crash and no timeout.
+  - **`.text` and loader metadata:** reported as a histogram (silent / crash / timeout / load
+    refused / odd code).
+  - The pre-seal image is also checked to be silent.
 - Sub-steps 3.2 to 3.8 also go through the `vector-check` agent.
 - 3.5 gets a `wbc-attacker` review that works from the interface and the compiled `.so` only, and
   asks how hard it is to bypass or re-seal. That is a review, not a number; numbers come in Phase 4.

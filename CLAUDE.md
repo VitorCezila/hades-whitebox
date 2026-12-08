@@ -175,7 +175,8 @@ ctest --test-dir build/reference --output-on-failure
 
 # Chow table generator (JVM; runs locally too): FIPS-197 A.1/C.1, CAVP HMAC_DRBG, stages A/B/C,
 # AESAVS DECRYPT, 10,200-block differential vs JDK AES, SP 800-108 KDF vs CAVP KDFCTR RLEN=32
-# (KdfTest), negative controls
+# (KdfTest), self-check KATs == published vectors + Root'(y) formula == tables (SelfCheckTest), ELF32/64
+# sealer and its refusals (SealerTest), negative controls
 ./gradlew :generator:test
 #   CLI (stage C, root format v2 = E of the data seed on bytes 8..15; key = 32 hex chars, seeds =
 #   32 raw bytes each; never commit any of them):
@@ -223,6 +224,18 @@ ctest --test-dir build/runtime --output-on-failure --verbose
 #   -DHADES_CODE_HEADERS_DIR=$PWD/generator/build/test-blobs/codeseed/s1 (CI runs s1..s3 in
 #   build/runtime-cs<n>); adds symbols_all_mapped (nm: no HDS_/hds_ global left; the plain build runs
 #   it as its control) and result_codes_detects_duplicate.
+#   Sealed host library (android.md §4, §5, §10 row 3.5; Linux only, mandatory there): the configure
+#   needs the generator launcher, which embeds and seals with exportTestBlobs' example inputs
+#   (sealed/, codeseed/s<n>/code_seed.bin). Builds hades_sealed (+ its unsealed copy) and the test-hooks
+#   hades_sealed_th; sealed_test (T1 C M‖D == JVM, T2 KATs, T3 Model A/HDS1 + CAVP GCM + exports, T4 KAT
+#   corruption, T5 tiered tamper sweep, T6 unsealed) + sealed_detects_override + seal_refuses_resealing:
+#   ./gradlew :generator:installDist
+#   add to the runtime configure: -DHADES_GENERATOR=$PWD/generator/build/install/generator/bin/generator
+#                                 [-DHADES_SWEEP_SEED=<u64>] [-DHADES_SWEEP_FLIPS=1000]
+#   CLI (stage C; seeds/keys never committed):
+#   generator embed --key-file <k.hex> --seed-file <code.bin> --data-seed-file <data.bin> --out hds_embedded_data.c
+#   generator seal  --key-file ... --seed-file ... --data-seed-file ... --so <lib.so> --out <lib.so> [--test-dump-md <f>]
+#   One flip, child output visible: sealed_test <args> --flip <offset>
 #   BoringSSL differential (Phase 2 close, key-domain §10 row 2.9; bssl_diff_test + 2 negative
 #   controls): build BoringSSL at BORINGSSL_COMMIT from .github/workflows/ci.yml (crypto target
 #   only), put include/ + lib/libcrypto.a in one dir, and add to the runtime configure:
