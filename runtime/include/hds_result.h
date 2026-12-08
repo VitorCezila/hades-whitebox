@@ -1,13 +1,16 @@
 /*
- * hds_result.h — result codes of the HDS_ API (docs/key-domain.md §6, docs/design.md §6).
+ * hds_result.h — result, mode and scope constants of the HDS_ API (docs/key-domain.md §6,
+ * docs/design.md §6, docs/android.md §3).
  *
- * Every code is a fixed random 32-bit constant, never 0 or all-ones, and every pair differs in
- * at least 12 bits (checked by runtime/test/result_codes_test.c). A single bit flip or a skipped
- * `cmp r0, #0` therefore cannot turn a failure into HDS_OK. Code compares ONLY against the named
- * constant, never against zero or with `<`/`>`.
+ * Every constant is a random 32-bit value, never 0 or all-ones, and every pair within a set
+ * (results, modes, scopes) differs in at least 12 bits (checked by runtime/test/result_codes_test.c).
+ * A single bit flip or a skipped `cmp r0, #0` therefore cannot turn a failure into HDS_OK. Code
+ * compares ONLY against the named constant, never against zero or with `<`/`>`.
  *
- * Phase 2: the values are fixed here, drawn once from a CSPRNG. Phase 3: the generator emits this
- * header from the per-build code seed, so no two apps share the constants.
+ * With HADES_GENERATED_CONSTS defined, the values come from hds_consts.h, which the generator
+ * draws from the per-build code seed (CodeHeaders.kt), so no two apps share them. Otherwise the
+ * fixed Phase 2 values below are used: the committed EXAMPLE set for host builds only.
+ * Wire bytes (H, HDS1, alg, usage) are a data format and are not here (hds_engine.h).
  */
 #ifndef HADES_HDS_RESULT_H
 #define HADES_HDS_RESULT_H
@@ -20,6 +23,9 @@ extern "C" {
 
 typedef uint32_t HDS_Result;
 
+#ifdef HADES_GENERATED_CONSTS
+#include "hds_consts.h"
+#else
 #define HDS_OK               ((HDS_Result)0x9FFAB057u)
 #define HDS_ERR_INVALID_BLOB ((HDS_Result)0xC268779Bu) /* wrapped/imported blob rejected; no key created */
 #define HDS_ERR_USAGE        ((HDS_Result)0x01FCCE39u) /* key lacks the usage bit the operation needs */
@@ -29,11 +35,22 @@ typedef uint32_t HDS_Result;
 #define HDS_ERR_INTERNAL     ((HDS_Result)0x14CEE695u) /* RNG failure, bad root/domain at init */
 #define HDS_ERR_AUTH         ((HDS_Result)0x9F1D9C0Du) /* GCM tag mismatch; output zeroed */
 
-/* Every code above, for the Hamming-distance test. */
+/* Every constant above, per set, for the Hamming-distance test. */
 #define HDS_RESULT_ALL                                                                  \
     {HDS_OK, HDS_ERR_INVALID_BLOB, HDS_ERR_USAGE, HDS_ERR_BAD_HANDLE, HDS_ERR_ARG,      \
      HDS_ERR_TABLE_FULL, HDS_ERR_INTERNAL, HDS_ERR_AUTH}
 #define HDS_RESULT_COUNT 8
+
+/* Mode constant: compared exactly (HDS_CipherParams.mode). */
+#define HDS_MODE_AES_GCM ((uint32_t)0x5B3C91E6u)
+#define HDS_MODE_ALL {HDS_MODE_AES_GCM}
+#define HDS_MODE_COUNT 1
+
+/* Scope constant: compared exactly (HDS_Key_Export). The HDS1 wire byte for PERSISTENT is 0x01. */
+#define HDS_SCOPE_PERSISTENT ((uint32_t)0x233859E6u)
+#define HDS_SCOPE_ALL {HDS_SCOPE_PERSISTENT}
+#define HDS_SCOPE_COUNT 1
+#endif /* HADES_GENERATED_CONSTS */
 
 #ifdef __cplusplus
 }

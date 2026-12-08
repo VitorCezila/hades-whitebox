@@ -14,7 +14,8 @@ import java.io.File
  * Every root is format v2 (docs/key-domain.md §4): code seed n (ExampleSeeds) is paired with data
  * seed n (ExampleDataSeeds), whose E is domain/d{n}.hdse. The C tests apply Ê in the harness.
  *
- * Usage: ExportTestBlobsKt <out-dir> <vectors-dir>   (reference/vectors: AESAVS .rsp + CAVP KW)
+ * Usage: ExportTestBlobsKt <out-dir> <vectors-dir> <runtime-include-dir>
+ *   (reference/vectors: AESAVS .rsp + CAVP KW; runtime/include: scanned for the symbol map)
  *   c1_stage{A,B,C}_seed{1,2,3}.hdsr  — HDSR v2 (docs/table-format.md), E of data seed {1,2,3}
  *   c1_stageC_seed1.c                 — the stage C / seed 1 blob as C source, symbol hades_test_blob
  *   c1_v1_stageC_seed1.hdsr           — the same root in format v1 (no Ê): the v2 loader must reject it
@@ -41,9 +42,12 @@ import java.io.File
  *   kdf/                              — docs/android.md §5.3 seal KDF fixtures (runtime/test/sha_test.c):
  *     manifest.txt                    — `<ki-hex> <label-hex> <context-hex> <out-len> <out-hex>` ("-" =
  *                                       empty), Kdf.derive on public-seed pseudorandom inputs
+ *   codeseed/s{1,2,3}/                — docs/android.md §3 for ExampleSeeds 1..3 (code-seed role):
+ *     hds_consts.h, hds_symbols.h     — the runtime suite is rebuilt against each
+ *                                       (-DHADES_CODE_HEADERS_DIR, runtime/CMakeLists.txt)
  */
 fun main(args: Array<String>) {
-    require(args.size == 2) { "usage: ExportTestBlobsKt <out-dir> <aesavs-dir>" }
+    require(args.size == 3) { "usage: ExportTestBlobsKt <out-dir> <aesavs-dir> <runtime-include-dir>" }
     val dir = File(args[0]).apply { mkdirs() }
     val key = hex(Fips197Vectors.C1_KEY)
     for (stage in Stage.entries) {
@@ -63,6 +67,10 @@ fun main(args: Array<String>) {
     exportDomainSet(File(dir, "domain"))
     exportHds1Set(File(dir, "hds1"), File(args[1]))
     exportKdfSet(File(dir, "kdf"))
+    ExampleSeeds.ALL.forEachIndexed { idx, seed ->
+        CodeHeaders.writeHeaders(seed, File(args[2]), File(dir, "codeseed/s${idx + 1}"))
+    }
+    println("wrote example code-seed headers to ${File(dir, "codeseed").path}")
 }
 
 /**

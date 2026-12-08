@@ -97,9 +97,8 @@ HDS_Result HDS_Key_UnwrapWith(HDS_Engine *engine, HDS_KeyRef kek, const uint8_t 
 
 /* ---- HDS1 import / export PERSISTENT (key-domain §9.2) ----------------------------------- */
 
-/* Scope constant: a fixed random value compared exactly (Phase 3 diversifies it per build). The
- * HDS1 wire byte for PERSISTENT is 0x01. */
-#define HDS_SCOPE_PERSISTENT ((uint32_t)0x233859E6u)
+/* HDS_SCOPE_PERSISTENT is in hds_result.h (diversified per build). The HDS1 wire byte for
+ * PERSISTENT is 0x01. */
 #define HDS_HDS1_LEN_128 48 /* "HDS1" ‖ tag(8) ‖ alg ‖ usage ‖ scope ‖ 0 ‖ ê(16) ‖ CMAC(16) */
 #define HDS_HDS1_LEN_256 64 /* the same with ê(32) */
 
@@ -132,8 +131,7 @@ HDS_Result HDS_Key_Release(HDS_Engine *engine, HDS_KeyRef ref);
 
 /* ---- AES-GCM over a handle (key-domain §8, NIST SP 800-38D) -------------------------------- */
 
-/* Mode constant: a fixed random value compared exactly (Phase 3 diversifies it per build). */
-#define HDS_MODE_AES_GCM ((uint32_t)0x5B3C91E6u)
+/* HDS_MODE_AES_GCM is in hds_result.h (diversified per build). */
 #define HDS_GCM_IV_LEN 12  /* 96-bit IV only */
 #define HDS_GCM_TAG_LEN 16 /* 128-bit tag only */
 

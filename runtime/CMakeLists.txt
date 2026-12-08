@@ -26,6 +26,22 @@ if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
   endif()
 endif()
 
+# Diversified constants and symbols (docs/android.md §3, §10 row 3.3). Point this at a directory
+# holding the generator's hds_consts.h + hds_symbols.h for one code seed (exportTestBlobs writes
+# codeseed/s{1,2,3}/ from example seeds): the runtime and every test unit are rebuilt against them,
+# so the whole suite runs under that seed's constants and h_<hex> names. Unset: the committed
+# example constants of hds_result.h and the plain names.
+set(HADES_CODE_HEADERS_DIR "" CACHE PATH "Generated hds_consts.h + hds_symbols.h for one code seed")
+if(HADES_CODE_HEADERS_DIR)
+  if(NOT EXISTS "${HADES_CODE_HEADERS_DIR}/hds_consts.h" OR NOT EXISTS "${HADES_CODE_HEADERS_DIR}/hds_symbols.h")
+    message(FATAL_ERROR "HADES_CODE_HEADERS_DIR=${HADES_CODE_HEADERS_DIR} lacks hds_consts.h or hds_symbols.h")
+  endif()
+  add_compile_definitions(HADES_GENERATED_CONSTS)
+  include_directories(BEFORE ${HADES_CODE_HEADERS_DIR})
+  add_compile_options("$<$<COMPILE_LANGUAGE:C>:SHELL:-include ${HADES_CODE_HEADERS_DIR}/hds_symbols.h>")
+  message(STATUS "Hades: building against code-seed headers in ${HADES_CODE_HEADERS_DIR}")
+endif()
+
 # --- The runtime itself. Never links the reference oracle. ---
 set(_runtime_sources src/hds_root.c src/hds_kw.c src/hds_rng.c src/hds_domain.c src/hds_maes.c
                      src/hds_gcm.c src/hds_kwm.c src/hds_cmacm.c src/hds_engine.c
@@ -216,6 +232,40 @@ add_test(NAME result_codes_detects_close_pair COMMAND result_codes_test --inject
 set_tests_properties(result_codes_detects_close_pair PROPERTIES
   PASS_REGULAR_EXPRESSION "Hamming distance 11 < 12"
   FAIL_REGULAR_EXPRESSION "AddressSanitizer|UndefinedBehaviorSanitizer|runtime error:")
+
+# Symbol map coverage (docs/android.md §3, §10 row 3.3): no defined global of the shipped static
+# library may still carry an HDS_/hds_ name. With code-seed headers this must pass; without them
+# (plain names) the same check must trip, which is its negative control.
+add_test(NAME symbols_all_mapped
+         COMMAND ${CMAKE_COMMAND} -DNM=${CMAKE_NM} -DLIB=$<TARGET_FILE:hades_runtime>
+                 -P ${CMAKE_CURRENT_SOURCE_DIR}/test/check_symbols.cmake)
+if(HADES_CODE_HEADERS_DIR)
+  set_tests_properties(symbols_all_mapped PROPERTIES PASS_REGULAR_EXPRESSION "SYMBOLS OK")
+else()
+  set_tests_properties(symbols_all_mapped PROPERTIES
+    PASS_REGULAR_EXPRESSION "unmapped global: _?HDS_Key_Unwrap")
+endif()
+
+if(HADES_CODE_HEADERS_DIR)
+  # Negative control (row 3.3): a build-dir copy of this seed's hds_consts.h with HDS_ERR_AUTH set
+  # to the value of HDS_OK. result_codes_test built against it must report the duplicate.
+  file(READ ${HADES_CODE_HEADERS_DIR}/hds_consts.h _consts)
+  string(REGEX MATCH "#define HDS_OK \\(\\(HDS_Result\\)(0x[0-9A-F]+u)\\)" _ok_line "${_consts}")
+  set(_ok_value "${CMAKE_MATCH_1}")
+  string(REGEX REPLACE "#define HDS_ERR_AUTH \\(\\(HDS_Result\\)0x[0-9A-F]+u\\)"
+                       "#define HDS_ERR_AUTH ((HDS_Result)${_ok_value})" _consts_dup "${_consts}")
+  if(NOT _ok_value OR _consts_dup STREQUAL _consts)
+    message(FATAL_ERROR "negative control: HDS_OK / HDS_ERR_AUTH not found in hds_consts.h")
+  endif()
+  file(WRITE ${CMAKE_CURRENT_BINARY_DIR}/consts_dup/hds_consts.h "${_consts_dup}")
+  add_executable(result_codes_dup_test test/result_codes_test.c)
+  target_include_directories(result_codes_dup_test BEFORE PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/consts_dup)
+  target_include_directories(result_codes_dup_test PRIVATE include)
+  add_test(NAME result_codes_detects_duplicate COMMAND result_codes_dup_test)
+  set_tests_properties(result_codes_detects_duplicate PROPERTIES
+    PASS_REGULAR_EXPRESSION "results 0 and 7: Hamming distance 0 < 12"
+    FAIL_REGULAR_EXPRESSION "AddressSanitizer|UndefinedBehaviorSanitizer|runtime error:")
+endif()
 
 # Envelope round-trip vs reference KW (102 keys x 2 sizes), INVALID_BLOB with no slot, refs,
 # usage, args. Links the TEST-HOOKS library (slot peek) and compiles test_support.c directly so

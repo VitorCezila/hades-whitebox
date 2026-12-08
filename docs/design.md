@@ -247,11 +247,14 @@ pointers" below; `docs/key-domain.md` §6).
 
 Hardening rules for the internal API:
 
-- **Diversified result codes.** `HDS_Result` values and every enum (algorithm, key type, usage,
-  scope) are random 32-bit constants drawn from the build seed, with a minimum pairwise Hamming
-  distance (target ≥ 12). A single bit flip or a skipped `cmp r0, #0` cannot turn a failure into
-  success, and no constant is shared between two apps to search for. The generator emits them as a
-  header; code compares only against the named constant, never against zero.
+- **Diversified result codes.** `HDS_Result` values and every in-memory enum (mode, scope) are
+  random 32-bit constants drawn from the build seed, with a minimum pairwise Hamming distance
+  (target ≥ 12) within each set. A single bit flip or a skipped `cmp r0, #0` cannot turn a failure
+  into success, and no constant is shared between two apps to search for. The generator emits them
+  as a header; code compares only against the named constant, never against zero. **Exception:**
+  bytes that are part of a wire format (the algorithm and usage bytes of the Model A header H and
+  of HDS1, the HDS1 scope byte) stay fixed. Diversifying them would break interoperability with the
+  backend and blob persistence (`android.md` §3; decided 2026-12-08).
 - **Diversified symbols.** The generator emits a per-build header that renames every non-static
   symbol to a seed-derived name, and the `.so` exports only `JNI_OnLoad`: natives are bound with
   `RegisterNatives`, so no `Java_<package>_<class>_<method>` symbol names the API.
