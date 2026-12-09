@@ -5,7 +5,8 @@
  * GCM), never by Hades, and every output of the driver is checked against the published answer:
  *
  *   gen   <vectors-dir> <script-out> <expect-out>
- *         For the first CASES IV96/Tag128 cases of CAVP gcmDecrypt128.rsp and gcmDecrypt256.rsp:
+ *         For the first case of every IV96/Tag128 section (each PTlen x AADlen) of CAVP
+ *         gcmDecrypt128.rsp and gcmDecrypt256.rsp:
  *         a Model A envelope KW_C1(H || k), H = 'H' 1 alg DECRYPT|ENCRYPT 0^4, made by the
  *         reference KW under the FIPS-197 C.1 root key; "unwrap" it, "decrypt" the case (PT, or
  *         AUTH for a FAIL case), and for a PASS case "encrypt" its PT (the result is checked by
@@ -31,7 +32,8 @@
 #include "kw_ref.h"
 #include "rsp_reader.h"
 
-#define CASES 10
+#define CASES 32 /* max sections per file; at least MIN_CASES must be found */
+#define MIN_CASES 10
 #define CAP 256
 
 /* The PUBLISHED FIPS-197 C.1 key, the root key of every measured library (example only). */
@@ -56,7 +58,7 @@ static void load_cases(const char *dir, const char *file) {
     rsp_reader rd;
     char *name, *value;
     long ivlen = -1, taglen = -1;
-    int tok, in_rec = 0, take = 0;
+    int tok, in_rec = 0, take = 0, section_taken = 0;
     unsigned got = 0;
     gcm_case c;
     size_t n;
@@ -66,7 +68,8 @@ static void load_cases(const char *dir, const char *file) {
         tok = rsp_next(&rd, &name, &value);
         if (tok == RSP_ERROR) die("CAVP file unreadable");
         if (tok == RSP_EOF || tok == RSP_HEADER || strcmp(name, "Count") == 0) {
-            if (in_rec && take && got < CASES) {
+            if (in_rec && take && !section_taken && got < CASES) {
+                section_taken = 1;
                 cases[n_cases++] = c;
                 got++;
             }
@@ -74,6 +77,7 @@ static void load_cases(const char *dir, const char *file) {
             memset(&c, 0, sizeof c);
             if (tok == RSP_EOF) break;
             if (tok == RSP_HEADER) {
+                section_taken = 0; /* a new [Keylen][IVlen][PTlen][AADlen][Taglen] section */
                 if (strcmp(name, "IVlen") == 0) ivlen = strtol(value, NULL, 10);
                 if (strcmp(name, "Taglen") == 0) taglen = strtol(value, NULL, 10);
                 continue;
@@ -100,7 +104,7 @@ static void load_cases(const char *dir, const char *file) {
         }
     }
     rsp_close(&rd);
-    if (got != CASES) die("too few IV96/Tag128 cases");
+    if (got < MIN_CASES) die("too few IV96/Tag128 sections");
 }
 
 static void put_hex(FILE *f, const uint8_t *p, size_t n) {
@@ -129,7 +133,7 @@ static size_t envelope(const gcm_case *c, uint8_t out[48]) {
 
 static int gen(const char *vec, const char *script_path, const char *expect_path) {
     FILE *s = fopen(script_path, "w"), *x = fopen(expect_path, "w");
-    unsigned i, name = 0, n_fail = 0;
+    unsigned i, name = 0, n_fail = 0, n_data = 0;
     uint8_t env[48];
     size_t el;
     if (s == NULL || x == NULL) die("cannot write the script");
@@ -156,6 +160,7 @@ static int gen(const char *vec, const char *script_path, const char *expect_path
             fputs("= err AUTH\n", x);
             n_fail++;
         } else {
+            if (c->pt_len > 0) n_data++;
             fputs("= ok ", x);
             put_hex(x, c->pt, c->pt_len);
             fputs("\n", x);
@@ -191,8 +196,10 @@ static int gen(const char *vec, const char *script_path, const char *expect_path
     fputs("\n", s);
     fputs("= err BAD_HANDLE\n", x);
     if (fclose(s) != 0 || fclose(x) != 0) die("cannot write the script");
-    printf("harness script: %u cases (%u FAIL), %u unwraps, + bit flip + unknown handle\n", n_cases,
-           n_fail, name + 1);
+    /* The oracle must decrypt real data, not only check tags. */
+    if (n_data == 0) die("no PASS case with a non-empty PT selected");
+    printf("harness script: %u cases (%u FAIL, %u PASS with PT data), %u unwraps, + bit flip + "
+           "unknown handle\n", n_cases, n_fail, n_data, name + 1);
     return 0;
 }
 

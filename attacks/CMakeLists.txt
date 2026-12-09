@@ -102,7 +102,7 @@ set_tests_properties(driver_shipped_has_no_rng_hook PROPERTIES FIXTURES_REQUIRED
 add_test(NAME harness_detects_corrupt_output COMMAND ${_run} -DLIB=${_lib}/libhades_sealed.so
          -DOUT=${CMAKE_CURRENT_BINARY_DIR}/out_corrupt.txt -DMODE=check -DCORRUPT=ON -P ${CMAKE_CURRENT_SOURCE_DIR}/common/run_driver.cmake)
 set_tests_properties(harness_detects_corrupt_output PROPERTIES FIXTURES_REQUIRED harness_script
-  PASS_REGULAR_EXPRESSION "HARNESS FAILED: line [0-9]+: expected")
+  PASS_REGULAR_EXPRESSION "HARNESS FAILED: line 2: expected")
 
 # Key check: the root key the libraries embed is the published C.1 key...
 file(READ ${HADES_TEST_BLOB_DIR}/sealed/root_key.hex _root_hex)
