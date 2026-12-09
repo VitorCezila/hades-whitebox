@@ -324,8 +324,13 @@ jobs:
       # the stage A and zero-RNG controls compute the same function; the unsealed image unwraps
       # nothing; the shipped library refuses the RNG hook; the key check accepts the C.1 key.
       # Controls: a corrupted driver output is reported; every one-bit-off key is rejected.
+      # This ctest run also covers step 4.3 (T1 BGE, attacks/root): the GATE
+      # `root_bge_gate_stagea` recovers the C.1 key from the stage-A control, checked by
+      # hds_keycheck (if it fails the build goes red); the RECORDED `root_bge_target_stagec`
+      # runs BGE on the shipped stage-C target and never gates CI (a non-recovery is a result,
+      # docs/attacks.md §4). Both write hades-attack-report/1 JSON into build/attacks/reports/.
       # Must never be skipped or made non-blocking.
-      - name: Harness - driver, key check, report format (host, Release)
+      - name: Harness + 4.3 BGE - driver, key check, report format, root attack (host, Release)
         run: |
           cmake -S attacks -B build/attacks -DHADES_ATTACK_LIB_DIR="$PWD/build/runtime-rel/sealed" \
             -DHADES_TEST_BLOB_DIR="$PWD/generator/build/test-blobs"

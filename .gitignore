@@ -50,3 +50,7 @@ secrets/
 .env.*
 keystore.properties
 signing.properties
+
+# Python bytecode cache (attack tooling)
+__pycache__/
+*.pyc
