@@ -1,0 +1,35 @@
+# Runs the target driver on one library with the harness script, then the checker on its output.
+# cmake -DDRIVER= -DCHECKER= -DLIB= -DSCRIPT= -DEXPECT= -DOUT= -DMODE=check|check-silent
+#       [-DZERO_RNG=ON] [-DCORRUPT=ON] -P run_driver.cmake
+set(_args ${LIB} --script ${SCRIPT})
+if(ZERO_RNG)
+  list(APPEND _args --test-rng zero)
+endif()
+execute_process(COMMAND ${DRIVER} ${_args} OUTPUT_FILE ${OUT} ERROR_VARIABLE _err RESULT_VARIABLE _rc)
+if(_err)
+  message("driver stderr: ${_err}")
+endif()
+if(NOT _rc EQUAL 0)
+  message(FATAL_ERROR "HARNESS FAILED: driver exit ${_rc} on ${LIB}")
+endif()
+
+if(CORRUPT)
+  # Negative control: replace output line 2 (the first decrypt: "ok <pt>", "ok -" or "err AUTH")
+  # with "ok 00", which no case can expect (CAVP PT lengths are never 1 byte). The checker must
+  # report line 2.
+  file(STRINGS ${OUT} _lines)
+  list(GET _lines 1 _l)
+  if(_l STREQUAL "ok 00")
+    message(FATAL_ERROR "corrupt control: line 2 is already ok 00")
+  endif()
+  list(REMOVE_AT _lines 1)
+  list(INSERT _lines 1 "ok 00")
+  message("corrupt control: output line 2 \"${_l}\" -> \"ok 00\"")
+  list(JOIN _lines "\n" _text)
+  file(WRITE ${OUT} "${_text}\n")
+endif()
+
+execute_process(COMMAND ${CHECKER} ${MODE} ${EXPECT} ${OUT} RESULT_VARIABLE _crc)
+if(NOT _crc EQUAL 0)
+  message(FATAL_ERROR "checker exit ${_crc}")
+endif()

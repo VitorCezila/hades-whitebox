@@ -106,6 +106,16 @@ it.
   - fetches TracerGrind, Daredevil and JeanGrey at pinned commits, and fails if a commit doesn't
     match;
   - runs each attack within its CI budget and uploads the JSON reports as artifacts.
+- **As built in 4.2** (2026-12-09):
+  - Driver commands and output format: header of `attacks/common/driver.c`. The zero-mask switch
+    (`--test-rng zero`) only works with the hooks library; the shipped library doesn't export the hook.
+  - Stage A control: `generator embed --test-stage A`, used only under `HADES_ATTACK_CONTROLS=ON`.
+    The build plugin never passes it, and the default embed refuses a stage A blob.
+  - Tool pins: `attacks/tools/pins.env`. Tracer's Valgrind patches stop at 3.15.0, whose configure
+    rejects the runners' glibc. `build-tools.sh` applies the same three edits as
+    `valgrind-3.15.0.diff` to Valgrind 3.24.0, whose tarball is pinned by SHA-256.
+  - Report writer: `attacks/common/report.py` (schema `hades-attack-report/1`). It stores a candidate
+    only when the check accepted it.
 - **What turns CI red.** A harness error, a failed key check *on a control* (§7), or a tool fetch
   mismatch. A real target that isn't recovered is a recorded result, not a failure. A real target
   that *is* recovered is also a recorded result: Phase 4 expects breaks.

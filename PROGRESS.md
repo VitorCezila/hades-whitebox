@@ -10,7 +10,8 @@
 **Phase 4 — Break.** The Phase 4 plan is written (`docs/attacks.md`): four targets in order
 (Chow root, masked working-key core, E lifting + re-seal, HDS1 verify oracle), measured on the
 Release stripped sealed host library with example secrets only; attack code by `wbc-attacker`,
-tracing/fault tools from Side-Channel Marvels pinned in CI. Next: 4.2, the harness (plumbing only).
+tracing/fault tools from Side-Channel Marvels pinned in CI. The harness (4.2) is in place: CI job
+`attacks`, driver, key check, report format, controls. Next: 4.3, BGE on the root (`wbc-attacker`).
 
 ## Milestones
 
@@ -66,7 +67,7 @@ Each item is one PR; its oracle and negative control are in `docs/android.md` §
 Each item is one PR; its oracle and negative control are in `docs/attacks.md` §7.
 
 - [x] Phase 4 plan (`docs/attacks.md`; targets, separation, pinned SCM tooling, example secrets only)
-- [ ] 4.2 Harness: Release `hades_sealed` target, driver, control builds, `attacks` CI job, report format
+- [x] 4.2 Harness: Release `hades_sealed` target, driver, control builds, `attacks` CI job, report format
 - [ ] 4.3 Root: BGE (`wbc-attacker`)
 - [ ] 4.4 Root: DCA and DFA (`wbc-attacker`)
 - [ ] 4.5 Masked working-key core: DCA (`wbc-attacker`)
@@ -122,6 +123,7 @@ _(One line per metric, latest only. Filled in as things get measured.)_
 - Tamper sweep (row 3.5, tiered, plain build, 1,000 flips over 888,973 non-writable bytes): working keys 0; data bytes 643/643 silent (0 crash, 0 timeout); .text 171 = 106 silent / 61 crash / 4 timeout; loader 186 = 105 silent / 78 crash / 1 timeout / 2 load refused — run 48084232068 (code-seed builds, 250 flips each: 0 working, data 166/166 silent). Integrity obfuscation only; re-seal cost not measured (Phase 4). Sweep children are RSS-capped at 512 MiB by the parent (a tampered child reached 7.36 GB uncapped and took main's runner down, run 48094615253); with main's seed: 2 + 1 + 1 + 1 children killed at the cap, 0 working keys, data bytes silent (run 48111139496)
 - Kotlin API + JNI (row 3.7, x86_64 API 34 emulator, example root key): ApiShapeTest 5/5 (JVM reflection); HadesApiTest 11/11: Model A differential vs platform AES/GCM 200 keys both directions, CAVP gcmDecrypt128/256 IV96/Tag128 750/750 (FAIL → AEADBadTagException, files SHA-256-pinned), PERSISTENT round-trip, SESSION across 2 instances, KW wrap == RFC 3394, 256/256 envelope bit flips → InvalidBlob, usage/handle/arg/table-full/thread errors — pass in CI (run 48127400810); negative control caught (decrypt perturbed: 5/5 decrypt tests fail, 6/6 others pass)
 - Demo + backend (row 3.8, x86_64 API 34 emulator, example root key): DemoBackendTest 6/6 (JDK AES-KW == RFC 3394 §4.1/§4.6, envelope = KW(root, H ‖ k256), payload decrypts under the JDK); DemoPayloadTest 3/3: the shipped backend payload decrypts to the expected plaintext through `DemoPayload.open`, 856/856 bit flips of iv ‖ C ‖ T → AEADBadTagException, other-root envelope → InvalidBlob — pass in CI (run 48150320767); negative control caught (decrypt perturbed: plaintext test fails at [0], 2/2 rejection tests pass)
+- Attack harness (row 4.2, Release sealed host library, no sanitizer, example secrets, plain build): driver through the shipped library 180/180 output lines vs reference-made inputs (50 C.1 Model A envelopes + 1 bit-flipped, one case per IV96/Tag128 section of CAVP gcmDecrypt128/256: 50 cases, 22 FAIL → AUTH, 24 PASS with PT data, 28 encrypts verified by the reference GCM, bit flip → INVALID_BLOB, unknown handle → BAD_HANDLE); stage A and zero-RNG controls 180/180; unsealed image 0/51 unwraps; shipped library refuses the RNG hook; key check accepts C.1, rejects 130/130 (128-bit) and 257/257 (256-bit) altered candidates; report format 3/3 valid; tools build at pins (Valgrind 3.24.0 + TracerGrind, texttrace, Daredevil, JeanGrey), TracerGrind wraps the driver — pass in CI (run 48413534751); controls caught: corrupted output line reported, altered tool commit and altered Valgrind SHA-256 refused. Library 588,152 B
 - BGE on plain Chow root: _not run yet_
 - DCA traces to recover root key: _not run yet_
 - DCA on the masked working-key core: _not run yet_ (Phase 4; first order, expected to fall to second-order/collision)

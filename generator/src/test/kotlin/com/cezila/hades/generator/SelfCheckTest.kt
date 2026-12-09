@@ -59,6 +59,29 @@ class SelfCheckTest {
         println("SelfCheck: KAT 1-6 == published vectors, KAT 7 formula == tables, 3 seed pairs")
     }
 
+    /**
+     * The stage A attack control (docs/attacks.md §4, `embed --test-stage A`): different tables, the
+     * same Root'(y) as the formula, so the control library's self-check and seal hold unchanged.
+     * The default embed path stays stage C and rejects a blob of another stage.
+     */
+    @Test
+    fun stageAControlKeepsTheSelfCheckAndTheDefaultStaysC() {
+        for ((i, codeSeed) in ExampleSeeds.ALL.withIndex()) {
+            val dataSeed = ExampleDataSeeds.ALL[i]
+            val m = SelfCheckMaterial.fromCodeSeed(codeSeed)
+            val a = TableBlob.write(ChowGenerator.generate(rootKey, codeSeed, DomainEncoding.sample(dataSeed), Stage.A))
+            val c = TableBlob.write(ChowGenerator.generate(rootKey, codeSeed, DomainEncoding.sample(dataSeed), Stage.C))
+            assertEquals(Stage.A.code, a[6].toInt())
+            assertFalse("seed pair #${i + 1}: stage A tables == stage C", a.contentEquals(c))
+            val kat7 = SelfCheck.katOutputs(rootKey, DomainEncoding.sample(dataSeed), m)[6]
+            assertArrayEquals("seed pair #${i + 1}: stage A Root'(y)", kat7, ChowEvaluator.fromBlob(a).decrypt(m.rootKatInput()))
+            assertTrue(runCatching { EmbedEmitter.emit(a, m) }.isFailure)
+            assertTrue(runCatching { EmbedEmitter.emit(c, m, Stage.A) }.isFailure)
+            assertTrue(EmbedEmitter.emit(a, m, Stage.A).contains("hds_emb_root"))
+        }
+        println("SelfCheck: stage A control == formula on y, 3 seed pairs; default embed refuses stage A")
+    }
+
     /** Negative control: the comparison above CAN fail (one expected byte flipped is reported). */
     @Test
     fun mismatchCheckerCatchesAFlippedVector() {

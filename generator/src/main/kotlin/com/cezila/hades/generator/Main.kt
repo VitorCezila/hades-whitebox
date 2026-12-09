@@ -6,6 +6,7 @@ import kotlin.system.exitProcess
 private const val USAGE = """usage: generator --key-file <file> --seed-file <file> --data-seed-file <file> --out <blob>
                  [--emit-c <file.c>] [--emit-domain <file.hdse>]
        generator embed --key-file <file> --seed-file <file> --data-seed-file <file> --out <file.c>
+                 [--test-stage A|B|C]
        generator seal  --key-file <file> --seed-file <file> --data-seed-file <file> --so <in.so> --out <out.so>
                  [--test-dump-md <file>]
   --key-file        16-byte AES-128 root key as 32 hex characters (whitespace ignored)
@@ -16,11 +17,14 @@ private const val USAGE = """usage: generator --key-file <file> --seed-file <fil
   --emit-c          optional: also write the blob as a C array (hades_root_blob)
   --emit-domain     optional: also write the matching HDSE v2 (E, app tag, ê_mac; docs/table-format.md)
   --so              seal: the linked, stripped library holding the seal placeholder (docs/android.md §5.3)
-  --test-dump-md    seal, TEST BUILDS ONLY: also write M_exp ‖ D_exp as hex (the build plugin never passes it)"""
+  --test-dump-md    seal, TEST BUILDS ONLY: also write M_exp ‖ D_exp as hex (the build plugin never passes it)
+  --test-stage      embed, ATTACK CONTROLS ONLY: embed a stage A or B root instead of C (docs/attacks.md §4;
+                    same function, weaker encodings; the build plugin never passes it)"""
 
 /**
- * Generator CLI (stage C only). It never prints key or seed material: error messages name the
- * offending file path, argument or refusal reason only.
+ * Generator CLI (stage C, except `embed --test-stage` for the Phase 4 attack controls). It never
+ * prints key or seed material: error messages name the offending file path, argument or refusal
+ * reason only.
  */
 fun main(args: Array<String>) {
     when (args.firstOrNull()) {
@@ -80,11 +84,18 @@ private fun legacy(args: Array<String>) {
 
 /** docs/android.md §4: the root, E_st, the KAT ê_st, y, k_sc and the seal placeholder as C source. */
 private fun embed(args: Array<String>) {
-    val opts = parseArgs(args, setOf("--key-file", "--seed-file", "--data-seed-file", "--out")) ?: fail(USAGE)
+    val opts = parseArgs(args, setOf("--key-file", "--seed-file", "--data-seed-file", "--out", "--test-stage"))
+        ?: fail(USAGE)
     val out = opts["--out"] ?: fail(USAGE)
+    val stage = when (opts["--test-stage"]) {
+        null, "C" -> Stage.C
+        "A" -> Stage.A
+        "B" -> Stage.B
+        else -> fail("--test-stage: expected A, B or C")
+    }
     val s = readSecrets(opts)
     val src = try {
-        EmbedEmitter.emitFor(s.key, s.seed, s.dataSeed)
+        EmbedEmitter.emitFor(s.key, s.seed, s.dataSeed, stage)
     } finally {
         s.wipe()
     }

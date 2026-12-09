@@ -281,15 +281,124 @@ jobs:
           if-no-files-found: ignore
 
   # -------------------------------------------------------------------------
-  # Security oracle (Phase 4). Runs BGE / DCA / DFA against the built .so and
-  # records the measured attack cost. Separate job so it can run in parallel
-  # with future jobs and publish its own report artifact.
+  # Security oracle (Phase 4, docs/attacks.md §4). Builds the MEASURED configuration (Release, no
+  # sanitizer, -fvisibility=hidden, -z text, stripped, sealed; EXAMPLE secrets only: FIPS-197 C.1
+  # root key, example seeds) and the never-shipped controls, checks the harness against reference-
+  # made inputs, and fetches + builds the Side-Channel Marvels tools at pinned commits. Parallel to
+  # `build`. Step 4.2 is plumbing only; the attacks run here from 4.3 on.
+  # What turns it red: a harness error, a failed check on a control, or a tool pin mismatch.
   # -------------------------------------------------------------------------
-  # attacks:
-  #   name: Attack suite
-  #   needs: build
-  #   runs-on: ubuntu-latest
-  #   steps:
-  #     - uses: actions/checkout@v7
-  #     - ...
-  #     - run: ./gradlew attackSuite
+  attacks:
+    name: Attack harness (Phase 4)
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Set up JDK
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: ${{ env.JAVA_VERSION }}
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v6
+
+      - name: Example inputs + generator launcher
+        run: ./gradlew :generator:exportTestBlobs :generator:installDist --stacktrace
+
+      # The measured target (libhades_sealed.so) and the controls: stage A tables
+      # (libhades_sealed_stagea.so), test hooks incl. the zero-mask RNG (libhades_sealed_th.so), the
+      # pre-seal image (libhades_unsealed.so).
+      - name: Release sealed library + attack controls (example secrets)
+        run: |
+          cmake -S runtime -B build/runtime-rel -DCMAKE_BUILD_TYPE=Release -DHADES_ATTACK_CONTROLS=ON \
+            -DHADES_TEST_BLOB_DIR="$PWD/generator/build/test-blobs" \
+            -DHADES_GENERATOR="$PWD/generator/build/install/generator/bin/generator"
+          cmake --build build/runtime-rel --target hades_sealed hades_sealed_th hades_sealed_stagea
+          ls -l build/runtime-rel/sealed/*.so
+
+      # 4.2 oracle (docs/attacks.md §7): the driver through the shipped library unwraps reference-made
+      # C.1 Model A envelopes and decrypts/encrypts CAVP gcmDecrypt128/256 cases (FAIL -> AUTH);
+      # the stage A and zero-RNG controls compute the same function; the unsealed image unwraps
+      # nothing; the shipped library refuses the RNG hook; the key check accepts the C.1 key.
+      # Controls: a corrupted driver output is reported; every one-bit-off key is rejected.
+      # Must never be skipped or made non-blocking.
+      - name: Harness - driver, key check, report format (host, Release)
+        run: |
+          cmake -S attacks -B build/attacks -DHADES_ATTACK_LIB_DIR="$PWD/build/runtime-rel/sealed" \
+            -DHADES_TEST_BLOB_DIR="$PWD/generator/build/test-blobs"
+          cmake --build build/attacks
+          ctest --test-dir build/attacks --output-on-failure --verbose
+
+      # Negative control: a wrong pin must fail the fetch (one repo commit altered, then the Valgrind
+      # SHA-256 altered), with the explicit TOOL PIN FAILED message.
+      - name: Tool pins - negative control (altered commit, altered SHA-256)
+        run: |
+          # Flip the last hex digit of one pin (0 -> 1, anything else -> 0).
+          alter() {
+            awk -v k="$1" 'BEGIN { FS = OFS = "=" }
+              $1 == k { c = substr($2, length($2), 1); $2 = substr($2, 1, length($2) - 1) (c == "0" ? "1" : "0") }
+              { print }' attacks/tools/pins.env
+          }
+          alter TRACER_COMMIT > build/pins-bad-commit.env
+          alter VALGRIND_SHA256 > build/pins-bad-sha.env
+          test "$(diff attacks/tools/pins.env build/pins-bad-commit.env | grep -c '^>')" = 1
+          test "$(diff attacks/tools/pins.env build/pins-bad-sha.env | grep -c '^>')" = 1
+          for bad in commit sha; do
+            if bash attacks/tools/fetch-tools.sh "build/tools-bad-$bad" "build/pins-bad-$bad.env" 2> "build/bad-$bad.log"; then
+              echo "NEGATIVE CONTROL FAILED: altered $bad pin accepted"; exit 1
+            fi
+            cat "build/bad-$bad.log"
+            grep -q 'TOOL PIN FAILED' "build/bad-$bad.log" || { echo "NEGATIVE CONTROL FAILED: no pin message"; exit 1; }
+          done
+          echo "NEGATIVE CONTROL OK: altered commit and altered SHA-256 both refused"
+
+      - name: Tool dependencies
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends build-essential automake libcapstone-dev \
+            libsqlite3-dev clang libomp-dev
+
+      # TracerGrind (on Valgrind 3.24.0) + texttrace, Daredevil, JeanGrey at the pinned commits.
+      # Must never be skipped or made non-blocking.
+      - name: Tools - fetch (pinned) and build
+        run: |
+          bash attacks/tools/fetch-tools.sh build/tools
+          bash attacks/tools/build-tools.sh build/tools
+
+      # Plumbing smoke only (no analysis): the driver runs under TracerGrind against the shipped
+      # library (first unwrap + decrypt of the harness script) and its output still passes the
+      # harness check, so later steps can wrap it. The trace is filtered to the driver binary to stay
+      # small; what to trace is the attack sub-steps' choice.
+      - name: Tools - TracerGrind wraps the driver (smoke)
+        run: |
+          cd build/attacks
+          grep -v '^#' harness.script | head -n 2 > smoke.script
+          head -n 2 harness.expect > smoke.expect
+          ../tools/prefix/bin/valgrind --tool=tracergrind --filter=hades_driver --output=smoke.trace \
+            ./hades_driver ../runtime-rel/sealed/libhades_sealed.so --script smoke.script > out_smoke.txt
+          ./harness_selftest check smoke.expect out_smoke.txt
+          ../tools/prefix/bin/texttrace smoke.trace smoke.txt
+          ls -l smoke.trace smoke.txt
+          echo "trace records: $(wc -l < smoke.txt)"
+
+      # EXAMPLE secrets only. The libraries, public headers, driver and harness script, for the
+      # wbc-attacker (interface + binaries), plus the report-format JSONs.
+      - name: Upload attack targets and reports (example secrets)
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: attack-targets-example
+          path: |
+            build/runtime-rel/sealed/libhades_sealed.so
+            build/runtime-rel/sealed/libhades_sealed_stagea.so
+            build/runtime-rel/sealed/libhades_sealed_th.so
+            build/runtime-rel/sealed/libhades_unsealed.so
+            build/attacks/hades_driver
+            build/attacks/harness.script
+            build/attacks/reports/
+            runtime/include/hds_engine.h
+            runtime/include/hds_result.h
+          if-no-files-found: warn
