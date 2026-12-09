@@ -3,7 +3,7 @@
 White-box cryptography library for Android. This document is the source of truth for the project;
 `CLAUDE.md` and the code defer to it.
 
-_Last updated: 2026-12-07_
+_Last updated: 2026-12-09_
 
 ---
 
@@ -32,6 +32,10 @@ measured attack cost. The name comes from the helm of Hades, which made its wear
 - FIPS 140-3 certification (reference products hold level 1; Hades only follows the same
   algorithms and self-check tests).
 - Algorithm parity with commercial products in v1: RSA, ECC, and DES are out of scope.
+- PCI certification. Phase 7 (Payments) builds to the shape of PCI MPoC's PIN requirements and
+  measures them; it doesn't claim or pursue an evaluation.
+- Attestation and monitoring (the MPoC A&M back end). It is a separate service, not part of the
+  white box; Hades only has to coexist with it.
 
 ---
 
@@ -282,6 +286,8 @@ v1 covers the symmetric core; asymmetric algorithms come after v2.
 | HMAC-SHA-256 | MAC | v0.3 |
 | KDF SP 800-108 (CMAC, counter) | `derive` | v0.3 |
 | Hash_DRBG SHA-256 | `generate` | v0.3 |
+| AES DUKPT (ANSI X9.24-3-2017), AES-128/256 derivation | Per-transaction working keys | Phase 7 |
+| ISO 9564-1 format 4 PIN block | PIN encryption under a DUKPT key | Phase 7 |
 | ECDSA P-256 / ECDH | Signature, key agreement | Future |
 | RSA PKCS#1 v1.5 / PSS | Signature | Out of roadmap |
 
@@ -362,7 +368,12 @@ before hardening on purpose, so that each countermeasure has a before/after numb
 | 3 — Android | Gradle plugin with DSL and per-build seed, AAR with JNI, self-check on load | Demo app decrypts a backend payload |
 | 4 — Break | `attacks/` suite with BGE, DCA, and DFA against phases 1 and 2 | Report with attack cost per layer |
 | 5 — Harden | External encodings, masking, anti-DFA, obfuscation, silent failure, `bindToDevice` | Each countermeasure with a before/after metric |
-| 6 — Product | Threat model, benchmarks, `hades-keytool`, Maven Central release | Honest README and demo backend delivering wrapped keys |
+| 6 — Product | In-house factory, sealed AAR, closed `hades-keytool`, generation records, threat model, benchmarks (`product.md`) | A factory package plus a keytool bundle decrypts the demo backend's payload; the attack suite re-run on the product shape |
+| 7 — Payments | AES DUKPT, ISO 9564 format 4 PIN block, secure PIN entry, over the protected domain | X9.24-3 and ISO 9564 vectors pass; the demo backend decrypts a PIN block with its BDK; attack cost on the DUKPT state reported |
+
+Phase 6 follows `product.md` (decided 2026-12-09): the customer gets binaries and integration docs,
+never the source. Phase 7 gets its own plan before any code. Attestation and monitoring stay outside
+Hades (§1, non-goals).
 
 ---
 

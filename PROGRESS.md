@@ -22,7 +22,8 @@ tracing/fault tools from Side-Channel Marvels pinned in CI. Next: 4.2, the harne
 | 3 — Android | ✅ done | Gradle plugin + per-build seed, AAR with JNI, self-check on load; demo app decrypts a backend payload |
 | 4 — Break | ⬜ todo | `attacks/` with BGE, DCA, DFA vs phases 1–2; report with attack cost per layer |
 | 5 — Harden | ⬜ todo | External encodings, masking, anti-DFA, obfuscation, silent failure, `bindToDevice`; before/after metric each |
-| 6 — Product | ⬜ todo | Threat model, benchmarks, `hades-keytool`, Maven Central; honest README + demo backend |
+| 6 — Product | ⬜ todo | Factory package + keytool bundle decrypts the demo payload; attacks re-run on the product shape (`docs/product.md`) |
+| 7 — Payments | ⬜ todo | AES DUKPT (X9.24-3) + ISO 9564 format 4 PIN block + secure PIN entry; vectors pass, backend decrypts the PIN block |
 
 ## Next up (Phase 1)
 
@@ -74,8 +75,8 @@ Each item is one PR; its oracle and negative control are in `docs/attacks.md` §
 
 ## Open questions
 
-- Consumer apps need the NDK, because the plugin builds the diversified `.so` per app (`docs/android.md` §1.5).
-  Revisit in Phase 6 if that blocks adoption.
+- Phase 6 review items still open: `docs/product.md` §11 (bundle mask scope, asset loading, seal
+  placeholder, keytool form). The NDK requirement goes away with the sealed AAR (decision 1).
 - Root A half: KW keeps A clear (root bytes 0..7 have no external encoding until Phase 5,
   key-domain §11); check in Phase 4 how much the clear A exposes to BGE on round 1 (4.3/4.4).
 - HDS1 import verify: the last combine yields T ⊕ T_blob, a forgery oracle under a debugger
