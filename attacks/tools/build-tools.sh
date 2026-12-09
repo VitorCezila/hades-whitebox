@@ -27,7 +27,12 @@ sed -i 's#^   shared/Makefile$#   shared/Makefile\n   tracergrind/Makefile\n   t
 sed -i 's/"lackey", "massif", "memcheck", "none"/"lackey", "massif", "memcheck", "tracergrind", "none"/' "$vg/auxprogs/gen-mdg"
 grep -q 'tracergrind' "$vg/Makefile.am"
 grep -q 'tracergrind/Makefile' "$vg/configure.ac"
-(cd "$vg" && ./autogen.sh > /dev/null && ./configure -q --prefix="$prefix" && make -s -j"$jobs" && make -s install)
+# tg_main.c predates GCC 14, which makes -Wincompatible-pointer-types an error (const-qualified
+# callback types, Bool* vs int*). Older GCCs emitted warnings and built the same code; the flag
+# restores that, and the source is used as pinned, unpatched.
+(cd "$vg" && ./autogen.sh > /dev/null &&
+  ./configure -q --prefix="$prefix" CFLAGS="-g -O2 -Wno-error=incompatible-pointer-types" &&
+  make -s -j"$jobs" && make -s install)
 "$prefix/bin/valgrind" --tool=tracergrind --help > /dev/null
 echo "built valgrind $VALGRIND_VERSION + tracergrind"
 
