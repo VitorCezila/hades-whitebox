@@ -37,7 +37,9 @@ grep -q 'tracergrind/Makefile' "$vg/configure.ac"
 echo "built valgrind $VALGRIND_VERSION + tracergrind"
 
 # --- texttrace (TracerGrind binary trace -> text) ---
-make -s -C "$dest/Tracer/TracerGrind/texttrace"
+# texttrace targets Capstone 2.x/3.x; the runner ships 5.x, where cs_disasm_ex (the 2.x name) is gone.
+# cs_disasm is the same function under its later name, same signature: map it at compile time.
+make -s -C "$dest/Tracer/TracerGrind/texttrace" CFLAGS="-O3 -Dcs_disasm_ex=cs_disasm"
 cp "$dest/Tracer/TracerGrind/texttrace/texttrace" "$prefix/bin/"
 echo "built texttrace"
 
