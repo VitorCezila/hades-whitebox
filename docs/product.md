@@ -194,8 +194,8 @@ review.
 - Format A (static lib + public C header with diversified names + post-link sealer).
 - Licensing: expiry, binding to `applicationId` or signing certificate. Any Java-side check is
   hookable, so this needs its own threat analysis (with `bindToDevice`, Phase 5).
-- DUKPT (ANSI X9.24-3), ISO 9564 format 4 PIN block, secure PIN entry, attestation and monitoring:
-  a later "Payments" phase with its own plan.
+- DUKPT (ANSI X9.24-3), ISO 9564 format 4 PIN block and secure PIN entry: Phase 7 (Payments), with
+  its own plan. Attestation and monitoring is a separate service, outside Hades (`design.md` §1).
 - A factory web portal. The CLI comes first.
 
 ## 11. For review
