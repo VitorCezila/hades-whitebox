@@ -650,6 +650,37 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     target_link_libraries(${_t} PRIVATE Threads::Threads)
   endforeach()
   target_compile_definitions(hades_sealed_th PRIVATE HADES_TEST_HOOKS)
+
+  # Phase 4 attack controls (docs/attacks.md §4, §7), built only by the `attacks` CI job, never
+  # shipped: hades_sealed_stagea is hades_sealed with STAGE A tables (no internal encodings; the same
+  # function, so the self-check and the seal hold), embedded by the test-only `--test-stage A`.
+  # The other controls already exist: hades_sealed_th (exports hds_test_set_rng: the zero-mask RNG)
+  # and the pre-seal libhades_unsealed.so.
+  option(HADES_ATTACK_CONTROLS "Build the Phase 4 attack control libraries (docs/attacks.md §4)" OFF)
+  if(HADES_ATTACK_CONTROLS)
+    set(_emb_a_c ${_sealed_dir}/stagea/hds_embedded_data.c)
+    add_custom_command(OUTPUT ${_emb_a_c}
+      COMMAND ${CMAKE_COMMAND} -E make_directory ${_sealed_dir}/stagea
+      COMMAND ${HADES_GENERATOR} embed ${_secret_args} --test-stage A --out ${_emb_a_c}
+      DEPENDS ${_sealed_in}/root_key.hex ${_sealed_in}/data_seed.bin ${_cs_dir}/code_seed.bin
+      COMMENT "Hades: embedded STAGE A root (attack control, example secrets)"
+      VERBATIM)
+    add_custom_target(hades_embedded_data_stagea DEPENDS ${_emb_a_c})
+    add_library(hades_sealed_stagea SHARED ${_runtime_sources} src/hds_selfcheck.c src/hds_engine_embedded.c ${_emb_a_c})
+    add_dependencies(hades_sealed_stagea hades_embedded_data_stagea)
+    target_include_directories(hades_sealed_stagea PRIVATE include)
+    target_compile_definitions(hades_sealed_stagea PRIVATE HADES_EMBEDDED HADES_EXPORT_API)
+    set_target_properties(hades_sealed_stagea PROPERTIES C_VISIBILITY_PRESET hidden POSITION_INDEPENDENT_CODE ON
+                                                         LIBRARY_OUTPUT_DIRECTORY ${_sealed_dir})
+    target_link_options(hades_sealed_stagea PRIVATE -Wl,-z,text -s)
+    target_link_libraries(hades_sealed_stagea PRIVATE Threads::Threads)
+    add_custom_command(TARGET hades_sealed_stagea POST_BUILD
+      COMMAND ${HADES_GENERATOR} seal ${_secret_args} --so $<TARGET_FILE:hades_sealed_stagea>
+              --out $<TARGET_FILE:hades_sealed_stagea>
+      COMMENT "Hades: sealing libhades_sealed_stagea.so (attack control)"
+      VERBATIM)
+  endif()
+
   add_custom_command(TARGET hades_sealed POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E copy $<TARGET_FILE:hades_sealed> ${_sealed_dir}/libhades_unsealed.so
     COMMAND ${HADES_GENERATOR} seal ${_secret_args} --so $<TARGET_FILE:hades_sealed> --out $<TARGET_FILE:hades_sealed>
