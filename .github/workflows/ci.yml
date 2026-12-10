@@ -394,6 +394,10 @@ jobs:
           ../tools/prefix/bin/texttrace smoke.trace smoke.txt
           ls -l smoke.trace smoke.txt
           echo "trace records: $(wc -l < smoke.txt)"
+          # Ground truth for the masked-DCA sample parser (texttrace record grammar): a few real
+          # lines, and the first memory-access record whose DATA field carries the value bytes.
+          echo "=== texttrace sample (first 12 lines) ==="; head -n 12 smoke.txt
+          echo "=== first [M] record ==="; grep -m1 '^\[M\]' smoke.txt || echo "(no [M] record in the first two commands)"
 
       # 4.4 recorded measurement WITH the pinned tools present. The main ctest above runs the DCA
       # GATE tool-free (it must pass there); here the RECORDED target runs are repeated with
