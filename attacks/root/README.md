@@ -85,3 +85,157 @@ the authoritative source): extraction ≈ 0.18 s; BGE ≈ 5 s wall/CPU.
   `hds_keycheck root_c1 …` prints `KEY MATCH: root_c1`.
 - **Stage C (recorded, non-gating):** 8/16 bytes (the identity-encoded half 0..7),
   no candidate master key — the E-folded half is not yet recovered.
+
+---
+
+# T1 DCA — Differential Computation Analysis on the Chow root
+
+Step 4.4 (`docs/attacks.md` §3 row T1/DCA, §7 row 4.4). Bos–Hubain–Michiels–Teuwen,
+CHES 2016. Attacker-side, stdlib-only Python 3 (`dca.py`). Reads only the compiled
+library and the published format; `runtime/` and `generator/` are not read.
+
+## How it was mounted
+
+The driver's `unwrap <blob>` is Model A = AES-KW unwrap (RFC 3394 §2.2.2): `6n`
+InvCipher_K block calls. For a 32-byte AES-128 blob the **first** block call decrypts
+a 16-byte input fixed by the blob (first inner step `t = n·j+i = 18 = 0x12`):
+`in[0..6]=blob[0..6]`, `in[7]=blob[7]⊕0x12`, `in[8..15]=blob[24..31]`. Attacker-chosen
+blobs therefore give known, chosen ciphertexts to the root's first round — the known
+data a DCA correlates against.
+
+- **Capture.** TracerGrind wraps the whole driver process (one `unwrap` per process),
+  `texttrace` renders the trace, and a CPA ranks the key bytes — the measured path for
+  the shipped target (`capture_live`, best-effort). The deterministic engine, and the
+  gate, use a **software computation trace of the extracted root** (the same table set
+  the `.so` runs): DCA is a software side channel, so the white-box's own intermediates
+  are a faithful trace (Bos et al. §II).
+- **Model (`chow-math.md` §12).** A Tyi output byte `b` of table `j` is
+  `IMC[b][j mod 4] · InvS(x ⊕ K')`. The CPA model for a guess `g` is the Hamming weight
+  of that exact byte; on clear stage-A data the true key correlates 1.0.
+- **Round 1** (model `InvS(in ⊕ k)`) pulls the 8 raw `K'_0 = K_10` bytes at positions
+  0..7. **Round 2 is the E-free full key:** the round-1 output state is E-free, and on
+  the stage-A control it is clear, so it is the round-2 known input. A chained CPA on
+  the round-2 Tyi leak recovers all 16 bytes of `K'_1 = InvMixColumns(K_9)`; MixColumns
+  then AES-128 key-schedule inversion give the master — never touching E. This mirrors
+  the BGE gate's round-2 route.
+
+## Which layer gave way (post-break)
+
+- **Identity external encoding on bytes 0..7 — gave way.** Round-1 CPA ranks those 8
+  `K'_0` bytes first.
+- **Internal nibble/mixing encodings — gave way on stage A, held on stage C.** With
+  identity internal encodings the round-2 clear-state route closes (16/16). On the
+  shipped stage-C target the extracted-table outputs are nibble/MB-encoded, so the
+  round-2 route does not linearise; round-1 CPA on the encoded outputs is the only live
+  leak and does not by itself complete the master (recorded result).
+- **Domain encoding `E` on bytes 8..15 — held against the tables alone.** The round-1
+  E half needs `E`, masked in the sealed binary; recovering it is step 4.6.
+
+## Run
+
+CI (`attacks` job, Linux), after building the Release sealed target and controls:
+
+```
+ctest --test-dir build/attacks -R root_dca --output-on-failure
+```
+
+Directly (SCM tools from `attacks/tools/build-tools.sh`, at `--tools-dir` /
+`$HADES_TOOLS_DIR`; the live path also needs `--driver <hades_driver>`):
+
+```
+python3 attacks/root/dca.py --library <lib.so> \
+        --keycheck <hds_keycheck> --report-py attacks/common/report.py \
+        --out report.json --tools-env attacks/tools/pins.env \
+        [--tools-dir <built-tools-dir>] [--driver <hades_driver>] \
+        [--budget-traces N] [--gate]
+```
+
+## Budget / cost
+
+Budget `traces` (CI default 512; a validated self-test recovers the full master from a
+synthetic stage-A root in 256), `cpu_s = 1800` (600 for the stage-A gate). The report
+records traces-to-recover (smallest trace count at which all 16 round-2 bytes rank
+first and `hds_keycheck` accepts the master), trace size and wall/CPU time.
+
+- **Stage A (gate):** round-2 chained DCA recovers the master, E-free; `hds_keycheck
+  root_c1 …` prints `KEY MATCH: root_c1`.
+- **Stage C (recorded, non-gating):** encoded round outputs; no verified master from
+  the extracted tables. The live TracerGrind path is attempted and its result recorded.
+
+---
+
+# T1 DFA — Differential Fault Analysis on the Chow root
+
+Step 4.4 (`docs/attacks.md` §3 row T1/DFA, §7 row 4.4). JeanGrey/phoenixAES over the
+published AES DFA (Piret–Quisquater, CHES 2003). Attacker-side Python 3 (`dfa.py`);
+phoenixAES is the one pinned external tool, invoked never vendored.
+
+## How it was mounted
+
+The root is the AES-128 **inverse** cipher, written as the equivalent inverse cipher
+(`chow-math.md` §3–4): nine Tyi rounds then the no-MixColumns final `T10`, whose last
+key add `K'_10 = K_0` is the master. A last-round DFA on this decryption therefore
+recovers the master directly (`phoenixAES(encrypt=False)`); the key schedule inverts
+any round-key convention.
+
+- **Fault model.** A transient one-byte fault at the input of round 9 (the last Tyi
+  round) diffuses through one InvMixColumns into four round-9 output bytes, which the
+  byte-wise `T10` maps to four output bytes — the clean Piret–Quisquater single-fault
+  pattern (validated: every one-byte round-9 fault changes exactly 4 output bytes, and
+  the unfaulted output equals the FIPS-197 C.1 plaintext). The fault is injected while
+  re-executing the **extracted root** — the table-level analogue of patching a copy of
+  the `.so` so one state byte is corrupted in one round. A persistent table-entry flip
+  (the step-3.5 tamper mechanism) faults every block hitting that entry and gives no
+  clean single-byte differential, so the DFA uses the transient state fault.
+- **Why not the live driver.** `unwrap` returns a key handle or the 1-bit AES-KW
+  integrity verdict (`ok` / `INVALID_BLOB`), never the root's plaintext (keys are
+  opaque, `key-domain.md` §2 decision 2). phoenixAES needs byte-level faulty outputs,
+  so the live interface yields no differential; a white-box fault attack reads the
+  faulty plaintext by re-executing the computation it owns.
+- **Solve.** phoenixAES peels the round key from the (reference, faulty…) output file;
+  `master_candidates` key-schedule-inverts it and `hds_keycheck` decides.
+
+## Which layer gave way (post-break)
+
+- **No-MixColumns output (`T10`) bytes 0..7 — gave way.** The last-round DFA pulls the
+  master bytes behind the clear half.
+- **Domain encoding `E` on `T10` bytes 8..15 — held, and it bounds DFA here.** Each
+  one-byte fault spreads one per column, so two of the four differential bytes land in
+  the E-encoded half. Without a decodable `E` only 8 of 16 output bytes are clear and
+  phoenixAES cannot close the other two columns: DFA stalls at 8/16, the master is not
+  completed. Unlike DCA/BGE, DFA has no E-free full-key route on this construction: it is
+  a last-round attack and the only no-MixColumns output half is E-encoded.
+
+**Role in 4.4 (no DFA gate).** Because last-round DFA needs *both* a clean single-byte
+state fault (identity internal encodings ⇒ stage A) *and* a decodable output (carvable
+`E`), and no control has both (stage-A sealed masks `E`; the unsealed image keeps stage-C
+encoded intermediates), DFA cannot meet the `docs/attacks.md` §7 "recover from stage A"
+gate. So 4.4 gates on **DCA** and runs **DFA recorded, non-gating at both stages** to pin
+the 8/16 bound; full DFA recovery depends on carving `E` and folds into step 4.6. This is
+a measured property of the construction, not a strength claim (`CLAUDE.md` §1).
+
+## Run
+
+```
+ctest --test-dir build/attacks -R root_dfa --output-on-failure
+#   root_dfa_record_stagea   RECORDED: DFA on libhades_sealed_stagea.so (non-gating)
+#   root_dfa_target_stagec   RECORDED: DFA on libhades_sealed.so       (non-gating)
+python3 attacks/root/dfa.py --library <lib.so> \
+        --keycheck <hds_keycheck> --report-py attacks/common/report.py \
+        --out report.json --tools-env attacks/tools/pins.env \
+        --tools-dir <built-tools-dir> [--budget-faults N]
+```
+
+`--gate` exists (exit non-zero on non-recovery) but 4.4 does not use it for DFA: no
+control gives DFA a clean 16/16 recovery, so a DFA gate would always fail (see "Role in
+4.4" above). DCA carries the gate.
+
+## Budget / cost
+
+Budget `faults` (CI default 200; a few dozen effective single-byte faults suffice for
+phoenixAES; manual dispatch may raise it), `cpu_s = 1800`. The
+report records faults used, effective faults (those changing the clear half) and
+wall/CPU time. The authoritative numbers are whatever the attack ctests report in CI;
+if phoenixAES cannot return a verified round key within budget on the shipped stage-C
+target, that is the recorded result ("not recovered within N faults"), not a strength
+claim.
