@@ -123,3 +123,30 @@ add_test(NAME report_format COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/common/repo
          ${CMAKE_CURRENT_SOURCE_DIR}/tools/pins.env ${CMAKE_CURRENT_BINARY_DIR}/reports ${_code_seed_label})
 set_tests_properties(report_format PROPERTIES PASS_REGULAR_EXPRESSION "REPORT FORMAT OK"
   FAIL_REGULAR_EXPRESSION "REPORT FORMAT FAILED|REPORT INVALID")
+
+# 4.3 T1 BGE (attacks/root, wbc-attacker). Billet-Gilbert-Ech-Chatbi SAC 2004.
+# The attack code reads only the compiled library and the published format.
+file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/reports)
+set(_bge ${CMAKE_CURRENT_SOURCE_DIR}/root/bge.py)
+set(_bge_common --keycheck $<TARGET_FILE:hds_keycheck>
+                --report-py ${CMAKE_CURRENT_SOURCE_DIR}/common/report.py
+                --tools-env ${CMAKE_CURRENT_SOURCE_DIR}/tools/pins.env
+                --code-seed ${_code_seed_label})
+
+# GATE (oracle, §7): BGE recovers the C.1 key from the stage-A control library using
+# the tables alone (identity internal encodings), checked by hds_keycheck.
+add_test(NAME root_bge_gate_stagea COMMAND ${PYTHON3} ${_bge}
+         --library ${_lib}/libhades_sealed_stagea.so ${_bge_common}
+         --out ${CMAKE_CURRENT_BINARY_DIR}/reports/root_bge_stagea.json
+         --budget-cpu-s 600 --gate)
+set_tests_properties(root_bge_gate_stagea PROPERTIES
+  PASS_REGULAR_EXPRESSION "KEY MATCH: root_c1" FAIL_REGULAR_EXPRESSION "GATE FAILED")
+
+# RECORDED (non-gating): BGE on the shipped stage-C target. Phase 4 expects a break;
+# a non-recovery would be a recorded result, so this never turns CI red (docs/attacks.md §4).
+add_test(NAME root_bge_target_stagec COMMAND ${PYTHON3} ${_bge}
+         --library ${_lib}/libhades_sealed.so ${_bge_common}
+         --out ${CMAKE_CURRENT_BINARY_DIR}/reports/root_bge_stagec.json
+         --budget-cpu-s 1800)
+set_tests_properties(root_bge_target_stagec PROPERTIES
+  PASS_REGULAR_EXPRESSION "\\[bge\\] candidate master key:")
