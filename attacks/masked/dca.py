@@ -298,18 +298,44 @@ def read_unwrap_line(masked_script):
     return None
 
 
-def _parse_samples(txt):
-    """Flat per-trace sample vector of value low-bytes from a texttrace dump (data DCA, as in
-    attacks/root/dca.py). Tolerant: every short 0x.. token contributes its low byte."""
+# Memory-access data bytes keyed into the sample vector. Both reads and writes are kept: the
+# masked S-box table recomputation STOREs its outputs and the round transforms LOAD them, so
+# the intermediate value appears in both streams; a table-based AES is control-flow oblivious,
+# so the count of [M] records is constant across inputs and the vectors align by position.
+MODES = ("R", "W")
+
+
+def _parse_samples(txt, modes=MODES):
+    """Per-trace sample vector = the ordered DATA value bytes of the texttrace [M] (memory)
+    records (SideChannelMarvels/Tracer texttrace.c). An [M] line is:
+      [M] EXEC_ID: <d> INS_ADDRESS: <hex> START_ADDRESS: <hex> LENGTH: <d> MODE: R|W DATA: <hexbytes>
+    DATA is LENGTH bytes printed with %02hhx and no 0x prefix. Returns
+    (samples, n_lines, n_m_records, first_two_m_lines) for the capture diagnostic."""
     samples = []
+    n_lines = 0
+    n_m = 0
+    first = []
     for line in txt.splitlines():
-        for tok in line.replace(",", " ").split():
-            if tok.startswith("0x") and len(tok) <= 18:
-                try:
-                    samples.append(int(tok, 16) & 0xFF)
-                except ValueError:
-                    pass
-    return samples
+        n_lines += 1
+        if not line.startswith("[M]"):
+            continue
+        n_m += 1
+        if len(first) < 2:
+            first.append(line)
+        parts = line.split()
+        try:
+            mode = parts[parts.index("MODE:") + 1]
+            data = parts[parts.index("DATA:") + 1]
+        except (ValueError, IndexError):
+            continue
+        if mode not in modes:
+            continue
+        for k in range(0, len(data) - 1, 2):
+            try:
+                samples.append(int(data[k:k + 2], 16))
+            except ValueError:
+                break
+    return samples, n_lines, n_m, first
 
 
 def capture(driver, lib, unwrap_line, ivs, zero_rng, tools_dir, workdir):
@@ -336,9 +362,18 @@ def capture(driver, lib, unwrap_line, ivs, zero_rng, tools_dir, workdir):
                 cmd += ["--test-rng", "zero"]
             cmd += ["--script", script]
             subprocess.run(cmd, capture_output=True, check=True, timeout=600)
-            txt = subprocess.run([texttrace, raw], capture_output=True, text=True,
-                                 check=True, timeout=600).stdout
-            s = _parse_samples(txt)
+            # texttrace takes TWO args (raw trace in, text out) and writes to the FILE; it prints
+            # nothing to stdout (SideChannelMarvels/Tracer texttrace.c main()).
+            txtfile = os.path.join(workdir, "mdca_%d.txt" % i)
+            subprocess.run([texttrace, raw, txtfile], capture_output=True, check=True, timeout=600)
+            with open(txtfile, encoding="utf-8", errors="replace") as tf:
+                txt = tf.read()
+            s, n_lines, n_m, first = _parse_samples(txt)
+            if i == 0:
+                print("[dca] trace0: %d lines, %d [M] records, %d DATA bytes, sample_len=%d"
+                      % (n_lines, n_m, len(s), len(s)), file=sys.stderr)
+                for ln in first[:2]:
+                    print("[dca] trace0 [M]: %s" % ln[:160], file=sys.stderr)
             if not s:
                 return None
             traces.append(s)

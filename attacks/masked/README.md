@@ -29,6 +29,8 @@ masked core a known, chosen AES input block — on a wrong-tag decrypt, and even
 (the IV is caller-chosen, not an RNG draw). One TracerGrind process per IV = one trace with a known
 input. Only counter bytes 0..11 (the IV) vary; bytes 12..15 are the fixed `0x00000001`.
 
+The trace is rendered by `texttrace` to a text file (its two-arg form; it writes nothing to stdout). The sample vector is the ordered **DATA** value bytes of the `[M]` memory-access records (SideChannelMarvels/Tracer `texttrace.c`), keeping **both reads and writes** (the masked S-box recomputation stores its outputs and the round transforms load them, so the intermediate value appears in both streams; a table-based AES is control-flow oblivious, so the `[M]` count is constant across inputs and the vectors align by position). A first-trace line to stderr reports the `[M]`/DATA-byte counts so a residual alignment mismatch is visible in the CI log.
+
 **Distinguisher — signed value-model CPA (Bos et al., CHES 2016 §II).** The parsed trace samples are
 operand value bytes, so the CPA model is the predicted intermediate **value** and the statistic is a
 **signed** Pearson, not `|ρ|` over a Hamming-weight model. On clear data the true guess reproduces the
