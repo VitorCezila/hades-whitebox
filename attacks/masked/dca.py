@@ -282,6 +282,13 @@ def second_order_recover(inputs, cols, max_pairs):
 
 
 # -------------------------------------------------------------------- live capture
+# Memory-access data bytes keyed into the sample vector. Both reads and writes are kept: the
+# masked S-box table recomputation STOREs its outputs and the round transforms LOAD them, so
+# the intermediate value appears in both streams; a table-based AES is control-flow oblivious,
+# so the count of [M] records is constant across inputs and the vectors align by position.
+MODES = ("R", "W")
+
+
 def _tool(tools_dir, *parts):
     return os.path.join(tools_dir, *parts) if tools_dir else None
 
@@ -298,30 +305,24 @@ def read_unwrap_line(masked_script):
     return None
 
 
-# Memory-access data bytes keyed into the sample vector. Both reads and writes are kept: the
-# masked S-box table recomputation STOREs its outputs and the round transforms LOAD them, so
-# the intermediate value appears in both streams; a table-based AES is control-flow oblivious,
-# so the count of [M] records is constant across inputs and the vectors align by position.
-MODES = ("R", "W")
-
-
-def _parse_samples(txt, modes=MODES):
-    """Per-trace sample vector = the ordered DATA value bytes of the texttrace [M] (memory)
-    records (SideChannelMarvels/Tracer texttrace.c). An [M] line is:
-      [M] EXEC_ID: <d> INS_ADDRESS: <hex> START_ADDRESS: <hex> LENGTH: <d> MODE: R|W DATA: <hexbytes>
-    DATA is LENGTH bytes printed with %02hhx and no 0x prefix. Returns
-    (samples, n_lines, n_m_records, first_two_m_lines) for the capture diagnostic."""
-    samples = []
+def _scan_lines(lines, modes, cap_samples, first):
+    """Stream a texttrace line iterator, keeping only the DATA value bytes of the [M] memory
+    records (SideChannelMarvels/Tracer texttrace.c format:
+      [M] EXEC_ID: .. INS_ADDRESS: .. START_ADDRESS: .. LENGTH: .. MODE: R|W DATA: <hexbytes>)
+    DATA is LENGTH bytes printed %02hhx, no 0x prefix. Returns (bytearray, n_lines, n_m, capped);
+    stops early once cap_samples bytes are collected (runaway-trace guard). Memory stays bounded:
+    one byte per sample, nothing else from the trace is retained."""
+    samples = bytearray()
     n_lines = 0
     n_m = 0
-    first = []
-    for line in txt.splitlines():
+    capped = False
+    for line in lines:
         n_lines += 1
-        if not line.startswith("[M]"):
+        if line[:3] != "[M]":
             continue
         n_m += 1
         if len(first) < 2:
-            first.append(line)
+            first.append(line.rstrip())
         parts = line.split()
         try:
             mode = parts[parts.index("MODE:") + 1]
@@ -335,21 +336,42 @@ def _parse_samples(txt, modes=MODES):
                 samples.append(int(data[k:k + 2], 16))
             except ValueError:
                 break
-    return samples, n_lines, n_m, first
+        if cap_samples and len(samples) >= cap_samples:
+            del samples[cap_samples:]
+            capped = True
+            break
+    return samples, n_lines, n_m, capped
 
 
-def capture(driver, lib, unwrap_line, ivs, zero_rng, tools_dir, workdir):
+def _parse_samples(txt, modes=MODES, cap_samples=0):
+    """String-input wrapper over _scan_lines (used by the unit self-test). Returns
+    (bytes, n_lines, n_m, first_two_m_lines)."""
+    first = []
+    s, nl, nm, _ = _scan_lines(txt.splitlines(), modes, cap_samples, first)
+    return bytes(s), nl, nm, first
+
+
+def capture(driver, lib, unwrap_line, ivs, zero_rng, tools_dir, workdir, deadline_s, cap_samples,
+            filt):
     """One TracerGrind process per IV: unwrap k_A1, then a wrong-tag decrypt at the chosen IV
-    (so CIPH_K(IV||00000001) runs for the tag compare). Returns a list of equal-length sample
-    vectors aligned by truncation, or None if the tools/driver/trace format are unavailable."""
+    (so CIPH_K(IV||00000001) runs for the tag compare). Streams each texttrace to bytes, deletes
+    the raw/text files immediately, and STOPS launching new processes once deadline_s wall-clock
+    seconds have elapsed (acquisition is bounded, never unbounded). Returns a list of equal-length
+    bytes vectors (truncated to the common width), or None if the tools/driver/trace format are
+    unavailable."""
     valgrind = _tool(tools_dir, "prefix", "bin", "valgrind")
     texttrace = _tool(tools_dir, "prefix", "bin", "texttrace")
     if not (driver and tools_dir and unwrap_line and valgrind and texttrace
             and os.path.exists(driver) and os.path.exists(valgrind) and os.path.exists(texttrace)):
         return None
     traces = []
+    tstart = time.time()
     try:
         for i, iv in enumerate(ivs):
+            if i > 0 and time.time() - tstart > deadline_s:
+                print("[dca] acquisition deadline reached after %d traces (%.0fs budget)"
+                      % (i, deadline_s), file=sys.stderr)
+                break
             script = os.path.join(workdir, "mdca_%d.script" % i)
             with open(script, "w") as f:
                 f.write(unwrap_line + "\n")
@@ -357,7 +379,13 @@ def capture(driver, lib, unwrap_line, ivs, zero_rng, tools_dir, workdir):
                 # the J0 cipher block is computed first.
                 f.write("decrypt k0 %s - %s\n" % (bytes(iv).hex(), "00" * 16))
             raw = os.path.join(workdir, "mdca_%d.trace" % i)
-            cmd = [valgrind, "--tool=tracergrind", "--output=%s" % raw, driver, lib]
+            # Filter on the loaded LIBRARY module (the AES runs inside the dlopen'd .so, not the
+            # driver image), so the dump stays small AND keeps the crypto [M] records. filt="" ->
+            # no filter (rely on --cap-samples to bound size).
+            cmd = [valgrind, "--tool=tracergrind"]
+            if filt:
+                cmd += ["--filter=%s" % filt]
+            cmd += ["--output=%s" % raw, driver, lib]
             if zero_rng:
                 cmd += ["--test-rng", "zero"]
             cmd += ["--script", script]
@@ -366,21 +394,78 @@ def capture(driver, lib, unwrap_line, ivs, zero_rng, tools_dir, workdir):
             # nothing to stdout (SideChannelMarvels/Tracer texttrace.c main()).
             txtfile = os.path.join(workdir, "mdca_%d.txt" % i)
             subprocess.run([texttrace, raw, txtfile], capture_output=True, check=True, timeout=600)
+            first = []
             with open(txtfile, encoding="utf-8", errors="replace") as tf:
-                txt = tf.read()
-            s, n_lines, n_m, first = _parse_samples(txt)
+                samples, n_lines, n_m, capped = _scan_lines(tf, MODES, cap_samples, first)
+            for junk in (raw, txtfile, script):
+                try:
+                    os.remove(junk)
+                except OSError:
+                    pass
             if i == 0:
-                print("[dca] trace0: %d lines, %d [M] records, %d DATA bytes, sample_len=%d"
-                      % (n_lines, n_m, len(s), len(s)), file=sys.stderr)
+                print("[dca] trace0: %d lines, %d [M] records, %d DATA bytes, sample_len=%d%s"
+                      % (n_lines, n_m, len(samples), len(samples),
+                         " (CAPPED)" if capped else ""), file=sys.stderr)
                 for ln in first[:2]:
                     print("[dca] trace0 [M]: %s" % ln[:160], file=sys.stderr)
-            if not s:
+            if not samples:
                 return None
-            traces.append(s)
+            traces.append(bytes(samples))
     except (subprocess.SubprocessError, OSError):
+        return None
+    if not traces:
         return None
     width = min(len(t) for t in traces)
     return [t[:width] for t in traces]
+
+
+# -------------------------------------------------------------------- capture cache
+# The gate and its shuffle-control are separate processes but must use the SAME zero-mask traces
+# (docs/attacks.md section 7). Whoever runs first caches the capture next to the report; the other
+# reuses it, so acquisition is paid once. Keyed by library, RNG mode, trace count and sample cap.
+def _cache_path(args, n, cap_samples):
+    base = os.path.dirname(args.out) if args.out else args.workdir
+    if not base:
+        return None
+    lib = os.path.basename(args.library)
+    z = "z" if args.zero_rng else "r"
+    return os.path.join(base, "mdca_cap_%s_%s_n%d_k%d.bin" % (lib, z, n, cap_samples))
+
+
+def _save_cache(path, traces):
+    if not path or not traces:
+        return
+    width = len(traces[0])
+    try:
+        tmp = path + ".tmp"
+        with open(tmp, "wb") as f:
+            f.write(len(traces).to_bytes(4, "little"))
+            f.write(width.to_bytes(4, "little"))
+            for t in traces:
+                f.write(bytes(t))
+        os.replace(tmp, path)
+    except OSError:
+        pass
+
+
+def _load_cache(path):
+    if not path or not os.path.exists(path):
+        return None
+    try:
+        with open(path, "rb") as f:
+            hdr = f.read(8)
+            if len(hdr) < 8:
+                return None
+            nt = int.from_bytes(hdr[:4], "little")
+            w = int.from_bytes(hdr[4:8], "little")
+            if nt == 0 or w == 0:
+                return None
+            data = f.read(nt * w)
+            if len(data) != nt * w:
+                return None
+            return [data[i * w:(i + 1) * w] for i in range(nt)]
+    except OSError:
+        return None
 
 
 def reduce_columns(traces, cap):
@@ -410,24 +495,43 @@ def run(args, workdir):
     ivs = [bytes(rng.randrange(256) for _ in range(12)) for _ in range(n)]
     inputs = [counter_block(iv) for iv in ivs]
 
-    t0 = time.time()
-    traces = capture(args.driver, args.library, unwrap_line, ivs, args.zero_rng,
-                     args.tools_dir, workdir)
-    acq_s = round(time.time() - t0, 3)
+    res = {"order": args.order, "traces": 0, "trace_bytes": 0, "acq_s": 0.0,
+           "master": None, "note": "", "kept_cols": "-", "reused": False}
 
-    res = {"order": args.order, "traces": 0, "trace_bytes": 0, "acq_s": acq_s,
-           "master": None, "note": "", "kept_cols": "-"}
-    if traces is None:
+    t0 = time.time()
+    # The gate and its shuffle-control share one capture (docs/attacks.md section 7): whoever runs
+    # first caches it, the other reuses it. Acquisition is also wall-clock bounded to a fraction of
+    # the cpu-second budget so it can never hang the runner.
+    cache = _cache_path(args, n, args.cap_samples)
+    traces = _load_cache(cache)
+    if traces is not None:
+        res["reused"] = True
+        print("[dca] reused cached capture: %d traces from %s"
+              % (len(traces), os.path.basename(cache)), file=sys.stderr)
+    else:
+        deadline = max(30.0, args.acq_budget_frac * args.budget_cpu_s)
+        # Default: filter on the library module the .so is loaded as (captures the AES [M] records);
+        # --filter "" disables it, --filter <s> overrides.
+        filt = os.path.basename(args.library) if args.filter is None else args.filter
+        traces = capture(args.driver, args.library, unwrap_line, ivs, args.zero_rng,
+                         args.tools_dir, workdir, deadline, args.cap_samples, filt)
+        if traces:
+            _save_cache(cache, traces)
+    res["acq_s"] = round(time.time() - t0, 3)
+
+    if not traces:
         res["note"] = ("live TracerGrind/texttrace or driver unavailable "
                        "(HADES_TOOLS_DIR/--driver); no capture")
         return res
 
-    res["traces"] = len(traces)
-    res["trace_bytes"] = len(traces[0]) if traces else 0
+    m = len(traces)
+    inputs = inputs[:m]
+    res["traces"] = m
+    res["trace_bytes"] = len(traces[0])
     if args.shuffle_control:
-        # Permute the input<->trace pairing: recovery must now fail (the correlation is an
-        # artifact if it still succeeds).
-        order = list(range(len(inputs)))
+        # Permute the input<->trace pairing (same captured traces): recovery must now fail -- the
+        # correlation is an artifact if it still succeeds.
+        order = list(range(m))
         rng.shuffle(order)
         inputs = [inputs[i] for i in order]
 
@@ -481,9 +585,17 @@ def main():
                     help="negative control: permute trace<->input pairing; recovery must FAIL")
     ap.add_argument("--gate", action="store_true", help="exit non-zero if the key is not recovered")
     ap.add_argument("--workdir", default=None)
-    # Tractability caps for the pure-Python CPA (CI-tunable; cpu budget is the real governor).
-    ap.add_argument("--cap-traces", type=int, default=96,
-                    help="max TracerGrind processes actually launched (clear-gate CPA needs few)")
+    # Acquisition / tractability knobs. The clear gate recovers in a few dozen traces; acquisition
+    # is wall-clock bounded to acq_budget_frac * budget_cpu_s so it can never hang the runner, and
+    # each trace is memory-bounded to cap_samples [M] DATA bytes.
+    ap.add_argument("--cap-traces", type=int, default=40,
+                    help="max TracerGrind processes launched (clear-gate CPA needs a few dozen)")
+    ap.add_argument("--cap-samples", type=int, default=400000,
+                    help="max [M] DATA bytes kept per trace (runaway-trace memory guard)")
+    ap.add_argument("--filter", default=None,
+                    help="TracerGrind --filter module (default: the library basename; \"\" disables)")
+    ap.add_argument("--acq-budget-frac", type=float, default=0.6,
+                    help="fraction of budget_cpu_s spent on acquisition before stopping")
     ap.add_argument("--cap-cols", type=int, default=2000, help="order-1 sample columns kept")
     ap.add_argument("--cap-cols2", type=int, default=1200, help="order-2 sample columns kept")
     ap.add_argument("--max-pairs", type=int, default=60000, help="order-2 combined-sample pairs")
@@ -493,13 +605,14 @@ def main():
     if workdir is None:
         import tempfile
         workdir = tempfile.mkdtemp(prefix="hades_mdca_")
+    a.workdir = workdir
 
     cpu0 = time.process_time()
     res = run(a, workdir)
     cpu = round(time.process_time() - cpu0, 3)
 
-    print("[dca] T2 masked core: order=%d traces=%d kept_cols=%s acq=%.3fs cpu=%.3fs"
-          % (res["order"], res["traces"], res["kept_cols"], res["acq_s"], cpu))
+    print("[dca] T2 masked core: order=%d traces=%d kept_cols=%s acq=%.3fs cpu=%.3fs reused=%s"
+          % (res["order"], res["traces"], res["kept_cols"], res["acq_s"], cpu, res["reused"]))
     print("[dca] note:", res["note"])
 
     cand = res["master"]
