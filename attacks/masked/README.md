@@ -1,0 +1,108 @@
+# T2 DCA — attack on the masked working-key AES-GCM core
+
+Step 4.5 (`docs/attacks.md` §2 row T2, §3, §7 row 4.5). Attacker-side, stdlib-only Python 3
+(`dca.py`). The attack reads only the compiled library, the target driver
+(`attacks/common/driver.c`) and the published docs (`docs/key-domain.md` §5, §8,
+`docs/attacks.md`); it does not read `runtime/` or `generator/` sources. The one external
+dependency is the pinned Side-Channel Marvels **TracerGrind + texttrace** (`attacks/tools/pins.env`),
+invoked as a subprocess, never vendored.
+
+The target holds **k_A1 = `2b7e151628aed2a6abf7158809cf4f3c`** (FIPS-197 Appendix A.1, an example
+key, deliberately not the C.1 root key) behind the handle `k0` that `masked.script` creates by
+unwrapping the Model A envelope `KW_C1(H ‖ k_A1)` with `ENCRYPT|DECRYPT` usage.
+
+## Why there are no tables to extract
+
+Unlike the Chow root (4.3/4.4), the masked core keeps nothing static: fresh Boolean mask pairs are
+drawn per invocation and the S-box table is recomputed each block (`key-domain.md` §5.2; Messerges,
+FSE 2000; Herbst–Oswald–Mangard, ACNS 2006). So every trace is a **live** TracerGrind capture of the
+driver; with the tools or driver absent the attack degrades cleanly to "tools unavailable".
+
+## How it was mounted
+
+**Acquisition — one known AES call per process.** GCM keystream/tag blocks are `AES_k` over counter
+blocks (SP 800-38D §6.5). For a 96-bit IV, `J0 = IV ‖ 0x00000001` and the tag folds in `CIPH_K(J0)`
+(SP 800-38D §7.1 step 6). A `decrypt k0 <IV> - <tag>` computes `CIPH_K(J0)` for the tag compare
+**before** any plaintext is released (`key-domain.md` §8, verify-then-decrypt); a wrong tag yields no
+output, but the forward AES on `J0 = IV‖00000001` still executed. A **chosen IV** therefore hands the
+masked core a known, chosen AES input block — on a wrong-tag decrypt, and even under `--test-rng zero`
+(the IV is caller-chosen, not an RNG draw). One TracerGrind process per IV = one trace with a known
+input. Only counter bytes 0..11 (the IV) vary; bytes 12..15 are the fixed `0x00000001`.
+
+**Distinguisher — signed value-model CPA (Bos et al., CHES 2016 §II).** The parsed trace samples are
+operand value bytes, so the CPA model is the predicted intermediate **value** and the statistic is a
+**signed** Pearson, not `|ρ|` over a Hamming-weight model. On clear data the true guess reproduces the
+intermediate exactly (`ρ = +1.0`) while its bitwise complement scores `−1.0`; the sign breaks the
+`g` vs `g⊕0xff` (and Hamming-weight) ambiguity that otherwise ties the two.
+
+- **Phase A (positions 0..11).** Round-1 leak `SubBytes(in_p ⊕ K0_p)` (FIPS-197 §5.1); model
+  `SBOX[in_p ⊕ g]`. AES-128 round-key 0 *is* the key, so these are 12 bytes of k_A1 directly.
+- **Phase B (counter positions 12..15).** A constant S-box input gives no round-1 variation, so the
+  key byte is pulled from the round-1 **MixColumns output** (FIPS-197 §5.1.3), which mixes the one
+  fixed S-box byte with three varying ones; once Phase A is known the whole output column is
+  predicted and the fixed byte is the only unknown. This is the forward analogue of the root DCA's
+  round-2 chaining (`attacks/root/dca.py`).
+
+**Order 2 (shipped masked target).** With one mask pair per invocation the first-order leak cancels;
+the second-order attack combines two samples of the same trace with the **centred product** (Prouff,
+Rivain, Bévan, _Statistical Analysis of Second Order Differential Power Analysis_, IEEE Trans.
+Computers 2009; the DCA transposition is Bos et al. 2016 §V) and correlates `HW(SBOX[in_p ⊕ g])`
+against the combined samples. It is bounded (columns sub-sampled, pair budget capped) to stay within
+the CPU budget and attacks Phase A only; the counter half would need a second-order round-1-output
+model and is not closed within budget.
+
+## Gate vs shipped-target acquisition
+
+- **Gate** (`--zero-rng --order 1`, `libhades_sealed_th.so`): the all-zero RNG unmasks the core, so
+  the two-phase CPA above recovers all 16 bytes and `hds_keycheck wk_a1 …` prints `KEY MATCH: wk_a1`.
+  This proves the capture, alignment and key check work.
+- **Negative control** (`--shuffle-control`): the same zero-mask traces with the trace↔input pairing
+  permuted must **not** recover; the run prints `KEY MISMATCH: wk_a1`. A recovery here would mean the
+  result is a trace-shape artifact, not real correlation, and is reported as `NEGATIVE CONTROL FAILED`.
+- **Shipped target** (`--order 1` then `--order 2`, `libhades_sealed.so`): the real masked core. The
+  same chosen-IV acquisition is used. First order is expected to hold (`key-domain.md` §5.2); whatever
+  is measured is recorded, and a non-recovery within budget is a valid recorded result — not fabricated.
+
+## Which layer gave way / held
+
+- **Identity external encoding on the counter block — gave way (clear gate).** The chosen IV drives a
+  known AES input; the two-phase CPA pulls all 16 key bytes once the masks are off.
+- **First-order Boolean masking + per-block S-box recomputation — expected to hold at order 1.** With
+  masks live the round-1 value leak is split, so first-order CPA has no single-sample correlation; this
+  is the hypothesis the recorded `order 1` run on the shipped target tests.
+- **One mask pair per invocation — the order-2 surface.** The hypothesis (`key-domain.md` §5.2) is that
+  a single mask pair falls to second-order/collision analysis; the recorded `order 2` run measures it.
+
+## Run
+
+CI (`attacks` job, Linux), with the pinned tools built and passed through
+`HADES_TOOLS_DIR`/`HADES_DRIVER` (these tests carry the `needs_tools` label):
+
+```
+ctest --test-dir build/attacks -R masked_dca --output-on-failure
+#   masked_dca_gate_zerorng   GATE: first-order DCA recovers wk_a1 under --test-rng zero
+#   masked_dca_negctl_shuffled NEG CTL: shuffled pairing must not recover
+#   masked_dca_target_o1      RECORDED: order 1 on libhades_sealed.so (non-gating)
+#   masked_dca_target_ho      RECORDED: order 2 on libhades_sealed.so (non-gating)
+```
+
+Directly:
+
+```
+python3 attacks/masked/dca.py --library <lib.so> --driver <hades_driver> \
+        --masked-script <masked.script> --keycheck <hds_keycheck> --expect-key wk_a1 \
+        --report-py attacks/common/report.py --out report.json \
+        --tools-env attacks/tools/pins.env --tools-dir <built-tools-dir> \
+        --order {1,2} [--zero-rng] [--shuffle-control] [--gate]
+```
+
+## Budget / cost
+
+Budgets are set in `attacks/CMakeLists.txt` (gate `traces 2000`, `cpu_s 900`; targets `traces 5000`,
+`cpu_s 1800`/`2400`). The attack caps the TracerGrind processes it actually launches (`--cap-traces`,
+default 96 — the clear-gate CPA separates in a few dozen) and the pure-Python CPA columns
+(`--cap-cols`), since the CPU budget is the real governor. The CPA math (both phases, signed value
+model) is validated against a synthetic clear-AES intermediate trace; the live capture, trace
+alignment and the masked-target outcome are measured in CI, the authoritative source. The report
+records the order, traces used, trace size, acquisition time, analysis CPU and (on recovery)
+traces-to-recover.
