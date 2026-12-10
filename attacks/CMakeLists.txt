@@ -233,7 +233,7 @@ add_test(NAME masked_dca_gate_zerorng COMMAND ${PYTHON3} ${_mdca}
          --library ${_lib}/libhades_sealed_th.so --zero-rng --order 1 ${_mdca_common}
          --out ${CMAKE_CURRENT_BINARY_DIR}/reports/masked_dca_gate_zerorng.json
          --budget-cpu-s 900 --budget-traces 2000 --gate)
-set_tests_properties(masked_dca_gate_zerorng PROPERTIES LABELS needs_tools
+set_tests_properties(masked_dca_gate_zerorng PROPERTIES LABELS needs_tools TIMEOUT 600
   FIXTURES_REQUIRED masked_script
   PASS_REGULAR_EXPRESSION "KEY MATCH: wk_a1" FAIL_REGULAR_EXPRESSION "GATE FAILED")
 
@@ -244,7 +244,7 @@ add_test(NAME masked_dca_negctl_shuffled COMMAND ${PYTHON3} ${_mdca}
          --library ${_lib}/libhades_sealed_th.so --zero-rng --order 1 --shuffle-control ${_mdca_common}
          --out ${CMAKE_CURRENT_BINARY_DIR}/reports/masked_dca_negctl_shuffled.json
          --budget-cpu-s 900 --budget-traces 2000)
-set_tests_properties(masked_dca_negctl_shuffled PROPERTIES LABELS needs_tools
+set_tests_properties(masked_dca_negctl_shuffled PROPERTIES LABELS needs_tools TIMEOUT 600
   FIXTURES_REQUIRED masked_script
   PASS_REGULAR_EXPRESSION "KEY MISMATCH: wk_a1" FAIL_REGULAR_EXPRESSION "NEGATIVE CONTROL FAILED")
 
@@ -254,7 +254,7 @@ add_test(NAME masked_dca_target_o1 COMMAND ${PYTHON3} ${_mdca}
          --library ${_lib}/libhades_sealed.so --order 1 ${_mdca_common}
          --out ${CMAKE_CURRENT_BINARY_DIR}/reports/masked_dca_o1.json
          --budget-cpu-s 1800 --budget-traces 5000)
-set_tests_properties(masked_dca_target_o1 PROPERTIES LABELS needs_tools
+set_tests_properties(masked_dca_target_o1 PROPERTIES LABELS needs_tools TIMEOUT 1200
   FIXTURES_REQUIRED masked_script
   PASS_REGULAR_EXPRESSION "\\[dca\\] candidate working key:")
 
@@ -264,6 +264,6 @@ add_test(NAME masked_dca_target_ho COMMAND ${PYTHON3} ${_mdca}
          --library ${_lib}/libhades_sealed.so --order 2 ${_mdca_common}
          --out ${CMAKE_CURRENT_BINARY_DIR}/reports/masked_dca_ho.json
          --budget-cpu-s 2400 --budget-traces 5000)
-set_tests_properties(masked_dca_target_ho PROPERTIES LABELS needs_tools
+set_tests_properties(masked_dca_target_ho PROPERTIES LABELS needs_tools TIMEOUT 1500
   FIXTURES_REQUIRED masked_script
   PASS_REGULAR_EXPRESSION "\\[dca\\] candidate working key:")

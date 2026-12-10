@@ -420,6 +420,7 @@ jobs:
       # failure): `masked_dca_gate_zerorng` recovers k_A1 from the zero-mask control, and
       # `masked_dca_negctl_shuffled` must NOT recover it from shuffled inputs.
       - name: 4.5 masked-core DCA gate (tools present)
+        timeout-minutes: 30
         run: |
           export HADES_TOOLS_DIR="$PWD/build/tools"
           export HADES_DRIVER="$PWD/build/attacks/hades_driver"
@@ -430,6 +431,7 @@ jobs:
       # masked core. A non-recovery within budget is a recorded cost, so a non-zero exit never turns
       # CI red. Reports land in build/attacks/reports/.
       - name: 4.5 masked-core DCA recorded measurement (tools present, non-gating)
+        timeout-minutes: 60
         run: |
           export HADES_TOOLS_DIR="$PWD/build/tools"
           export HADES_DRIVER="$PWD/build/attacks/hades_driver"
