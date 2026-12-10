@@ -150,3 +150,43 @@ add_test(NAME root_bge_target_stagec COMMAND ${PYTHON3} ${_bge}
          --budget-cpu-s 1800)
 set_tests_properties(root_bge_target_stagec PROPERTIES
   PASS_REGULAR_EXPRESSION "\\[bge\\] candidate master key:")
+
+# 4.4 T1 DCA and DFA (attacks/root, wbc-attacker). Bos-Hubain-Michiels-Teuwen CHES 2016; phoenixAES.
+# Same separation as BGE: the attack code reads only the compiled library and the published format.
+# The gate/record routes recover offline from the extracted tables (a software computation trace,
+# docs/attacks.md §3); the live TracerGrind path is best-effort and needs HADES_TOOLS_DIR/HADES_DRIVER
+# (unset here, so it is cleanly skipped and recorded as unavailable).
+set(_dca ${CMAKE_CURRENT_SOURCE_DIR}/root/dca.py)
+set(_dfa ${CMAKE_CURRENT_SOURCE_DIR}/root/dfa.py)
+
+# DCA GATE (oracle, §7): the round-2 E-free route recovers the C.1 key from the stage-A control,
+# checked by hds_keycheck.
+add_test(NAME root_dca_gate_stagea COMMAND ${PYTHON3} ${_dca}
+         --library ${_lib}/libhades_sealed_stagea.so ${_bge_common}
+         --out ${CMAKE_CURRENT_BINARY_DIR}/reports/root_dca_stagea.json
+         --budget-cpu-s 600 --budget-traces 512 --gate)
+set_tests_properties(root_dca_gate_stagea PROPERTIES
+  PASS_REGULAR_EXPRESSION "KEY MATCH: root_c1" FAIL_REGULAR_EXPRESSION "GATE FAILED")
+
+# DCA RECORDED (non-gating): the shipped stage-C target.
+add_test(NAME root_dca_target_stagec COMMAND ${PYTHON3} ${_dca}
+         --library ${_lib}/libhades_sealed.so ${_bge_common}
+         --out ${CMAKE_CURRENT_BINARY_DIR}/reports/root_dca_stagec.json
+         --budget-cpu-s 1800 --budget-traces 512)
+set_tests_properties(root_dca_target_stagec PROPERTIES
+  PASS_REGULAR_EXPRESSION "\\[dca\\] candidate master key:")
+
+# DFA RECORDED, non-gating at BOTH stages (DCA-gated / DFA-recorded decision; docs/attacks.md §7
+# deviation recorded in the PR + PROGRESS). Last-round DFA is bounded by the E-encoded output half
+# (bytes 8..15), which no stage removes, so no control gives it a clean 16/16 gate; recording it at
+# stage A and stage C pins the 8/16 bound. Full recovery needs E (step 4.6). Never turns CI red.
+add_test(NAME root_dfa_record_stagea COMMAND ${PYTHON3} ${_dfa}
+         --library ${_lib}/libhades_sealed_stagea.so ${_bge_common}
+         --out ${CMAKE_CURRENT_BINARY_DIR}/reports/root_dfa_stagea.json
+         --budget-cpu-s 600 --budget-faults 200)
+add_test(NAME root_dfa_target_stagec COMMAND ${PYTHON3} ${_dfa}
+         --library ${_lib}/libhades_sealed.so ${_bge_common}
+         --out ${CMAKE_CURRENT_BINARY_DIR}/reports/root_dfa_stagec.json
+         --budget-cpu-s 1800 --budget-faults 200)
+set_tests_properties(root_dfa_record_stagea root_dfa_target_stagec PROPERTIES
+  PASS_REGULAR_EXPRESSION "\\[dfa\\] candidate master key:")
