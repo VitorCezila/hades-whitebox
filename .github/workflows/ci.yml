@@ -291,7 +291,7 @@ jobs:
   attacks:
     name: Attack harness (Phase 4)
     runs-on: ubuntu-latest
-    timeout-minutes: 75
+    timeout-minutes: 150
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -338,7 +338,10 @@ jobs:
           cmake -S attacks -B build/attacks -DHADES_ATTACK_LIB_DIR="$PWD/build/runtime-rel/sealed" \
             -DHADES_TEST_BLOB_DIR="$PWD/generator/build/test-blobs"
           cmake --build build/attacks
-          ctest --test-dir build/attacks --output-on-failure --verbose
+          # The 4.5 masked-core DCA has no offline route (masks are drawn at runtime, key-domain.md
+          # §5.2); its tests are labelled `needs_tools` and run in the dedicated step after the tool
+          # build. Everything else, including the 4.3/4.4 root gates, runs here tool-free.
+          ctest --test-dir build/attacks --output-on-failure --verbose -LE needs_tools
 
       # Negative control: a wrong pin must fail the fetch (one repo commit altered, then the Valgrind
       # SHA-256 altered), with the explicit TOOL PIN FAILED message.
@@ -406,6 +409,29 @@ jobs:
           ctest --test-dir build/attacks --output-on-failure --verbose \
             -R 'root_dca_target_stagec|root_dfa_record_stagea|root_dfa_target_stagec' \
             || echo "::warning::4.4 recorded measurement returned non-zero (non-gating; see log and reports)"
+
+      # 4.5 T2 masked-core DCA GATE (docs/attacks.md §7 row 4.5). The masked core has no tables to
+      # extract offline (key-domain.md §5.2), so the attack traces live executions and MUST run with
+      # the pinned tools present -- unlike the 4.4 DCA gate, which runs tool-free above. GATES (red on
+      # failure): `masked_dca_gate_zerorng` recovers k_A1 from the zero-mask control, and
+      # `masked_dca_negctl_shuffled` must NOT recover it from shuffled inputs.
+      - name: 4.5 masked-core DCA gate (tools present)
+        run: |
+          export HADES_TOOLS_DIR="$PWD/build/tools"
+          export HADES_DRIVER="$PWD/build/attacks/hades_driver"
+          ctest --test-dir build/attacks --output-on-failure --verbose \
+            -R 'masked_dca_gate_zerorng|masked_dca_negctl_shuffled'
+
+      # 4.5 RECORDED (non-gating, docs/attacks.md §4): first- and second-order DCA on the shipped
+      # masked core. A non-recovery within budget is a recorded cost, so a non-zero exit never turns
+      # CI red. Reports land in build/attacks/reports/.
+      - name: 4.5 masked-core DCA recorded measurement (tools present, non-gating)
+        run: |
+          export HADES_TOOLS_DIR="$PWD/build/tools"
+          export HADES_DRIVER="$PWD/build/attacks/hades_driver"
+          ctest --test-dir build/attacks --output-on-failure --verbose \
+            -R 'masked_dca_target_o1|masked_dca_target_ho' \
+            || echo "::warning::4.5 recorded measurement returned non-zero (non-gating; see log and reports)"
 
       # EXAMPLE secrets only. The libraries, public headers, driver and harness script, for the
       # wbc-attacker (interface + binaries), plus the report-format JSONs.
