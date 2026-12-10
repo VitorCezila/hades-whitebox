@@ -7,11 +7,9 @@
 
 ## Current focus
 
-**Phase 4 — Break.** The Phase 4 plan is written (`docs/attacks.md`): four targets in order
-(Chow root, masked working-key core, E lifting + re-seal, HDS1 verify oracle), measured on the
-Release stripped sealed host library with example secrets only; attack code by `wbc-attacker`,
-tracing/fault tools from Side-Channel Marvels pinned in CI. The harness (4.2) is in place: CI job
-`attacks`, driver, key check, report format, controls. Next: 4.3, BGE on the root (`wbc-attacker`).
+**Phase 4 — Break.** Plan in `docs/attacks.md`; harness (4.2) and root BGE (4.3) done. BGE
+breaks the stage-A control 16/16 and gets 8/16 root key bytes from the shipped stage-C tables (the
+clear A half), no master key. Next: 4.4, DCA and DFA on the root (`wbc-attacker`).
 
 ## Milestones
 
@@ -68,7 +66,7 @@ Each item is one PR; its oracle and negative control are in `docs/attacks.md` §
 
 - [x] Phase 4 plan (`docs/attacks.md`; targets, separation, pinned SCM tooling, example secrets only)
 - [x] 4.2 Harness: Release `hades_sealed` target, driver, control builds, `attacks` CI job, report format
-- [ ] 4.3 Root: BGE (`wbc-attacker`)
+- [x] 4.3 Root: BGE (`wbc-attacker`)
 - [ ] 4.4 Root: DCA and DFA (`wbc-attacker`)
 - [ ] 4.5 Masked working-key core: DCA (`wbc-attacker`)
 - [ ] 4.6 E rebuild + re-seal cost (`wbc-attacker`)
@@ -78,8 +76,9 @@ Each item is one PR; its oracle and negative control are in `docs/attacks.md` §
 
 - Phase 6 review items still open: `docs/product.md` §11 (bundle mask scope, asset loading, seal
   placeholder, keytool form). The NDK requirement goes away with the sealed AAR (decision 1).
-- Root A half: KW keeps A clear (root bytes 0..7 have no external encoding until Phase 5,
-  key-domain §11); check in Phase 4 how much the clear A exposes to BGE on round 1 (4.3/4.4).
+- Root A half (4.3 answer for BGE): the clear A half gives 8/16 root key bytes from the tables
+  alone in ~7 s; the E-folded half held, so no master key. 4.4 measures DCA/DFA on it; 4.6 measures
+  whether carving E from the HDSE closes the other 8 bytes. Phase 5 external encoding on bytes 0..7.
 - HDS1 import verify: the last combine yields T ⊕ T_blob, a forgery oracle under a debugger
   (key-domain §9.2). Measure in Phase 4 (4.7) next to E lifting; harden in Phase 5 if it is cheaper.
 - Seal (3.5 wbc-attacker review): E is statically rebuildable from the untouched `.so`
@@ -89,7 +88,8 @@ Each item is one PR; its oracle and negative control are in `docs/attacks.md` §
 - JNI: one global mutex serializes every operation of every `Hades` instance (android.md §8, 3.7).
   Benchmark multi-threaded use in Phase 6; per-engine locking if it matters.
 - Mixing bijections: Phase 1 samples uniform GL(n,2); check whether Chow requires full-rank 4×4
-  sub-blocks in MB (`docs/chow-math.md` §6) before Phase 5 hardening (4.3 records the cost).
+  sub-blocks in MB (`docs/chow-math.md` §6) before Phase 5 hardening. 4.3 did not settle it: BGE
+  strips the internal encodings either way.
 
 ## Latest numbers
 
@@ -124,7 +124,7 @@ _(One line per metric, latest only. Filled in as things get measured.)_
 - Kotlin API + JNI (row 3.7, x86_64 API 34 emulator, example root key): ApiShapeTest 5/5 (JVM reflection); HadesApiTest 11/11: Model A differential vs platform AES/GCM 200 keys both directions, CAVP gcmDecrypt128/256 IV96/Tag128 750/750 (FAIL → AEADBadTagException, files SHA-256-pinned), PERSISTENT round-trip, SESSION across 2 instances, KW wrap == RFC 3394, 256/256 envelope bit flips → InvalidBlob, usage/handle/arg/table-full/thread errors — pass in CI (run 48127400810); negative control caught (decrypt perturbed: 5/5 decrypt tests fail, 6/6 others pass)
 - Demo + backend (row 3.8, x86_64 API 34 emulator, example root key): DemoBackendTest 6/6 (JDK AES-KW == RFC 3394 §4.1/§4.6, envelope = KW(root, H ‖ k256), payload decrypts under the JDK); DemoPayloadTest 3/3: the shipped backend payload decrypts to the expected plaintext through `DemoPayload.open`, 856/856 bit flips of iv ‖ C ‖ T → AEADBadTagException, other-root envelope → InvalidBlob — pass in CI (run 48150320767); negative control caught (decrypt perturbed: plaintext test fails at [0], 2/2 rejection tests pass)
 - Attack harness (row 4.2, Release sealed host library, no sanitizer, example secrets, plain build): driver through the shipped library 180/180 output lines vs reference-made inputs (50 C.1 Model A envelopes + 1 bit-flipped, one case per IV96/Tag128 section of CAVP gcmDecrypt128/256: 50 cases, 22 FAIL → AUTH, 24 PASS with PT data, 28 encrypts verified by the reference GCM, bit flip → INVALID_BLOB, unknown handle → BAD_HANDLE); stage A and zero-RNG controls 180/180; unsealed image 0/51 unwraps; shipped library refuses the RNG hook; key check accepts C.1, rejects 130/130 (128-bit) and 257/257 (256-bit) altered candidates; report format 3/3 valid; tools build at pins (Valgrind 3.24.0 + TracerGrind, texttrace, Daredevil, JeanGrey), TracerGrind wraps the driver — pass in CI (run 48413534751); controls caught: corrupted output line reported, altered tool commit and altered Valgrind SHA-256 refused. Library 588,152 B
-- BGE on plain Chow root: _not run yet_
+- BGE on plain Chow root (row 4.3, Release sealed, example secrets, plain build; `wbc-attacker`, BGE + Lepoint et al. affine-equivalence, tables carved from the `.so`): stage-A control recovered 16/16 → `root_c1`, `hds_keycheck` KEY MATCH (gate; 0.23 s extract + 7.0 s CPU); shipped stage C 8/16 key bytes from the tables (state bytes 0..7, the clear A half), E-folded half 8..15 not linearized even with E carved from the HDSE, no candidate key, not recovered within cpu_s 1800 (0.25 s + 7.0 s) — CI run 48436900701
 - DCA traces to recover root key: _not run yet_
 - DCA on the masked working-key core: _not run yet_ (Phase 4; first order, expected to fall to second-order/collision)
 - Per-block latency (root vs native AES): _not measured_
