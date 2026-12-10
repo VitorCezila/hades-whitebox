@@ -24,9 +24,12 @@ Layer that gives way / that holds:
     fall from round 1 with tables only (pure BGE), no E.
   - The domain encoding E folded onto bytes 8..15 acts as a partial external
     encoding: its per-byte constant is an observational gauge BGE cannot pin from
-    the tables, so the other 8 bytes need E, which is carved from the binary's
-    embedded HDSE blob (the T3 surface). With E, all 16 fall and the master key
-    is recovered byte-for-byte.
+    the tables, so the other 8 bytes need E, carved from the binary's embedded
+    HDSE blob (the T3 surface). On the shipped stage-C target this carve does not
+    (yet) linearize that half: the measured result is 8/16 (the identity-encoded
+    bytes 0..7), no candidate master key. Stage A, with identity internal
+    encodings, is the full 16/16 break and is the CI gate. The authoritative
+    numbers are whatever the attack ctests report in CI, never this comment.
 """
 import argparse
 import os
@@ -213,9 +216,13 @@ def run_bge(path):
         note_bits.append("stage %s: round 1 gives %d/16 key bytes from tables alone "
                          "(the identity-encoded half, state bytes 0..7)"
                          % ("C" if stage == STAGE_C else "B", ident))
-        if dom is not None:
+        if dom is not None and got > ident:
             note_bits.append("domain encoding E carved from the binary (HDSE) resolved "
-                             "the E-folded half (bytes 8..15): %d/16 total" % got)
+                             "%d of the E-folded bytes (8..15): %d/16 total"
+                             % (got - ident, got))
+        elif dom is not None:
+            note_bits.append("domain encoding E carved from the binary (HDSE) did not "
+                             "linearize the E-folded half (bytes 8..15): %d/16 total" % got)
         else:
             note_bits.append("no embedded HDSE found: the E-folded half (8 bytes) "
                              "is not recoverable from the tables alone")

@@ -45,8 +45,10 @@ byte-wise encoding.
 - **Domain encoding `E` folded onto bytes 8..15 — held against the tables alone.** Its
   per-byte output constant is an observational gauge BGE cannot pin from the round
   structure, so pure-table BGE recovers 8/16 bytes. Carving `E` from the binary's
-  embedded `HDSE` blob (the T3 surface, step 4.6) makes those inputs known-affine and the
-  remaining 8 bytes fall. With `E`, all 16 bytes and the master key are recovered.
+  embedded `HDSE` blob (the T3 surface, step 4.6) is the intended route to the
+  remaining 8 bytes, but on the shipped stage-C target that carve does not currently
+  linearize them: the measured break is **8/16 bytes, no candidate master key**.
+  Closing the E-folded half is follow-up work (step 4.6).
 - **Internal encodings (8×8/32×32 mixing bijections, 4-bit nibble bijections) — gave
   way.** Phase 1 removes them exactly as the construction predicts (`chow-math.md` §7).
 
@@ -77,7 +79,9 @@ stage-C blob with its `d*.hdse` to emulate a sealed `.so` and run `bge.py` again
 
 ## Budget / cost
 
-Budget `cpu_s = 1800` (stage C), `600` (stage-A gate). Measured on the local blobs
-(seed-agnostic, carved from the artifact): extraction < 0.01 s; BGE ≈ 7 s wall/CPU
-(≈ 11 s with the structural `HDSE` fallback). The master key is recovered byte-for-byte:
-`hds_keycheck root_c1 …` prints `KEY MATCH: root_c1`.
+Budget `cpu_s = 1800` (stage C), `600` (stage-A gate). Measured in CI (run 48431358526,
+the authoritative source): extraction ≈ 0.18 s; BGE ≈ 5 s wall/CPU.
+- **Stage A (gate):** full break — 16/16 bytes, master key recovered;
+  `hds_keycheck root_c1 …` prints `KEY MATCH: root_c1`.
+- **Stage C (recorded, non-gating):** 8/16 bytes (the identity-encoded half 0..7),
+  no candidate master key — the E-folded half is not yet recovered.
