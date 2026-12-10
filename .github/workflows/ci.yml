@@ -324,13 +324,16 @@ jobs:
       # the stage A and zero-RNG controls compute the same function; the unsealed image unwraps
       # nothing; the shipped library refuses the RNG hook; the key check accepts the C.1 key.
       # Controls: a corrupted driver output is reported; every one-bit-off key is rejected.
-      # This ctest run also covers step 4.3 (T1 BGE, attacks/root): the GATE
-      # `root_bge_gate_stagea` recovers the C.1 key from the stage-A control, checked by
-      # hds_keycheck (if it fails the build goes red); the RECORDED `root_bge_target_stagec`
-      # runs BGE on the shipped stage-C target and never gates CI (a non-recovery is a result,
-      # docs/attacks.md §4). Both write hades-attack-report/1 JSON into build/attacks/reports/.
-      # Must never be skipped or made non-blocking.
-      - name: Harness + 4.3 BGE - driver, key check, report format, root attack (host, Release)
+      # This ctest run also covers step 4.3 (T1 BGE) and step 4.4 (T1 DCA + DFA, attacks/root).
+      # GATES (if either fails the build goes red): `root_bge_gate_stagea` and `root_dca_gate_stagea`
+      # recover the C.1 key from the stage-A control, checked by hds_keycheck. RECORDED, non-gating
+      # (a non-recovery is a result, docs/attacks.md §4): `root_bge_target_stagec`,
+      # `root_dca_target_stagec`, and `root_dfa_record_stagea` + `root_dfa_target_stagec` (DFA is
+      # recorded at both stages, no gate: no control gives last-round DFA a clean 16/16 recovery
+      # because the E-encoded output half is never stripped; full recovery folds into 4.6). All
+      # write hades-attack-report/1 JSON into build/attacks/reports/. Must never be skipped or made
+      # non-blocking.
+      - name: Harness + 4.3 BGE + 4.4 DCA/DFA - driver, key check, report format, root attacks (host, Release)
         run: |
           cmake -S attacks -B build/attacks -DHADES_ATTACK_LIB_DIR="$PWD/build/runtime-rel/sealed" \
             -DHADES_TEST_BLOB_DIR="$PWD/generator/build/test-blobs"
@@ -388,6 +391,21 @@ jobs:
           ../tools/prefix/bin/texttrace smoke.trace smoke.txt
           ls -l smoke.trace smoke.txt
           echo "trace records: $(wc -l < smoke.txt)"
+
+      # 4.4 recorded measurement WITH the pinned tools present. The main ctest above runs the DCA
+      # GATE tool-free (it must pass there); here the RECORDED target runs are repeated with
+      # HADES_TOOLS_DIR/HADES_DRIVER set, so DFA actually invokes phoenixAES (its reports carry a real
+      # solve bounded to 8/16 by the E-encoded output half, not "tool unavailable") and the DCA live
+      # TracerGrind path is given a chance. These overwrite the recorded reports in
+      # build/attacks/reports/. Non-gating by design (docs/attacks.md §4): a non-zero exit here never
+      # turns CI red -- the gate already passed above.
+      - name: 4.4 DCA/DFA recorded measurement (tools present, non-gating)
+        run: |
+          export HADES_TOOLS_DIR="$PWD/build/tools"
+          export HADES_DRIVER="$PWD/build/attacks/hades_driver"
+          ctest --test-dir build/attacks --output-on-failure --verbose \
+            -R 'root_dca_target_stagec|root_dfa_record_stagea|root_dfa_target_stagec' \
+            || echo "::warning::4.4 recorded measurement returned non-zero (non-gating; see log and reports)"
 
       # EXAMPLE secrets only. The libraries, public headers, driver and harness script, for the
       # wbc-attacker (interface + binaries), plus the report-format JSONs.
