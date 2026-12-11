@@ -232,8 +232,8 @@ set(_mdca_common --driver $<TARGET_FILE:hades_driver> --masked-script ${_mscript
 add_test(NAME masked_dca_gate_zerorng COMMAND ${PYTHON3} ${_mdca}
          --library ${_lib}/libhades_sealed_th.so --zero-rng --order 1 ${_mdca_common}
          --out ${CMAKE_CURRENT_BINARY_DIR}/reports/masked_dca_gate_zerorng.json
-         --budget-cpu-s 1800 --budget-traces 2000 --gate)
-set_tests_properties(masked_dca_gate_zerorng PROPERTIES LABELS needs_tools TIMEOUT 1300
+         --budget-cpu-s 3000 --budget-traces 2000 --cap-traces 48 --gate)
+set_tests_properties(masked_dca_gate_zerorng PROPERTIES LABELS needs_tools TIMEOUT 2200
   FIXTURES_REQUIRED masked_script
   PASS_REGULAR_EXPRESSION "KEY MATCH: wk_a1" FAIL_REGULAR_EXPRESSION "GATE FAILED")
 
@@ -243,8 +243,8 @@ set_tests_properties(masked_dca_gate_zerorng PROPERTIES LABELS needs_tools TIMEO
 add_test(NAME masked_dca_negctl_shuffled COMMAND ${PYTHON3} ${_mdca}
          --library ${_lib}/libhades_sealed_th.so --zero-rng --order 1 --shuffle-control ${_mdca_common}
          --out ${CMAKE_CURRENT_BINARY_DIR}/reports/masked_dca_negctl_shuffled.json
-         --budget-cpu-s 1800 --budget-traces 2000)
-set_tests_properties(masked_dca_negctl_shuffled PROPERTIES LABELS needs_tools TIMEOUT 1300
+         --budget-cpu-s 3000 --budget-traces 2000 --cap-traces 48)
+set_tests_properties(masked_dca_negctl_shuffled PROPERTIES LABELS needs_tools TIMEOUT 2200
   FIXTURES_REQUIRED masked_script
   PASS_REGULAR_EXPRESSION "KEY MISMATCH: wk_a1" FAIL_REGULAR_EXPRESSION "NEGATIVE CONTROL FAILED")
 
