@@ -12,6 +12,12 @@
  *         AUTH for a FAIL case), and for a PASS case "encrypt" its PT (the result is checked by
  *         decrypting it with the reference GCM). Plus a one-bit-flipped envelope (INVALID_BLOB) and
  *         an unknown key name (BAD_HANDLE).
+ *   gen-masked <script-out> <expect-out>
+ *         The 4.5 working-key target (docs/attacks.md §7 row 4.5): a Model A envelope
+ *         KW_C1(H || k_A1), k_A1 = the FIPS-197 Appendix A.1 key (EXAMPLE; deliberately not the
+ *         root key), H usage DECRYPT|ENCRYPT. Unwrap it, encrypt a known 64-byte plaintext (checked
+ *         with the reference GCM under k_A1), decrypt a reference-made case at a chosen IV, release.
+ *         It proves the handle the attack traces holds k_A1.
  *   check <expect> <driver-output>
  *         HARNESS OK, or HARNESS FAILED at the first diverging line.
  *   check-silent <expect> <driver-output>
@@ -116,20 +122,26 @@ static void put_hex(FILE *f, const uint8_t *p, size_t n) {
     for (i = 0; i < n; i++) fprintf(f, "%02x", p[i]);
 }
 
-/* Model A envelope by the reference KW under the C.1 root key. Returns its length. */
-static size_t envelope(const gcm_case *c, uint8_t out[48]) {
+/* The PUBLISHED FIPS-197 Appendix A.1 key: the 4.5 working key (example only; hds_keycheck wk_a1). */
+static const uint8_t WK_A1[16] = {0x2b, 0x7e, 0x15, 0x16, 0x28, 0xae, 0xd2, 0xa6,
+                                  0xab, 0xf7, 0x15, 0x88, 0x09, 0xcf, 0x4f, 0x3c};
+
+/* Model A envelope of key by the reference KW under the C.1 root key. Returns its length. */
+static size_t envelope_key(const uint8_t *key, size_t key_len, uint8_t out[48]) {
     aes_ref_ctx kek;
     uint8_t p[40];
     memset(p, 0, sizeof p);
     p[0] = 'H';
     p[1] = 0x01;
-    p[2] = c->key_len == 16 ? 0x01 : 0x02; /* HDS_ALG_AES128 / HDS_ALG_AES256 (wire bytes) */
-    p[3] = 0x02 | 0x04;                    /* HDS_USAGE_DECRYPT | HDS_USAGE_ENCRYPT */
-    memcpy(p + 8, c->key, c->key_len);
-    if (aes_ref_init(&kek, ROOT_KEY, 16) != 0 || kw_ref_wrap(&kek, p, 8 + c->key_len, out) != 0)
+    p[2] = key_len == 16 ? 0x01 : 0x02; /* HDS_ALG_AES128 / HDS_ALG_AES256 (wire bytes) */
+    p[3] = 0x02 | 0x04;                 /* HDS_USAGE_DECRYPT | HDS_USAGE_ENCRYPT */
+    memcpy(p + 8, key, key_len);
+    if (aes_ref_init(&kek, ROOT_KEY, 16) != 0 || kw_ref_wrap(&kek, p, 8 + key_len, out) != 0)
         die("reference KW");
-    return 16 + c->key_len;
+    return 16 + key_len;
 }
+
+static size_t envelope(const gcm_case *c, uint8_t out[48]) { return envelope_key(c->key, c->key_len, out); }
 
 static int gen(const char *vec, const char *script_path, const char *expect_path) {
     FILE *s = fopen(script_path, "w"), *x = fopen(expect_path, "w");
@@ -200,6 +212,60 @@ static int gen(const char *vec, const char *script_path, const char *expect_path
     if (n_data == 0) die("no PASS case with a non-empty PT selected");
     printf("harness script: %u cases (%u FAIL, %u PASS with PT data), %u unwraps, + bit flip + "
            "unknown handle\n", n_cases, n_fail, n_data, name + 1);
+    return 0;
+}
+
+/* The 4.5 working-key target script (see the header). */
+static int gen_masked(const char *script_path, const char *expect_path) {
+    FILE *s = fopen(script_path, "w"), *x = fopen(expect_path, "w");
+    uint8_t env[48], pt[64], ct[64], tag[16], iv[12];
+    aes_ref_ctx k;
+    size_t el, i;
+    if (s == NULL || x == NULL) die("cannot write the masked script");
+    for (i = 0; i < sizeof pt; i++) pt[i] = (uint8_t)i;
+    for (i = 0; i < sizeof iv; i++) iv[i] = (uint8_t)(0xa0 + i);
+    fprintf(s, "# 4.5 working-key target: Model A envelope KW_C1(H || k_A1) under the FIPS-197 C.1 root key,\n"
+               "# k_A1 = FIPS-197 Appendix A.1 key (EXAMPLE). Line 1 creates k0 (ENCRYPT|DECRYPT, AES-128).\n");
+    el = envelope_key(WK_A1, sizeof WK_A1, env);
+    fputs("unwrap ", s);
+    put_hex(s, env, el);
+    fputs("\n", s);
+    fputs("= ok k0\n", x);
+    /* Encrypt: engine IV; the output must decrypt to pt under the reference GCM with k_A1. */
+    fputs("encrypt k0 - ", s);
+    put_hex(s, pt, sizeof pt);
+    fputs("\n", s);
+    fputs("ENC ", x);
+    put_hex(x, WK_A1, sizeof WK_A1);
+    fputs(" - ", x);
+    put_hex(x, pt, sizeof pt);
+    fputs("\n", x);
+    /* Decrypt at a chosen IV: a reference-made C || T under k_A1 must give pt back. */
+    if (aes_ref_init(&k, WK_A1, sizeof WK_A1) != 0 ||
+        gcm_ref_encrypt(&k, iv, sizeof iv, NULL, 0, pt, sizeof pt, ct, tag, sizeof tag) != 0)
+        die("reference GCM");
+    fputs("decrypt k0 ", s);
+    put_hex(s, iv, sizeof iv);
+    fputs(" - ", s);
+    put_hex(s, ct, sizeof ct);
+    put_hex(s, tag, sizeof tag);
+    fputs("\n", s);
+    fputs("= ok ", x);
+    put_hex(x, pt, sizeof pt);
+    fputs("\n", x);
+    /* The same case with one tag bit flipped: AUTH. */
+    tag[15] ^= 0x01;
+    fputs("decrypt k0 ", s);
+    put_hex(s, iv, sizeof iv);
+    fputs(" - ", s);
+    put_hex(s, ct, sizeof ct);
+    put_hex(s, tag, sizeof tag);
+    fputs("\n", s);
+    fputs("= err AUTH\n", x);
+    fputs("release k0\n", s);
+    fputs("= ok\n", x);
+    if (fclose(s) != 0 || fclose(x) != 0) die("cannot write the masked script");
+    printf("masked script: k_A1 envelope, 1 encrypt, 2 decrypts at a chosen IV, release\n");
     return 0;
 }
 
@@ -289,8 +355,9 @@ static int check(const char *expect_path, const char *out_path, int silent) {
 
 int main(int argc, char **argv) {
     if (argc == 5 && strcmp(argv[1], "gen") == 0) return gen(argv[2], argv[3], argv[4]);
+    if (argc == 4 && strcmp(argv[1], "gen-masked") == 0) return gen_masked(argv[2], argv[3]);
     if (argc == 4 && strcmp(argv[1], "check") == 0) return check(argv[2], argv[3], 0);
     if (argc == 4 && strcmp(argv[1], "check-silent") == 0) return check(argv[2], argv[3], 1);
-    fprintf(stderr, "usage: harness_selftest gen <vectors-dir> <script> <expect> | check[-silent] <expect> <output>\n");
+    fprintf(stderr, "usage: harness_selftest gen <vectors-dir> <script> <expect> | gen-masked <script> <expect> | check[-silent] <expect> <output>\n");
     return 2;
 }
