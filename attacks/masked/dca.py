@@ -175,15 +175,20 @@ def _best_abs(model, prepped):
 
 # -------------------------------------------------------------------- phase A / B
 def recover_varying(inputs, prepped):
-    """Phase A: round-1 S-box value-model CPA for the 12 varying positions.
-    Returns {pos: (byte, corr)}."""
+    """Phase A: round-1 CPA for the 12 varying positions, over BOTH leak channels (signed value
+    model). A table-lookup S-box leaks on two things: the loaded VALUE (DATA channel) is
+    SBOX[in_p ^ k_p], and the accessed ADDRESS (START_ADDRESS low byte) is table_base ^/+ the
+    index (in_p ^ k_p). So we score each guess with the output model SBOX[in_p ^ g] AND the index
+    model (in_p ^ g), and take the better over all columns -- the address columns peak with the
+    index model, the data columns with the output model. Returns {pos: (byte, corr)}."""
     out = {}
     n = len(inputs)
     for p in VARY_POS:
         best_g, best_c = 0, -2.0
         for g in range(256):
-            pred = [SBOX[inputs[t][p] ^ g] for t in range(n)]
-            c = _best_signed(pred, prepped)
+            m_out = [SBOX[inputs[t][p] ^ g] for t in range(n)]
+            m_idx = [inputs[t][p] ^ g for t in range(n)]
+            c = max(_best_signed(m_out, prepped), _best_signed(m_idx, prepped))
             if c > best_c:
                 best_c, best_g = c, g
         out[p] = (best_g, best_c)
@@ -311,11 +316,15 @@ def _parse_m(line):
     parts = line.split()
     try:
         ins = parts[parts.index("INS_ADDRESS:") + 1]
+        start = parts[parts.index("START_ADDRESS:") + 1]
         mode = parts[parts.index("MODE:") + 1]
         data = parts[parts.index("DATA:") + 1]
     except (ValueError, IndexError):
         return None
-    return ins, mode, data
+    return ins, start, mode, data
+
+
+_CH_ADDR0 = 100  # channel tag for START_ADDRESS low byte (data channels are the byte offset)
 
 
 def _index_trace(lines, modes, seg_maxlen, seg_cap):
@@ -338,7 +347,7 @@ def _index_trace(lines, modes, seg_maxlen, seg_cap):
         rec = _parse_m(line)
         if rec is None:
             continue
-        ins, mode, data = rec
+        ins, start, mode, data = rec
         if mode not in modes:
             continue
         ln = len(data) // 2
@@ -346,13 +355,25 @@ def _index_trace(lines, modes, seg_maxlen, seg_cap):
             continue
         if len(first) < 2:
             first.append(line.rstrip())
+        try:
+            ins = int(ins, 16)  # compact integer key (vs a 16-char hex string)
+        except ValueError:
+            continue
         k = occ.get(ins, 0)
         occ[ins] = k + 1
+        # DATA channel: the loaded/stored value byte(s).
         for b in range(ln):
             try:
                 samples[(ins, k, b)] = int(data[2 * b:2 * b + 2], 16)
             except ValueError:
                 break
+        # ADDRESS channel (reads only): low byte of START_ADDRESS = the table index for an S-box
+        # LOAD (table_base + (in_p ^ k_p)); this is the key-dependent leak of a table-lookup AES.
+        if mode == "R":
+            try:
+                samples[(ins, k, _CH_ADDR0)] = int(start, 16) & 0xFF
+            except ValueError:
+                pass
         n_sel += 1
         if seg_cap and n_sel >= seg_cap:
             break
@@ -370,7 +391,7 @@ def _align_traces(dicts):
         common &= set(d)
     keys = sorted(common)
     vecs = [bytes(d[k] for k in keys) for d in dicts]
-    return vecs, len(keys)
+    return vecs, keys
 
 
 def _parse_samples(txt, modes=MODES, seg_maxlen=4, seg_cap=0):
@@ -442,9 +463,20 @@ def capture(driver, lib, unwrap_line, ivs, zero_rng, tools_dir, workdir, deadlin
         return None
     if not dicts:
         return None
-    vecs, n_common = _align_traces(dicts)
-    print("[dca] aligned %d traces on %d common (addr,occ,byte) keys" % (len(vecs), n_common),
-          file=sys.stderr)
+    vecs, keys = _align_traces(dicts)
+    n_common = len(keys)
+    # Which channel carries IV-dependent variation? Split the varying columns (before dedup) into
+    # ADDRESS-derived (the table index of a lookup) vs DATA-derived (the loaded/stored value).
+    vary_addr = vary_data = 0
+    for j, key in enumerate(keys):
+        col = [v[j] for v in vecs]
+        if len(set(col)) > 1:
+            if key[2] >= _CH_ADDR0:
+                vary_addr += 1
+            else:
+                vary_data += 1
+    print("[dca] aligned %d traces on %d common keys; varying columns: %d address-derived, "
+          "%d data-derived" % (len(vecs), n_common, vary_addr, vary_data), file=sys.stderr)
     if n_common == 0:
         return None
     return vecs
@@ -625,8 +657,9 @@ def main():
     ap.add_argument("--seg-maxlen", type=int, default=4,
                     help="keep only [M] accesses of LENGTH <= this (byte/word; drops 8-byte pointer "
                          "spills). The round-1 S-box is byte LOADs; raise to catch wider state ops")
-    ap.add_argument("--seg-cap", type=int, default=150000,
-                    help="max kept byte-accesses parsed per trace (runaway guard; 0 = unlimited)")
+    ap.add_argument("--seg-cap", type=int, default=300000,
+                    help="max kept [M] records parsed per trace (runaway guard; 0 = unlimited). Must "
+                         "exceed the full trace so the late J0 tag block is not truncated away")
     ap.add_argument("--filter", default=None,
                     help="TracerGrind --filter module (default: the library basename; \"\" disables)")
     ap.add_argument("--acq-budget-frac", type=float, default=0.6,
