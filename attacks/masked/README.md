@@ -37,13 +37,21 @@ operand value bytes, so the CPA model is the predicted intermediate **value** an
 intermediate exactly (`ρ = +1.0`) while its bitwise complement scores `−1.0`; the sign breaks the
 `g` vs `g⊕0xff` (and Hamming-weight) ambiguity that otherwise ties the two.
 
-- **Phase A (positions 0..11).** Round-1 leak `SubBytes(in_p ⊕ K0_p)` (FIPS-197 §5.1); model
-  `SBOX[in_p ⊕ g]`. AES-128 round-key 0 *is* the key, so these are 12 bytes of k_A1 directly.
+- **Phase A (positions 0..11).** Round-1 leak `SubBytes(in_p ⊕ K0_p)` (FIPS-197 §5.1), scored
+  **channel-separated**: the output model `SBOX[in_p ⊕ g]` against DATA columns and the index
+  model `in_p ⊕ g` against ADDRESS columns, best of the two. The separation matters — the index
+  model at `g=0` equals the raw input `in_p`, so scored against all columns it falsely wins (+1.0)
+  on any column holding `in_p` (an input-byte load), which pinned a position at `0x00`; restricting
+  it to address columns (whose input-load addresses are constant and dropped) removes that
+  artifact. AES-128 round-key 0 *is* the key, so these are 12 bytes of k_A1 directly.
 - **Phase B (counter positions 12..15).** A constant S-box input gives no round-1 variation, so the
   key byte is pulled from the round-1 **MixColumns output** (FIPS-197 §5.1.3), which mixes the one
   fixed S-box byte with three varying ones; once Phase A is known the whole output column is
-  predicted and the fixed byte is the only unknown. This is the forward analogue of the root DCA's
-  round-2 chaining (`attacks/root/dca.py`).
+  predicted and the fixed byte is the only unknown. Each guess is scored by the **sum** of the
+  signed correlations over all four output rows (the true guess must fit every row), which sharpens
+  the thin margin. The forward analogue of the root DCA's round-2 chaining (`attacks/root/dca.py`).
+  A 16-entry **per-position diagnostic** (recovered byte, signed correlation, winning phase/channel)
+  is printed to stderr so a weak or missing position is localised directly in the CI log.
 
 **Order 2 (shipped masked target).** With one mask pair per invocation the first-order leak cancels;
 the second-order attack combines two samples of the same trace with the **centred product** (Prouff,

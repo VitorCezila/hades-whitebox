@@ -175,36 +175,43 @@ def _best_abs(model, prepped):
 
 
 # -------------------------------------------------------------------- phase A / B
-def recover_varying(inputs, prepped):
-    """Phase A: round-1 CPA for the 12 varying positions, over BOTH leak channels (signed value
-    model). A table-lookup S-box leaks on two things: the loaded VALUE (DATA channel) is
-    SBOX[in_p ^ k_p], and the accessed ADDRESS (START_ADDRESS low byte) is table_base ^/+ the
-    index (in_p ^ k_p). So we score each guess with the output model SBOX[in_p ^ g] AND the index
-    model (in_p ^ g), and take the better over all columns -- the address columns peak with the
-    index model, the data columns with the output model. Returns {pos: (byte, corr)}."""
+def recover_varying(inputs, data_prepped, addr_prepped):
+    """Phase A: round-1 CPA for the 12 varying positions, channel-separated. A table-lookup S-box
+    leaks on two things: the loaded VALUE (DATA channel) is SBOX[in_p ^ k_p], and the accessed
+    ADDRESS low byte (ADDRESS channel) is the table index (in_p ^ k_p up to the base). Each model is
+    scored on its OWN channel only: the output model SBOX[in_p ^ g] on DATA columns, the index model
+    (in_p ^ g) on ADDRESS columns. This separation is essential: the index model at g=0 equals the
+    raw input in_p and would falsely win (+1.0) against any column holding in_p (e.g. an input-byte
+    load); scoring it only on address columns (whose input-load addresses are constant and dropped)
+    removes that g=0 artifact that pinned position 8 at 0x00. Returns {pos: (byte, corr, channel)}
+    with channel in {"A-data", "A-addr"}."""
     out = {}
     n = len(inputs)
     for p in VARY_POS:
-        best_g, best_c = 0, -2.0
+        best_g, best_c, best_ch = 0, -2.0, "A-none"
         for g in range(256):
             m_out = [SBOX[inputs[t][p] ^ g] for t in range(n)]
             m_idx = [inputs[t][p] ^ g for t in range(n)]
-            c = max(_best_signed(m_out, prepped), _best_signed(m_idx, prepped))
+            c_data = _best_signed(m_out, data_prepped) if data_prepped else -2.0
+            c_addr = _best_signed(m_idx, addr_prepped) if addr_prepped else -2.0
+            c, ch = (c_data, "A-data") if c_data >= c_addr else (c_addr, "A-addr")
             if c > best_c:
-                best_c, best_g = c, g
-        out[p] = (best_g, best_c)
+                best_c, best_g, best_ch = c, g, ch
+        out[p] = (best_g, best_c, best_ch)
     return out
 
 
-def recover_fixed(inputs, prepped, k_vary):
-    """Phase B: round-1 MixColumns-output value-model CPA for the 4 fixed counter positions,
-    using the Phase-A key bytes. Returns {pos: (byte, corr)}. k_vary maps pos -> key byte."""
+def recover_fixed(inputs, data_prepped, k_vary):
+    """Phase B: round-1 MixColumns-output CPA for the 4 fixed counter positions (12..15), using the
+    Phase-A key bytes. The fixed byte adds a constant to its column, read out of the MixColumns
+    output (DATA channel). Each guess is scored by the SUM of signed correlations over ALL FOUR
+    output rows of the affected column (not the max): the true guess must fit every row, which
+    sharpens the thin margin that left bytes 13/14 unstable. Returns {pos: (byte, corr, "B")}."""
     out = {}
     n = len(inputs)
     for f in FIXED_POS:
         col, r_f = FIXED_COL[f]
         idx = _column_inputs(col)
-        # The three known S-box bytes per trace (the varying inputs of this column).
         known_b = []
         for t in range(n):
             row_b = [0, 0, 0, 0]
@@ -214,11 +221,11 @@ def recover_fixed(inputs, prepped, k_vary):
                 pos = idx[r]
                 row_b[r] = SBOX[inputs[t][pos] ^ k_vary[pos]]
             known_b.append(row_b)
-        best_g, best_c = 0, -2.0
+        best_g, best_c = 0, -9.0
         for g in range(256):
             bf = SBOX[FIXED_VAL[f] ^ g]  # the fixed S-box byte is a constant for this guess
-            row_best = -2.0
-            for i in range(4):  # output row of the mixed column
+            row_sum = 0.0
+            for i in range(4):  # every output row of the mixed column
                 pred = []
                 for t in range(n):
                     o = 0
@@ -226,21 +233,19 @@ def recover_fixed(inputs, prepped, k_vary):
                         b = bf if r == r_f else known_b[t][r]
                         o ^= gf_mul(MC[i][r], b)
                     pred.append(o)
-                c = _best_signed(pred, prepped)
-                if c > row_best:
-                    row_best = c
-            if row_best > best_c:
-                best_c, best_g = row_best, g
-        out[f] = (best_g, best_c)
+                row_sum += _best_signed(pred, data_prepped) if data_prepped else -2.0
+            if row_sum > best_c:
+                best_c, best_g = row_sum, g
+        out[f] = (best_g, best_c / 4.0, "B")  # mean per-row correlation
     return out
 
 
 def assemble_master(k_vary, k_fixed):
     key = [None] * 16
-    for p, (b, _) in k_vary.items():
-        key[p] = b
-    for p, (b, _) in k_fixed.items():
-        key[p] = b
+    for p, v in k_vary.items():
+        key[p] = v[0]
+    for p, v in k_fixed.items():
+        key[p] = v[0]
     if any(b is None for b in key):
         return None
     return bytes(key)
@@ -512,7 +517,8 @@ def capture(driver, lib, unwrap_line, ivs, zero_rng, tools_dir, workdir, deadlin
           "%d data-derived" % (len(vecs), n_common, vary_addr, vary_data), file=sys.stderr)
     if n_common == 0:
         return None
-    return vecs
+    flags = bytes(1 if key[2] >= _CH_ADDR0 else 0 for key in keys)  # per-column channel: 1 = address
+    return vecs, flags
 
 
 # -------------------------------------------------------------------- capture cache
@@ -529,7 +535,7 @@ def _cache_path(args, n):
                         % (lib, z, n, args.seg_maxlen, args.seg_cap))
 
 
-def _save_cache(path, traces):
+def _save_cache(path, traces, flags):
     if not path or not traces:
         return
     width = len(traces[0])
@@ -538,6 +544,7 @@ def _save_cache(path, traces):
         with open(tmp, "wb") as f:
             f.write(len(traces).to_bytes(4, "little"))
             f.write(width.to_bytes(4, "little"))
+            f.write(bytes(flags))  # width channel flags (1 = address column)
             for t in traces:
                 f.write(bytes(t))
         os.replace(tmp, path)
@@ -557,31 +564,35 @@ def _load_cache(path):
             w = int.from_bytes(hdr[4:8], "little")
             if nt == 0 or w == 0:
                 return None
+            flags = f.read(w)
+            if len(flags) != w:
+                return None
             data = f.read(nt * w)
             if len(data) != nt * w:
                 return None
-            return [data[i * w:(i + 1) * w] for i in range(nt)]
+            return [data[i * w:(i + 1) * w] for i in range(nt)], flags
     except OSError:
         return None
 
 
-def reduce_columns(traces, cap):
-    """Keep only data-dependent sample positions (variance filter + dedup), capped to the
-    highest-variance cap columns, so the pure-Python CPA stays tractable."""
+def reduce_columns(traces, flags, cap):
+    """Keep only data-dependent sample positions (variance filter), highest-variance first, capped to
+    `cap`. Carries each surviving column's channel flag (1 = address). No value-dedup: deduping could
+    drop a real S-box-load column that happens to coincide with another, which is what lost a
+    position. Returns a list of (col_values, is_addr)."""
     if not traces:
         return []
     n, width = len(traces), len(traces[0])
-    cols, seen = [], set()
-    for s in range(width):
-        col = tuple(tr[s] for tr in traces)
-        if len(set(col)) < 2 or col in seen:
+    cols = []
+    for sidx in range(width):
+        col = [tr[sidx] for tr in traces]
+        if len(set(col)) < 2:
             continue
-        seen.add(col)
         m = sum(col) / n
         var = sum((v - m) ** 2 for v in col)
-        cols.append((var, list(col)))
+        cols.append((var, col, bool(flags[sidx]) if sidx < len(flags) else False))
     cols.sort(key=lambda c: c[0], reverse=True)
-    return [c for _, c in cols[:cap]]
+    return [(col, is_addr) for _, col, is_addr in cols[:cap]]
 
 
 # -------------------------------------------------------------------- full attack
@@ -600,8 +611,10 @@ def run(args, workdir):
     # first caches it, the other reuses it. Acquisition is also wall-clock bounded to a fraction of
     # the cpu-second budget so it can never hang the runner.
     cache = _cache_path(args, n)
-    traces = _load_cache(cache)
-    if traces is not None:
+    traces = flags = None
+    loaded = _load_cache(cache)
+    if loaded is not None:
+        traces, flags = loaded
         res["reused"] = True
         print("[dca] reused cached capture: %d traces from %s"
               % (len(traces), os.path.basename(cache)), file=sys.stderr)
@@ -610,11 +623,12 @@ def run(args, workdir):
         # Default: filter on the library module the .so is loaded as (captures the AES [M] records);
         # --filter "" disables it, --filter <s> overrides.
         filt = os.path.basename(args.library) if args.filter is None else args.filter
-        traces = capture(args.driver, args.library, unwrap_line, ivs, args.zero_rng,
-                         args.tools_dir, workdir, deadline, args.seg_maxlen, args.seg_cap, filt,
-                         args.tail_bytes)
-        if traces:
-            _save_cache(cache, traces)
+        cap = capture(args.driver, args.library, unwrap_line, ivs, args.zero_rng,
+                      args.tools_dir, workdir, deadline, args.seg_maxlen, args.seg_cap, filt,
+                      args.tail_bytes)
+        if cap:
+            traces, flags = cap
+            _save_cache(cache, traces, flags)
     res["acq_s"] = round(time.time() - t0, 3)
 
     if not traces:
@@ -633,23 +647,34 @@ def run(args, workdir):
         rng.shuffle(order)
         inputs = [inputs[i] for i in order]
 
-    cols = reduce_columns(traces, args.cap_cols if args.order == 1 else args.cap_cols2)
-    res["kept_cols"] = len(cols)
-    if not cols:
+    reduced = reduce_columns(traces, flags, args.cap_cols if args.order == 1 else args.cap_cols2)
+    res["kept_cols"] = len(reduced)
+    if not reduced:
         res["note"] = "no data-dependent sample positions after the variance filter"
         return res
-    prepped = _prep_cols(cols)
+    data_cols = [c for c, is_addr in reduced if not is_addr]
+    addr_cols = [c for c, is_addr in reduced if is_addr]
+    data_prepped = _prep_cols(data_cols)
+    addr_prepped = _prep_cols(addr_cols)
 
     if args.order == 1:
-        k_vary = recover_varying(inputs, prepped)
-        k_fixed = recover_fixed(inputs, prepped, {p: b for p, (b, _) in k_vary.items()})
+        k_vary = recover_varying(inputs, data_prepped, addr_prepped)
+        k_fixed = recover_fixed(inputs, data_prepped, {p: v[0] for p, v in k_vary.items()})
         master = assemble_master(k_vary, k_fixed)
         res["master"] = master.hex() if master else None
-        res["note"] = ("order-1 two-phase CPA (signed value model): round-1 S-box on IV "
-                       "positions 0..11 (phase A), round-1 MixColumns output on the J0 counter "
-                       "positions 12..15 (phase B)")
+        # Per-position diagnostic: recovered byte, signed correlation and the winning phase/channel
+        # for every state byte, so a weak/missing position is localised directly in the CI log.
+        print("[dca] per-position (data_cols=%d, addr_cols=%d):"
+              % (len(data_cols), len(addr_cols)), file=sys.stderr)
+        for pos in range(16):
+            g, c, ch = k_vary[pos] if pos in k_vary else k_fixed[pos]
+            print("[dca]   pos %2d: byte=%02x corr=%+.3f via %s" % (pos, g, c, ch), file=sys.stderr)
+        res["note"] = ("order-1 two-phase CPA (signed value model, channel-separated): round-1 S-box "
+                       "on IV positions 0..11 (phase A, output model on DATA cols + index model on "
+                       "ADDRESS cols), round-1 MixColumns output on the J0 counter positions 12..15 "
+                       "(phase B, summed over 4 output rows)")
     else:
-        k_vary = second_order_recover(inputs, cols, args.max_pairs)
+        k_vary = second_order_recover(inputs, [c for c, _ in reduced], args.max_pairs)
         got = sum(1 for p in VARY_POS if p in k_vary)
         res["note"] = ("order-2 centred-product combining CPA on positions 0..11 (%d/12 ranked); "
                        "counter positions 12..15 need a 2nd-order round-1-output model, not closed "
