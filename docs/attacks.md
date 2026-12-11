@@ -116,6 +116,21 @@ it.
     `valgrind-3.15.0.diff` to Valgrind 3.24.0, whose tarball is pinned by SHA-256.
   - Report writer: `attacks/common/report.py` (schema `hades-attack-report/1`). It stores a candidate
     only when the check accepted it.
+- **As built in 4.5** (2026-12-11, `attacks/masked/`):
+  - The masked core has no static tables (masks are drawn per invocation), so the attack traces
+    live decrypt runs: one chosen-IV, wrong-tag `decrypt` per TracerGrind process enciphers the
+    IV-dependent `CIPH_K(J0)` block under verify-then-decrypt. The working-key target is the
+    FIPS-197 A.1 key `wk_a1` (a new `hds_keycheck` name), set up by `harness_selftest gen-masked`.
+  - The capture is bounded (deadline = `acq_budget_frac`·`budget_cpu_s`) and memory-bounded: the
+    texttrace is read from the END (`--tail-bytes`, the IV-dependent J0 block is the last AES),
+    occurrences counted from EOF so alignment holds, keeping only the last `--seg-cap` byte-access
+    samples. Traces are address-indexed by `(INS_ADDRESS, occurrence, channel)`.
+  - Two channels per record — the loaded DATA value and the access ADDRESS low byte (the table
+    index) — scored on separate CPA models (`SBOX[in⊕g]` on DATA, `in⊕g` on ADDRESS); Phase B
+    recovers the fixed J0 counter bytes from the round-1 MixColumns output.
+  - The 4.5 ctests carry the `needs_tools` label and run in a dedicated CI step after the tool
+    build (live tracing is mandatory — there is no offline route). The gate's zero-mask capture is
+    cached and reused by the shuffled negative control.
 - **What turns CI red.** A harness error, a failed key check *on a control* (§7), or a tool fetch
   mismatch. A real target that isn't recovered is a recorded result, not a failure. A real target
   that *is* recovered is also a recorded result: Phase 4 expects breaks.
