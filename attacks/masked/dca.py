@@ -330,22 +330,21 @@ _CH_ADDR0 = 100  # channel tag for START_ADDRESS low byte (data channels are the
 
 
 def _index_trace(lines, modes, seg_maxlen, seg_cap):
-    """ADDRESS-INDEXED trace: key every kept [M] access by (INS_ADDRESS, occurrence-at-that-address,
-    byte-offset), not by its ordinal in the dump. A table-based AES is control-flow oblivious, so the
-    k-th access by instruction A is the SAME operation in every trace -> the same key -> the columns
-    line up regardless of count drift or mid-stream truncation. Segmentation: keep only short
-    accesses (LENGTH <= seg_maxlen, both R and W) -- the round-1 S-box is 16 byte LOADs and the masked
-    state / table bytes are byte STOREs; the 8-byte pointer/stack spills (ASLR / address noise) are
-    dropped. Returns (dict{key: byte}, n_lines, n_m, n_selected, n_distinct_addr, first_two_kept)."""
+    """ADDRESS-INDEXED trace keyed by (INS_ADDRESS, occurrence, byte/channel). `lines` is fed in
+    REVERSE (end-of-file first) by the caller, so the occurrence counter here counts FROM THE END:
+    the k-th-from-last access by instruction A is the same operation in every trace (control-flow
+    oblivious), which lets us read only the file TAIL and still align without scanning from byte 0.
+    The IV-dependent AES (decrypt tag block CIPH_K(J0)) is the LAST AES, so the tail is where the
+    signal lives. Keeps two channels per record: DATA value byte(s), and for reads the START_ADDRESS
+    low byte (the table index = the key-dependent leak of a table lookup). Segmentation keeps only
+    short accesses (LENGTH <= seg_maxlen); parsing stops once seg_cap samples are collected (the
+    end-closest ones). Returns (dict, n_lines, n_m, n_selected, n_distinct_addr, first_two_kept,
+    total_samples, min_exec, max_exec)."""
     occ = {}
-    # TAIL window: the IV-dependent AES (the decrypt tag block CIPH_K(J0)) is the LAST AES in the
-    # process (after the whole AES-KW unwrap and the constant H_g = CIPH_K(0)), so we must retain the
-    # END of the stream, not the head. occ is counted over the FULL stream (oblivious -> stable keys
-    # across traces); only the last seg_cap samples are kept (deque, bounded memory). seg_cap=0 keeps
-    # everything.
-    win = collections.deque(maxlen=seg_cap) if seg_cap else collections.deque()
+    samples = {}
     n_lines = n_m = n_sel = total_samp = 0
     first = []
+    emin = emax = None
     for line in lines:
         n_lines += 1
         if line[:3] != "[M]":
@@ -366,12 +365,18 @@ def _index_trace(lines, modes, seg_maxlen, seg_cap):
             ins = int(ins, 16)  # compact integer key (vs a 16-char hex string)
         except ValueError:
             continue
+        try:
+            e = int(exec_id)
+            emin = e if emin is None or e < emin else emin
+            emax = e if emax is None or e > emax else emax
+        except ValueError:
+            pass
         k = occ.get(ins, 0)
         occ[ins] = k + 1
         # DATA channel: the loaded/stored value byte(s).
         for b in range(ln):
             try:
-                win.append(((ins, k, b), int(data[2 * b:2 * b + 2], 16), exec_id))
+                samples[(ins, k, b)] = int(data[2 * b:2 * b + 2], 16)
                 total_samp += 1
             except ValueError:
                 break
@@ -379,17 +384,28 @@ def _index_trace(lines, modes, seg_maxlen, seg_cap):
         # LOAD (table_base + (in_p ^ k_p)); the key-dependent leak of a table-lookup AES.
         if mode == "R":
             try:
-                win.append(((ins, k, _CH_ADDR0), int(start, 16) & 0xFF, exec_id))
+                samples[(ins, k, _CH_ADDR0)] = int(start, 16) & 0xFF
                 total_samp += 1
             except ValueError:
                 pass
         n_sel += 1
-    samples = {}
-    for key, val, _e in win:
-        samples[key] = val
-    first_exec = win[0][2] if win else "-"
-    last_exec = win[-1][2] if win else "-"
-    return samples, n_lines, n_m, n_sel, len(occ), first, total_samp, first_exec, last_exec
+        if seg_cap and total_samp >= seg_cap:
+            break
+    return (samples, n_lines, n_m, n_sel, len(occ), first, total_samp,
+            emin if emin is not None else "-", emax if emax is not None else "-")
+
+
+def _read_tail(path, tail_bytes):
+    """Return the texttrace file's TAIL as a forward-order list of lines: seek to size-tail_bytes,
+    drop the partial first line, read the rest. tail_bytes=0 reads the whole file. This avoids
+    scanning the full multi-GB dump when only the end (the J0 block) is needed."""
+    sz = os.path.getsize(path)
+    with open(path, "rb") as f:
+        if tail_bytes and sz > tail_bytes:
+            f.seek(sz - tail_bytes)
+            f.readline()  # discard the partial first line
+        data = f.read()
+    return data.decode("utf-8", "replace").splitlines()
 
 
 def _align_traces(dicts):
@@ -413,7 +429,7 @@ def _parse_samples(txt, modes=MODES, seg_maxlen=4, seg_cap=0):
 
 
 def capture(driver, lib, unwrap_line, ivs, zero_rng, tools_dir, workdir, deadline_s, seg_maxlen,
-            seg_cap, filt):
+            seg_cap, filt, tail_bytes):
     """One TracerGrind process per IV: unwrap k_A1, then a wrong-tag decrypt at the chosen IV (so
     CIPH_K(IV||00000001) runs for the tag compare). Each texttrace is parsed into an ADDRESS-INDEXED
     dict (see _index_trace), the raw/text files are deleted immediately, and no new process is
@@ -455,19 +471,22 @@ def capture(driver, lib, unwrap_line, ivs, zero_rng, tools_dir, workdir, deadlin
             # nothing to stdout (SideChannelMarvels/Tracer texttrace.c main()).
             txtfile = os.path.join(workdir, "mdca_%d.txt" % i)
             subprocess.run([texttrace, raw, txtfile], capture_output=True, check=True, timeout=600)
-            with open(txtfile, encoding="utf-8", errors="replace") as tf:
-                (samples, n_lines, n_m, n_sel, n_addr, first,
-                 total_samp, first_exec, last_exec) = _index_trace(tf, MODES, seg_maxlen, seg_cap)
+            tail = _read_tail(txtfile, tail_bytes)
+            # Feed REVERSED (end-of-file first): occurrences counted from the end, so only the tail
+            # is scanned yet the J0 keys still align across traces.
+            (samples, n_lines, n_m, n_sel, n_addr, first,
+             total_samp, min_exec, max_exec) = _index_trace(reversed(tail), MODES, seg_maxlen, seg_cap)
             for junk in (raw, txtfile, script):
                 try:
                     os.remove(junk)
                 except OSError:
                     pass
             if i == 0:
-                print("[dca] trace0: %d lines, %d [M] records, %d distinct INS_ADDR, %d records "
-                      "kept (LEN<=%d), %d samples seen, %d kept (tail window), kept EXEC_ID %s..%s"
-                      % (n_lines, n_m, n_addr, n_sel, seg_maxlen, total_samp, len(samples),
-                         first_exec, last_exec), file=sys.stderr)
+                print("[dca] trace0: %d tail lines scanned, %d [M] records, %d distinct INS_ADDR, "
+                      "%d records kept (LEN<=%d), %d samples kept, kept EXEC_ID %s..%s (max is the "
+                      "trace end)"
+                      % (n_lines, n_m, n_addr, n_sel, seg_maxlen, total_samp,
+                         min_exec, max_exec), file=sys.stderr)
                 for ln in first[:2]:
                     print("[dca] trace0 kept: %s" % ln[:160], file=sys.stderr)
             if not samples:
@@ -592,7 +611,8 @@ def run(args, workdir):
         # --filter "" disables it, --filter <s> overrides.
         filt = os.path.basename(args.library) if args.filter is None else args.filter
         traces = capture(args.driver, args.library, unwrap_line, ivs, args.zero_rng,
-                         args.tools_dir, workdir, deadline, args.seg_maxlen, args.seg_cap, filt)
+                         args.tools_dir, workdir, deadline, args.seg_maxlen, args.seg_cap, filt,
+                         args.tail_bytes)
         if traces:
             _save_cache(cache, traces)
     res["acq_s"] = round(time.time() - t0, 3)
@@ -675,6 +695,9 @@ def main():
                     help="size of the TAIL sample window kept per trace (samples, not records; "
                          "0 = keep all). The J0 tag block is at the END of the stream, so the window "
                          "is anchored at the end; make it large enough to reach past the decrypt")
+    ap.add_argument("--tail-bytes", type=int, default=300 * 1024 * 1024,
+                    help="only parse the last this-many bytes of each texttrace (the J0 block is at "
+                         "the end); avoids scanning the full multi-GB dump. 0 = whole file")
     ap.add_argument("--filter", default=None,
                     help="TracerGrind --filter module (default: the library basename; \"\" disables)")
     ap.add_argument("--acq-budget-frac", type=float, default=0.6,
