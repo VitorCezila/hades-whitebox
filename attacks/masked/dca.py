@@ -53,6 +53,7 @@ validated against a synthetic clear-AES intermediate trace; the live capture, al
 the masked-target outcome are measured by the ctests in attacks/CMakeLists.txt, the oracle.
 """
 import argparse
+import collections
 import os
 import random
 import subprocess
@@ -315,13 +316,14 @@ def _parse_m(line):
       [M] EXEC_ID: .. INS_ADDRESS: <hex> START_ADDRESS: <hex> LENGTH: <d> MODE: R|W DATA: <hexbytes>"""
     parts = line.split()
     try:
+        exec_id = parts[parts.index("EXEC_ID:") + 1]
         ins = parts[parts.index("INS_ADDRESS:") + 1]
         start = parts[parts.index("START_ADDRESS:") + 1]
         mode = parts[parts.index("MODE:") + 1]
         data = parts[parts.index("DATA:") + 1]
     except (ValueError, IndexError):
         return None
-    return ins, start, mode, data
+    return exec_id, ins, start, mode, data
 
 
 _CH_ADDR0 = 100  # channel tag for START_ADDRESS low byte (data channels are the byte offset)
@@ -336,8 +338,13 @@ def _index_trace(lines, modes, seg_maxlen, seg_cap):
     state / table bytes are byte STOREs; the 8-byte pointer/stack spills (ASLR / address noise) are
     dropped. Returns (dict{key: byte}, n_lines, n_m, n_selected, n_distinct_addr, first_two_kept)."""
     occ = {}
-    samples = {}
-    n_lines = n_m = n_sel = 0
+    # TAIL window: the IV-dependent AES (the decrypt tag block CIPH_K(J0)) is the LAST AES in the
+    # process (after the whole AES-KW unwrap and the constant H_g = CIPH_K(0)), so we must retain the
+    # END of the stream, not the head. occ is counted over the FULL stream (oblivious -> stable keys
+    # across traces); only the last seg_cap samples are kept (deque, bounded memory). seg_cap=0 keeps
+    # everything.
+    win = collections.deque(maxlen=seg_cap) if seg_cap else collections.deque()
+    n_lines = n_m = n_sel = total_samp = 0
     first = []
     for line in lines:
         n_lines += 1
@@ -347,7 +354,7 @@ def _index_trace(lines, modes, seg_maxlen, seg_cap):
         rec = _parse_m(line)
         if rec is None:
             continue
-        ins, start, mode, data = rec
+        exec_id, ins, start, mode, data = rec
         if mode not in modes:
             continue
         ln = len(data) // 2
@@ -364,20 +371,25 @@ def _index_trace(lines, modes, seg_maxlen, seg_cap):
         # DATA channel: the loaded/stored value byte(s).
         for b in range(ln):
             try:
-                samples[(ins, k, b)] = int(data[2 * b:2 * b + 2], 16)
+                win.append(((ins, k, b), int(data[2 * b:2 * b + 2], 16), exec_id))
+                total_samp += 1
             except ValueError:
                 break
         # ADDRESS channel (reads only): low byte of START_ADDRESS = the table index for an S-box
-        # LOAD (table_base + (in_p ^ k_p)); this is the key-dependent leak of a table-lookup AES.
+        # LOAD (table_base + (in_p ^ k_p)); the key-dependent leak of a table-lookup AES.
         if mode == "R":
             try:
-                samples[(ins, k, _CH_ADDR0)] = int(start, 16) & 0xFF
+                win.append(((ins, k, _CH_ADDR0), int(start, 16) & 0xFF, exec_id))
+                total_samp += 1
             except ValueError:
                 pass
         n_sel += 1
-        if seg_cap and n_sel >= seg_cap:
-            break
-    return samples, n_lines, n_m, n_sel, len(occ), first
+    samples = {}
+    for key, val, _e in win:
+        samples[key] = val
+    first_exec = win[0][2] if win else "-"
+    last_exec = win[-1][2] if win else "-"
+    return samples, n_lines, n_m, n_sel, len(occ), first, total_samp, first_exec, last_exec
 
 
 def _align_traces(dicts):
@@ -395,8 +407,8 @@ def _align_traces(dicts):
 
 
 def _parse_samples(txt, modes=MODES, seg_maxlen=4, seg_cap=0):
-    """String-input wrapper over _index_trace (unit self-test). Returns
-    (dict, n_lines, n_m, n_selected, n_distinct, first)."""
+    """String-input wrapper over _index_trace (unit self-test). Returns the full _index_trace tuple
+    (dict, n_lines, n_m, n_selected, n_distinct, first, total_samp, first_exec, last_exec)."""
     return _index_trace(txt.splitlines(), modes, seg_maxlen, seg_cap)
 
 
@@ -424,9 +436,10 @@ def capture(driver, lib, unwrap_line, ivs, zero_rng, tools_dir, workdir, deadlin
             script = os.path.join(workdir, "mdca_%d.script" % i)
             with open(script, "w") as f:
                 f.write(unwrap_line + "\n")
-                # ct||tag = 16 zero bytes (empty ct, a tag that will not verify) -> AUTH, but
-                # the J0 cipher block is computed first.
-                f.write("decrypt k0 %s - %s\n" % (bytes(iv).hex(), "00" * 16))
+                # ct||tag = 16-byte ct ++ 16-byte zero tag (NON-empty ct so a cipher operation
+                # definitely runs; the tag will not verify -> AUTH, but verify-then-decrypt computes
+                # CIPH_K(J0) first).
+                f.write("decrypt k0 %s - %s\n" % (bytes(iv).hex(), "00" * 32))
             raw = os.path.join(workdir, "mdca_%d.trace" % i)
             # Filter on the loaded LIBRARY module (the AES runs inside the dlopen'd .so, not the
             # driver image). filt="" -> no filter.
@@ -443,17 +456,18 @@ def capture(driver, lib, unwrap_line, ivs, zero_rng, tools_dir, workdir, deadlin
             txtfile = os.path.join(workdir, "mdca_%d.txt" % i)
             subprocess.run([texttrace, raw, txtfile], capture_output=True, check=True, timeout=600)
             with open(txtfile, encoding="utf-8", errors="replace") as tf:
-                samples, n_lines, n_m, n_sel, n_addr, first = _index_trace(
-                    tf, MODES, seg_maxlen, seg_cap)
+                (samples, n_lines, n_m, n_sel, n_addr, first,
+                 total_samp, first_exec, last_exec) = _index_trace(tf, MODES, seg_maxlen, seg_cap)
             for junk in (raw, txtfile, script):
                 try:
                     os.remove(junk)
                 except OSError:
                     pass
             if i == 0:
-                print("[dca] trace0: %d lines, %d [M] records, %d distinct INS_ADDR, "
-                      "%d byte-accesses kept (LEN<=%d), %d keys"
-                      % (n_lines, n_m, n_addr, n_sel, seg_maxlen, len(samples)), file=sys.stderr)
+                print("[dca] trace0: %d lines, %d [M] records, %d distinct INS_ADDR, %d records "
+                      "kept (LEN<=%d), %d samples seen, %d kept (tail window), kept EXEC_ID %s..%s"
+                      % (n_lines, n_m, n_addr, n_sel, seg_maxlen, total_samp, len(samples),
+                         first_exec, last_exec), file=sys.stderr)
                 for ln in first[:2]:
                     print("[dca] trace0 kept: %s" % ln[:160], file=sys.stderr)
             if not samples:
@@ -657,9 +671,10 @@ def main():
     ap.add_argument("--seg-maxlen", type=int, default=4,
                     help="keep only [M] accesses of LENGTH <= this (byte/word; drops 8-byte pointer "
                          "spills). The round-1 S-box is byte LOADs; raise to catch wider state ops")
-    ap.add_argument("--seg-cap", type=int, default=300000,
-                    help="max kept [M] records parsed per trace (runaway guard; 0 = unlimited). Must "
-                         "exceed the full trace so the late J0 tag block is not truncated away")
+    ap.add_argument("--seg-cap", type=int, default=500000,
+                    help="size of the TAIL sample window kept per trace (samples, not records; "
+                         "0 = keep all). The J0 tag block is at the END of the stream, so the window "
+                         "is anchored at the end; make it large enough to reach past the decrypt")
     ap.add_argument("--filter", default=None,
                     help="TracerGrind --filter module (default: the library basename; \"\" disables)")
     ap.add_argument("--acq-budget-frac", type=float, default=0.6,
