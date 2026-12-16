@@ -27,6 +27,9 @@ typedef struct {
 static const example_key KEYS[] = {
     /* The root key every attack target embeds (generator/build/test-blobs/sealed/root_key.hex). */
     {"root_c1", "000102030405060708090a0b0c0d0e0f", "FIPS-197 Appendix C.1 (EXAMPLE)"},
+    /* The 4.5 working key (masked core, T2): deliberately not the root key, so a trace that also
+     * covers the root unwrap cannot pass by finding root_c1. */
+    {"wk_a1", "2b7e151628aed2a6abf7158809cf4f3c", "FIPS-197 Appendix A.1 (EXAMPLE)"},
     /* AES-256 example, for working-key targets that use it. */
     {"c3_256", "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
      "FIPS-197 Appendix C.3 (EXAMPLE)"},

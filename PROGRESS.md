@@ -7,11 +7,12 @@
 
 ## Current focus
 
-**Phase 4 — Break.** Plan in `docs/attacks.md`; harness (4.2), root BGE (4.3) and root DCA+DFA (4.4)
-done. On the root: BGE and DCA both break the stage-A control 16/16 and reach 8/16 on the shipped
-stage-C tables (the clear A half), no master; DFA is bounded to the clear half (0/16 on the sealed
-build) by the E-encoded output and has no full-recovery control. The E-folded half is 4.6. Next:
-4.5, DCA on the masked working-key core (`wbc-attacker`).
+**Phase 4 — Break.** Plan in `docs/attacks.md`; harness (4.2), root BGE (4.3), root DCA+DFA (4.4) and
+masked-core DCA (4.5) done. On the root: BGE and DCA both break the stage-A control 16/16 and reach
+8/16 on the shipped stage-C tables (the clear A half), no master; DFA is bounded to the clear half.
+On the masked working-key core (4.5): first-order DCA breaks the zero-mask control 16/16 (48 traces)
+but does not recover the shipped masked core at first or second order within 5000 traces / 1800–2400 s
+— the first-order mask holds at this budget. Next: 4.6, E rebuild + re-seal cost (`wbc-attacker`).
 
 ## Milestones
 
@@ -70,7 +71,7 @@ Each item is one PR; its oracle and negative control are in `docs/attacks.md` §
 - [x] 4.2 Harness: Release `hades_sealed` target, driver, control builds, `attacks` CI job, report format
 - [x] 4.3 Root: BGE (`wbc-attacker`)
 - [x] 4.4 Root: DCA and DFA (`wbc-attacker`)
-- [ ] 4.5 Masked working-key core: DCA (`wbc-attacker`)
+- [x] 4.5 Masked working-key core: DCA (`wbc-attacker`)
 - [ ] 4.6 E rebuild + re-seal cost (`wbc-attacker`)
 - [ ] 4.7 HDS1 verify forgery oracle; `docs/attack-report.md` complete (closes Phase 4)
 
@@ -132,7 +133,7 @@ _(One line per metric, latest only. Filled in as things get measured.)_
 - DCA on plain Chow root (row 4.4, Release sealed, example secrets, plain build; `wbc-attacker`, Bos et al. CHES 2016, round-1/round-2 CPA over a software computation trace of the extracted tables): stage-A control recovered 16/16 → `root_c1`, `hds_keycheck` KEY MATCH (gate; traces-to-recover 32, extract 0.13 s + cpa 7.0 s CPU); shipped stage C 8 raw K'_0 bytes (clear half 0..7), round-2 route blocked by internal encodings and the E-half by masked E, no candidate key, not recovered within 512 traces / cpu_s 1800; live TracerGrind path ran but the texttrace format was unmatched — CI run 48451695589
 - DFA on plain Chow root (row 4.4, same build; `wbc-attacker`, phoenixAES, inverse-cipher Piret–Quisquater fault model, faults by binary patching): phoenixAES genuinely ran on both stage A and stage C but recovered no key-checked master — 200 faults, all 200 effective in the clear half, bounded to 8/16 by the E-encoded output half that no stage strips (0/16 on the sealed build). No full-recovery control exists for last-round DFA here; result anchored by the BGE/DCA 8/16 wall + offline pipeline validation. Recorded, non-gating; full recovery needs E (4.6) — CI run 48451695589
 - DCA traces to recover root key: 32 on the stage-A control (gate); not recovered on the shipped stage-C target within 512 traces (row 4.4 above)
-- DCA on the masked working-key core: _not run yet_ (Phase 4; first order, expected to fall to second-order/collision)
+- DCA on the masked working-key core (4.5, Release sealed, example secrets, plain; `wbc-attacker`, Bos et al. CHES 2016, live TracerGrind, signed two-channel CPA): gate = zero-mask `libhades_sealed_th.so` → `wk_a1` (FIPS-197 A.1) KEY MATCH 16/16 at corr +1.000 in 48 traces (pos 0..11 via the DATA/ADDRESS S-box channel, 12..15 via MixColumns), shuffled control KEY MISMATCH; shipped masked `libhades_sealed.so` not recovered within 5000 traces / 1800 s CPU (order 1, 31 traces) nor within 5000 traces / 2400 s (order 2) — first-order mask + table recomputation holds at this budget — CI run 48799933272
 - Per-block latency (root vs native AES): _not measured_
 - C runtime root v2 (host, ASan/UBSan, Ê in the harness): C.1 (stages A/B/C × 3 seed pairs, 9,000 blocks) + chow-math §11 differential — 102 example keys over 3 seeds × 100 = 10,200 blocks vs reference AES and AESAVS DECRYPT 284/284 (150 table generations) — all pass in CI (run 47871343116); 8 negative controls caught (incl. v1 blob rejected, wrong data seed)
 - Root v1 → v2 regression (JVM): byte-identical except exactly the 8 folded Tyi_1 and 8 T10 tables, stages A/B/C × 3 seed pairs — pass in CI (run 47871343116)

@@ -75,6 +75,12 @@ set(_run ${CMAKE_COMMAND} -DDRIVER=$<TARGET_FILE:hades_driver> -DCHECKER=$<TARGE
 add_test(NAME harness_gen COMMAND harness_selftest gen ${_ref_dir}/vectors ${_script} ${_expect})
 set_tests_properties(harness_gen PROPERTIES FIXTURES_SETUP harness_script)
 
+# 4.5 working-key target (docs/attacks.md §7 row 4.5): the k_A1 handle setup the masked DCA traces.
+set(_mscript ${CMAKE_CURRENT_BINARY_DIR}/masked.script)
+set(_mexpect ${CMAKE_CURRENT_BINARY_DIR}/masked.expect)
+add_test(NAME masked_gen COMMAND harness_selftest gen-masked ${_mscript} ${_mexpect})
+set_tests_properties(masked_gen PROPERTIES FIXTURES_SETUP masked_script)
+
 # 4.2 oracle: the driver, through the shipped library, unwraps the C.1 Model A envelopes and
 # decrypts / encrypts the CAVP cases (FAIL -> AUTH, bit flip -> INVALID_BLOB, unknown -> BAD_HANDLE).
 add_test(NAME driver_shipped COMMAND ${_run} -DLIB=${_lib}/libhades_sealed.so
@@ -91,6 +97,17 @@ set_tests_properties(driver_shipped driver_control_stagea driver_control_zero_rn
   FIXTURES_REQUIRED harness_script PASS_REGULAR_EXPRESSION "HARNESS OK" FAIL_REGULAR_EXPRESSION "HARNESS FAILED")
 set_tests_properties(driver_control_unsealed_silent PROPERTIES
   FIXTURES_REQUIRED harness_script PASS_REGULAR_EXPRESSION "SILENT OK" FAIL_REGULAR_EXPRESSION "SILENT FAILED")
+
+# 4.5 envelope oracle: the shipped library really holds k_A1 behind the traced handle. Unwrap the
+# k_A1 envelope, encrypt a known PT (verified by the reference GCM under k_A1) and decrypt a
+# reference-made C||T. A "not recovered" on the masked DCA then means the mask held, not a dead handle.
+add_test(NAME masked_envelope_check COMMAND ${CMAKE_COMMAND}
+         -DDRIVER=$<TARGET_FILE:hades_driver> -DCHECKER=$<TARGET_FILE:harness_selftest>
+         -DSCRIPT=${_mscript} -DEXPECT=${_mexpect} -DLIB=${_lib}/libhades_sealed.so
+         -DOUT=${CMAKE_CURRENT_BINARY_DIR}/out_masked.txt -DMODE=check
+         -P ${CMAKE_CURRENT_SOURCE_DIR}/common/run_driver.cmake)
+set_tests_properties(masked_envelope_check PROPERTIES FIXTURES_REQUIRED masked_script
+  PASS_REGULAR_EXPRESSION "HARNESS OK" FAIL_REGULAR_EXPRESSION "HARNESS FAILED")
 
 # The shipped library must not export the RNG hook: the driver refuses the zero-mask switch on it.
 add_test(NAME driver_shipped_has_no_rng_hook
@@ -112,7 +129,9 @@ set_tests_properties(keycheck_accepts_example_root PROPERTIES PASS_REGULAR_EXPRE
 # ...and (negative control) every one-bit-off, truncated or extended candidate is rejected.
 add_test(NAME keycheck_rejects_flipped_bits COMMAND hds_keycheck --flip-control root_c1)
 add_test(NAME keycheck_rejects_flipped_bits_256 COMMAND hds_keycheck --flip-control c3_256)
-set_tests_properties(keycheck_rejects_flipped_bits keycheck_rejects_flipped_bits_256 PROPERTIES
+add_test(NAME keycheck_rejects_flipped_bits_wk COMMAND hds_keycheck --flip-control wk_a1)
+set_tests_properties(keycheck_rejects_flipped_bits keycheck_rejects_flipped_bits_256
+  keycheck_rejects_flipped_bits_wk PROPERTIES
   PASS_REGULAR_EXPRESSION "NEGATIVE CONTROL OK" FAIL_REGULAR_EXPRESSION "NEGATIVE CONTROL FAILED")
 
 # Report format: a checked candidate gives "recovered", a one-bit-off one "not_recovered"; both
@@ -190,3 +209,61 @@ add_test(NAME root_dfa_target_stagec COMMAND ${PYTHON3} ${_dfa}
          --budget-cpu-s 1800 --budget-faults 200)
 set_tests_properties(root_dfa_record_stagea root_dfa_target_stagec PROPERTIES
   PASS_REGULAR_EXPRESSION "\\[dfa\\] candidate master key:")
+
+# 4.5 T2 DCA on the masked working-key core (attacks/masked, wbc-attacker). Bos-Hubain-Michiels-
+# Teuwen CHES 2016 + the masking literature (key-domain.md §5.2, §12). Same separation as BGE/DCA:
+# the attack code reads only the compiled library, the driver and the published format.
+#
+# Unlike the root (4.3/4.4), the masked core has no tables to extract offline: masks are drawn at
+# runtime (key-domain.md §5.2), so the attack MUST trace live executions of the driver under
+# TracerGrind. These tests therefore need the pinned tools and the built driver, passed through
+# HADES_TOOLS_DIR / HADES_DRIVER, and carry the label `needs_tools`. The main attacks ctest runs
+# with -LE needs_tools (tools absent); a dedicated CI step runs -L needs_tools after the tool build.
+set(_mdca ${CMAKE_CURRENT_SOURCE_DIR}/masked/dca.py)
+set(_mdca_common --driver $<TARGET_FILE:hades_driver> --masked-script ${_mscript}
+                 --keycheck $<TARGET_FILE:hds_keycheck> --expect-key wk_a1
+                 --report-py ${CMAKE_CURRENT_SOURCE_DIR}/common/report.py
+                 --tools-env ${CMAKE_CURRENT_SOURCE_DIR}/tools/pins.env
+                 --code-seed ${_code_seed_label})
+
+# GATE (oracle, §7 row 4.5): first-order DCA recovers k_A1 from the zero-mask control
+# (libhades_sealed_th.so + --test-rng zero), checked by hds_keycheck. This proves the trace capture,
+# alignment and the key check all work, so a non-recovery on the target means something.
+add_test(NAME masked_dca_gate_zerorng COMMAND ${PYTHON3} ${_mdca}
+         --library ${_lib}/libhades_sealed_th.so --zero-rng --order 1 ${_mdca_common}
+         --out ${CMAKE_CURRENT_BINARY_DIR}/reports/masked_dca_gate_zerorng.json
+         --budget-cpu-s 3000 --budget-traces 2000 --cap-traces 48 --gate)
+set_tests_properties(masked_dca_gate_zerorng PROPERTIES LABELS needs_tools TIMEOUT 2200
+  FIXTURES_REQUIRED masked_script
+  PASS_REGULAR_EXPRESSION "KEY MATCH: wk_a1" FAIL_REGULAR_EXPRESSION "GATE FAILED")
+
+# GATE (negative control): the same zero-mask traces with their inputs permuted against the trace
+# order must NOT recover k_A1. This shows the recovery comes from the correlation with the right
+# inputs, not from the trace shape alone.
+add_test(NAME masked_dca_negctl_shuffled COMMAND ${PYTHON3} ${_mdca}
+         --library ${_lib}/libhades_sealed_th.so --zero-rng --order 1 --shuffle-control ${_mdca_common}
+         --out ${CMAKE_CURRENT_BINARY_DIR}/reports/masked_dca_negctl_shuffled.json
+         --budget-cpu-s 3000 --budget-traces 2000 --cap-traces 48)
+set_tests_properties(masked_dca_negctl_shuffled PROPERTIES LABELS needs_tools TIMEOUT 2200
+  FIXTURES_REQUIRED masked_script
+  PASS_REGULAR_EXPRESSION "KEY MISMATCH: wk_a1" FAIL_REGULAR_EXPRESSION "NEGATIVE CONTROL FAILED")
+
+# RECORDED (non-gating): first-order DCA on the shipped masked core. Phase 4 expects the first-order
+# mask to hold (key-domain.md §5.2); a non-recovery is a recorded cost, so this never turns CI red.
+add_test(NAME masked_dca_target_o1 COMMAND ${PYTHON3} ${_mdca}
+         --library ${_lib}/libhades_sealed.so --order 1 ${_mdca_common}
+         --out ${CMAKE_CURRENT_BINARY_DIR}/reports/masked_dca_o1.json
+         --budget-cpu-s 1800 --budget-traces 5000)
+set_tests_properties(masked_dca_target_o1 PROPERTIES LABELS needs_tools TIMEOUT 1200
+  FIXTURES_REQUIRED masked_script
+  PASS_REGULAR_EXPRESSION "\\[dca\\] candidate working key:")
+
+# RECORDED (non-gating): second-order DCA (combining or collision, the attacker's choice, cited in
+# the report) on the shipped masked core. One mask pair per invocation is the hypothesis it tests.
+add_test(NAME masked_dca_target_ho COMMAND ${PYTHON3} ${_mdca}
+         --library ${_lib}/libhades_sealed.so --order 2 ${_mdca_common}
+         --out ${CMAKE_CURRENT_BINARY_DIR}/reports/masked_dca_ho.json
+         --budget-cpu-s 2400 --budget-traces 5000)
+set_tests_properties(masked_dca_target_ho PROPERTIES LABELS needs_tools TIMEOUT 1500
+  FIXTURES_REQUIRED masked_script
+  PASS_REGULAR_EXPRESSION "\\[dca\\] candidate working key:")

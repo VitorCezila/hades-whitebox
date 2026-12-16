@@ -1,0 +1,797 @@
+#!/usr/bin/env python3
+"""DCA on the Hades masked working-key AES-GCM core (T2, step 4.5).
+
+Differential Computation Analysis (Bos, Hubain, Michiels, Teuwen, CHES 2016) against the
+first-order Boolean-masked AES-128 core that runs over the domain-encoded working key
+e-hat (key-domain.md section 5). Attacker-side, stdlib-only Python 3; the pinned
+Side-Channel Marvels tools (TracerGrind + texttrace) are invoked as subprocesses, never
+vendored. The attack reads only the PUBLIC interface: the compiled .so, the target driver
+(attacks/common/driver.c) and the published docs. It does NOT read runtime/ or generator/.
+
+Why there is no offline table route (unlike the root, 4.3/4.4)
+  The masked core draws fresh mask pairs and recomputes the S-box table at runtime
+  (key-domain.md section 5.2): there is nothing static to extract. Every trace must come
+  from a LIVE execution captured under TracerGrind. If the pinned tools or the driver are
+  not present there is no recovery path and the attack degrades to tools-unavailable.
+
+Acquisition (vertical, one AES call per process, chosen known input)
+  GCM keystream/tag blocks are AES_k over counter blocks (SP 800-38D section 6.5). For a
+  96-bit IV, J0 = IV || 0x00000001 and the tag folds in CIPH_K(J0) (section 7.1 step 6). A
+  decrypt at a chosen IV computes CIPH_K(J0) for the tag compare BEFORE any plaintext is
+  released (key-domain.md section 8, verify-then-decrypt); a wrong tag yields no output but
+  the forward AES on J0 = IV||00000001 still ran. So a CHOSEN IV gives a known, chosen AES
+  input block, even on a wrong-tag decrypt, and even under --test-rng zero (the IV is
+  caller-chosen, not an RNG draw). One traced process per IV = one trace with known input.
+  Only input bytes 0..11 of the counter block (the IV) vary; bytes 12..15 are the fixed
+  0x00000001, so the key is recovered in two phases.
+
+Model (unmasked reference = the zero-mask gate; FIPS-197 section 5.1 forward cipher)
+  AES-128 round-key 0 IS the key, so recovering K0 recovers k_A1. The parsed trace samples
+  are operand value bytes, so the distinguisher is a SIGNED Pearson against the predicted
+  intermediate VALUE (not Hamming weight): on clear data the true guess reproduces the
+  intermediate exactly and scores +1.0, while its bitwise complement scores -1.0 and is
+  rejected by the sign (the abs-Pearson/Hamming-weight ambiguity that makes g and g^0xff
+  indistinguishable).
+  - Phase A (varying positions 0..11): round-1 leak = SubBytes(in_p XOR K0_p); the model for
+    a guess g is SBOX[in_p XOR g].
+  - Phase B (fixed counter positions 12..15): a constant S-box input gives no round-1
+    variation, so the key byte is pulled from the round-1 MixColumns OUTPUT, which mixes the
+    one fixed S-box byte with three varying ones (FIPS-197 section 5.1.3); the whole output
+    column is predictable once Phase A is known. The forward analogue of the root DCA round-2
+    chaining (attacks/root/dca.py).
+
+Order 2 (shipped masked target)
+  With one mask pair per invocation the first-order leak cancels; the second-order attack
+  combines two samples of the same trace with the centred product (Prouff, Rivain, Bevan,
+  Statistical Analysis of Second Order DPA, IEEE Trans. Computers 2009; the DCA transposition
+  is Bos et al. 2016 section V) and correlates HW(SBOX[in_p XOR g]) against the combined
+  samples. It is bounded (sub-sampled) to stay within the CPU budget; a non-recovery within
+  budget is a recorded result, never a strength claim (CLAUDE.md section 1).
+
+Authoritative numbers come from CI. The CPA math (both phases, signed value model) is
+validated against a synthetic clear-AES intermediate trace; the live capture, alignment and
+the masked-target outcome are measured by the ctests in attacks/CMakeLists.txt, the oracle.
+"""
+import argparse
+import collections
+import os
+import random
+import subprocess
+import sys
+import time
+
+# -------------------------------------------------------------------- AES tables
+SBOX = [
+    0x63,0x7c,0x77,0x7b,0xf2,0x6b,0x6f,0xc5,0x30,0x01,0x67,0x2b,0xfe,0xd7,0xab,0x76,
+    0xca,0x82,0xc9,0x7d,0xfa,0x59,0x47,0xf0,0xad,0xd4,0xa2,0xaf,0x9c,0xa4,0x72,0xc0,
+    0xb7,0xfd,0x93,0x26,0x36,0x3f,0xf7,0xcc,0x34,0xa5,0xe5,0xf1,0x71,0xd8,0x31,0x15,
+    0x04,0xc7,0x23,0xc3,0x18,0x96,0x05,0x9a,0x07,0x12,0x80,0xe2,0xeb,0x27,0xb2,0x75,
+    0x09,0x83,0x2c,0x1a,0x1b,0x6e,0x5a,0xa0,0x52,0x3b,0xd6,0xb3,0x29,0xe3,0x2f,0x84,
+    0x53,0xd1,0x00,0xed,0x20,0xfc,0xb1,0x5b,0x6a,0xcb,0xbe,0x39,0x4a,0x4c,0x58,0xcf,
+    0xd0,0xef,0xaa,0xfb,0x43,0x4d,0x33,0x85,0x45,0xf9,0x02,0x7f,0x50,0x3c,0x9f,0xa8,
+    0x51,0xa3,0x40,0x8f,0x92,0x9d,0x38,0xf5,0xbc,0xb6,0xda,0x21,0x10,0xff,0xf3,0xd2,
+    0xcd,0x0c,0x13,0xec,0x5f,0x97,0x44,0x17,0xc4,0xa7,0x7e,0x3d,0x64,0x5d,0x19,0x73,
+    0x60,0x81,0x4f,0xdc,0x22,0x2a,0x90,0x88,0x46,0xee,0xb8,0x14,0xde,0x5e,0x0b,0xdb,
+    0xe0,0x32,0x3a,0x0a,0x49,0x06,0x24,0x5c,0xc2,0xd3,0xac,0x62,0x91,0x95,0xe4,0x79,
+    0xe7,0xc8,0x37,0x6d,0x8d,0xd5,0x4e,0xa9,0x6c,0x56,0xf4,0xea,0x65,0x7a,0xae,0x08,
+    0xba,0x78,0x25,0x2e,0x1c,0xa6,0xb4,0xc6,0xe8,0xdd,0x74,0x1f,0x4b,0xbd,0x8b,0x8a,
+    0x70,0x3e,0xb5,0x66,0x48,0x03,0xf6,0x0e,0x61,0x35,0x57,0xb9,0x86,0xc1,0x1d,0x9e,
+    0xe1,0xf8,0x98,0x11,0x69,0xd9,0x8e,0x94,0x9b,0x1e,0x87,0xe9,0xce,0x55,0x28,0xdf,
+    0x8c,0xa1,0x89,0x0d,0xbf,0xe6,0x42,0x68,0x41,0x99,0x2d,0x0f,0xb0,0x54,0xbb,0x16,
+]
+HW = [bin(i).count("1") for i in range(256)]
+# AES MixColumns matrix (FIPS-197 section 5.1.3).
+MC = [[2, 3, 1, 1], [1, 2, 3, 1], [1, 1, 2, 3], [3, 1, 1, 2]]
+
+
+def gf_mul(a, b):
+    p = 0
+    for _ in range(8):
+        if b & 1:
+            p ^= a
+        hi = a & 0x80
+        a = (a << 1) & 0xFF
+        if hi:
+            a ^= 0x1B
+        b >>= 1
+    return p
+
+
+# The four counter-block positions that stay fixed at 0x00000001 (J0, 96-bit IV).
+FIXED_POS = (12, 13, 14, 15)
+FIXED_VAL = {12: 0x00, 13: 0x00, 14: 0x00, 15: 0x01}
+VARY_POS = tuple(range(12))
+
+
+def _column_inputs(col):
+    # idx[r] = r + 4*((col+r) mod 4): the four input indices feeding round-1 output column
+    # col (FIPS-197 ShiftRows then MixColumns).
+    return [r + 4 * ((col + r) % 4) for r in range(4)]
+
+
+# Each fixed position f -> (output column that carries it, the row it lands on after ShiftRows).
+FIXED_COL = {12: (3, 0), 13: (2, 1), 14: (1, 2), 15: (0, 3)}
+
+
+def counter_block(iv12):
+    return bytes(iv12) + b"\x00\x00\x00\x01"
+
+
+# -------------------------------------------------------------------- CPA core
+def _prep_cols(cols):
+    """Centre each sample column once: returns [(centered_list, ss)]."""
+    prepped = []
+    for col in cols:
+        n = len(col)
+        m = sum(col) / n
+        c = [v - m for v in col]
+        ss = sum(v * v for v in c)
+        prepped.append((c, ss))
+    return prepped
+
+
+def _best_signed(model, prepped):
+    """Max SIGNED Pearson of a model vector against every prepared sample column. Signed, not
+    abs: on clear data the true guess reproduces the intermediate exactly (+1.0) while its
+    complement scores -1.0, so the sign breaks the g vs g^0xff ambiguity."""
+    n = len(model)
+    mm = sum(model) / n
+    dm = [v - mm for v in model]
+    sm = sum(v * v for v in dm)
+    if sm == 0.0:
+        return -2.0
+    best = -2.0
+    for c, ss in prepped:
+        if ss == 0.0:
+            continue
+        cov = 0.0
+        for t in range(n):
+            cov += dm[t] * c[t]
+        corr = cov / ((sm * ss) ** 0.5)
+        if corr > best:
+            best = corr
+    return best
+
+
+def _best_abs(model, prepped):
+    """Max |Pearson| (used by the order-2 combined samples, whose polarity is not fixed)."""
+    n = len(model)
+    mm = sum(model) / n
+    dm = [v - mm for v in model]
+    sm = sum(v * v for v in dm)
+    if sm == 0.0:
+        return 0.0
+    best = 0.0
+    for c, ss in prepped:
+        if ss == 0.0:
+            continue
+        cov = 0.0
+        for t in range(n):
+            cov += dm[t] * c[t]
+        corr = abs(cov) / ((sm * ss) ** 0.5)
+        if corr > best:
+            best = corr
+    return best
+
+
+# -------------------------------------------------------------------- phase A / B
+def recover_varying(inputs, data_prepped, addr_prepped):
+    """Phase A: round-1 CPA for the 12 varying positions, channel-separated. A table-lookup S-box
+    leaks on two things: the loaded VALUE (DATA channel) is SBOX[in_p ^ k_p], and the accessed
+    ADDRESS low byte (ADDRESS channel) is the table index (in_p ^ k_p up to the base). Each model is
+    scored on its OWN channel only: the output model SBOX[in_p ^ g] on DATA columns, the index model
+    (in_p ^ g) on ADDRESS columns. This separation is essential: the index model at g=0 equals the
+    raw input in_p and would falsely win (+1.0) against any column holding in_p (e.g. an input-byte
+    load); scoring it only on address columns (whose input-load addresses are constant and dropped)
+    removes that g=0 artifact that pinned position 8 at 0x00. Returns {pos: (byte, corr, channel)}
+    with channel in {"A-data", "A-addr"}."""
+    out = {}
+    n = len(inputs)
+    for p in VARY_POS:
+        best_g, best_c, best_ch = 0, -2.0, "A-none"
+        for g in range(256):
+            m_out = [SBOX[inputs[t][p] ^ g] for t in range(n)]
+            m_idx = [inputs[t][p] ^ g for t in range(n)]
+            c_data = _best_signed(m_out, data_prepped) if data_prepped else -2.0
+            c_addr = _best_signed(m_idx, addr_prepped) if addr_prepped else -2.0
+            c, ch = (c_data, "A-data") if c_data >= c_addr else (c_addr, "A-addr")
+            if c > best_c:
+                best_c, best_g, best_ch = c, g, ch
+        out[p] = (best_g, best_c, best_ch)
+    return out
+
+
+def recover_fixed(inputs, data_prepped, k_vary):
+    """Phase B: round-1 MixColumns-output CPA for the 4 fixed counter positions (12..15), using the
+    Phase-A key bytes. The fixed byte adds a constant to its column, read out of the MixColumns
+    output (DATA channel). Each guess is scored by the SUM of signed correlations over ALL FOUR
+    output rows of the affected column (not the max): the true guess must fit every row, which
+    sharpens the thin margin that left bytes 13/14 unstable. Returns {pos: (byte, corr, "B")}."""
+    out = {}
+    n = len(inputs)
+    for f in FIXED_POS:
+        col, r_f = FIXED_COL[f]
+        idx = _column_inputs(col)
+        known_b = []
+        for t in range(n):
+            row_b = [0, 0, 0, 0]
+            for r in range(4):
+                if r == r_f:
+                    continue
+                pos = idx[r]
+                row_b[r] = SBOX[inputs[t][pos] ^ k_vary[pos]]
+            known_b.append(row_b)
+        best_g, best_c = 0, -9.0
+        for g in range(256):
+            bf = SBOX[FIXED_VAL[f] ^ g]  # the fixed S-box byte is a constant for this guess
+            row_sum = 0.0
+            for i in range(4):  # every output row of the mixed column
+                pred = []
+                for t in range(n):
+                    o = 0
+                    for r in range(4):
+                        b = bf if r == r_f else known_b[t][r]
+                        o ^= gf_mul(MC[i][r], b)
+                    pred.append(o)
+                row_sum += _best_signed(pred, data_prepped) if data_prepped else -2.0
+            if row_sum > best_c:
+                best_c, best_g = row_sum, g
+        out[f] = (best_g, best_c / 4.0, "B")  # mean per-row correlation
+    return out
+
+
+def assemble_master(k_vary, k_fixed):
+    key = [None] * 16
+    for p, v in k_vary.items():
+        key[p] = v[0]
+    for p, v in k_fixed.items():
+        key[p] = v[0]
+    if any(b is None for b in key):
+        return None
+    return bytes(key)
+
+
+# -------------------------------------------------------------------- second order
+def second_order_recover(inputs, cols, max_pairs):
+    """Order-2 combining CPA on the varying positions (phase A only). Combines pairs of sample
+    columns with the centred product and correlates HW(SBOX[in XOR g]) (abs Pearson, since the
+    combined polarity is not fixed). Bounded by max_pairs (columns sub-sampled). Returns
+    {pos: (byte, corr)} for 0..11 or {} if there are no columns. Phase B at order 2 would need
+    the masked round-1 output of two further shares and is not attempted; a partial recovery
+    yields no full master."""
+    import math
+    if len(cols) < 2:
+        return {}
+    w = len(cols)
+    keep = w
+    if w * (w - 1) // 2 > max_pairs:
+        keep = max(2, int((1 + math.sqrt(1 + 8 * max_pairs)) / 2))
+    step = max(1, w // keep)
+    sel = list(range(0, w, step))[:keep]
+    n = len(inputs)
+    cent = []
+    for s in sel:
+        col = cols[s]
+        m = sum(col) / n
+        cent.append([v - m for v in col])
+    combos = []
+    for a in range(len(cent)):
+        for b in range(a + 1, len(cent)):
+            ca, cb = cent[a], cent[b]
+            combos.append([ca[t] * cb[t] for t in range(n)])
+    prepped = _prep_cols(combos)
+    out = {}
+    for p in VARY_POS:
+        best_g, best_c = 0, -1.0
+        for g in range(256):
+            pred = [HW[SBOX[inputs[t][p] ^ g]] for t in range(n)]
+            c = _best_abs(pred, prepped)
+            if c > best_c:
+                best_c, best_g = c, g
+        out[p] = (best_g, best_c)
+    return out
+
+
+# -------------------------------------------------------------------- live capture
+# Memory-access data bytes keyed into the sample vector. Both reads and writes are kept: the
+# masked S-box table recomputation STOREs its outputs and the round transforms LOAD them, so
+# the intermediate value appears in both streams; a table-based AES is control-flow oblivious,
+# so the count of [M] records is constant across inputs and the vectors align by position.
+MODES = ("R", "W")
+
+
+def _tool(tools_dir, *parts):
+    return os.path.join(tools_dir, *parts) if tools_dir else None
+
+
+def read_unwrap_line(masked_script):
+    """The unwrap KW_C1(H || k_A1) line from masked.script (creates k0)."""
+    try:
+        with open(masked_script) as f:
+            for line in f:
+                if line.startswith("unwrap "):
+                    return line.strip()
+    except OSError:
+        return None
+    return None
+
+
+def _parse_m(line):
+    """Parse one [M] memory record -> (ins_addr, mode, data_hex) or None. Format:
+      [M] EXEC_ID: .. INS_ADDRESS: <hex> START_ADDRESS: <hex> LENGTH: <d> MODE: R|W DATA: <hexbytes>"""
+    parts = line.split()
+    try:
+        exec_id = parts[parts.index("EXEC_ID:") + 1]
+        ins = parts[parts.index("INS_ADDRESS:") + 1]
+        start = parts[parts.index("START_ADDRESS:") + 1]
+        mode = parts[parts.index("MODE:") + 1]
+        data = parts[parts.index("DATA:") + 1]
+    except (ValueError, IndexError):
+        return None
+    return exec_id, ins, start, mode, data
+
+
+_CH_ADDR0 = 100  # channel tag for START_ADDRESS low byte (data channels are the byte offset)
+
+
+def _index_trace(lines, modes, seg_maxlen, seg_cap):
+    """ADDRESS-INDEXED trace keyed by (INS_ADDRESS, occurrence, byte/channel). `lines` is fed in
+    REVERSE (end-of-file first) by the caller, so the occurrence counter here counts FROM THE END:
+    the k-th-from-last access by instruction A is the same operation in every trace (control-flow
+    oblivious), which lets us read only the file TAIL and still align without scanning from byte 0.
+    The IV-dependent AES (decrypt tag block CIPH_K(J0)) is the LAST AES, so the tail is where the
+    signal lives. Keeps two channels per record: DATA value byte(s), and for reads the START_ADDRESS
+    low byte (the table index = the key-dependent leak of a table lookup). Segmentation keeps only
+    short accesses (LENGTH <= seg_maxlen); parsing stops once seg_cap samples are collected (the
+    end-closest ones). Returns (dict, n_lines, n_m, n_selected, n_distinct_addr, first_two_kept,
+    total_samples, min_exec, max_exec)."""
+    occ = {}
+    samples = {}
+    n_lines = n_m = n_sel = total_samp = 0
+    first = []
+    emin = emax = None
+    for line in lines:
+        n_lines += 1
+        if line[:3] != "[M]":
+            continue
+        n_m += 1
+        rec = _parse_m(line)
+        if rec is None:
+            continue
+        exec_id, ins, start, mode, data = rec
+        if mode not in modes:
+            continue
+        ln = len(data) // 2
+        if ln == 0 or ln > seg_maxlen:
+            continue
+        if len(first) < 2:
+            first.append(line.rstrip())
+        try:
+            ins = int(ins, 16)  # compact integer key (vs a 16-char hex string)
+        except ValueError:
+            continue
+        try:
+            e = int(exec_id)
+            emin = e if emin is None or e < emin else emin
+            emax = e if emax is None or e > emax else emax
+        except ValueError:
+            pass
+        k = occ.get(ins, 0)
+        occ[ins] = k + 1
+        # DATA channel: the loaded/stored value byte(s).
+        for b in range(ln):
+            try:
+                samples[(ins, k, b)] = int(data[2 * b:2 * b + 2], 16)
+                total_samp += 1
+            except ValueError:
+                break
+        # ADDRESS channel (reads only): low byte of START_ADDRESS = the table index for an S-box
+        # LOAD (table_base + (in_p ^ k_p)); the key-dependent leak of a table-lookup AES.
+        if mode == "R":
+            try:
+                samples[(ins, k, _CH_ADDR0)] = int(start, 16) & 0xFF
+                total_samp += 1
+            except ValueError:
+                pass
+        n_sel += 1
+        if seg_cap and total_samp >= seg_cap:
+            break
+    return (samples, n_lines, n_m, n_sel, len(occ), first, total_samp,
+            emin if emin is not None else "-", emax if emax is not None else "-")
+
+
+def _read_tail(path, tail_bytes):
+    """Return the texttrace file's TAIL as a forward-order list of lines: seek to size-tail_bytes,
+    drop the partial first line, read the rest. tail_bytes=0 reads the whole file. This avoids
+    scanning the full multi-GB dump when only the end (the J0 block) is needed."""
+    sz = os.path.getsize(path)
+    with open(path, "rb") as f:
+        if tail_bytes and sz > tail_bytes:
+            f.seek(sz - tail_bytes)
+            f.readline()  # discard the partial first line
+        data = f.read()
+    return data.decode("utf-8", "replace").splitlines()
+
+
+def _align_traces(dicts):
+    """Turn per-trace address-indexed dicts into equal-length byte vectors over the keys COMMON to
+    every trace (oblivious execution -> the key sets match; the intersection is the safe alignment).
+    Returns (list_of_bytes, n_common_keys)."""
+    if not dicts:
+        return [], 0
+    common = set(dicts[0])
+    for d in dicts[1:]:
+        common &= set(d)
+    keys = sorted(common)
+    vecs = [bytes(d[k] for k in keys) for d in dicts]
+    return vecs, keys
+
+
+def _parse_samples(txt, modes=MODES, seg_maxlen=4, seg_cap=0):
+    """String-input wrapper over _index_trace (unit self-test). Returns the full _index_trace tuple
+    (dict, n_lines, n_m, n_selected, n_distinct, first, total_samp, first_exec, last_exec)."""
+    return _index_trace(txt.splitlines(), modes, seg_maxlen, seg_cap)
+
+
+def capture(driver, lib, unwrap_line, ivs, zero_rng, tools_dir, workdir, deadline_s, seg_maxlen,
+            seg_cap, filt, tail_bytes):
+    """One TracerGrind process per IV: unwrap k_A1, then a wrong-tag decrypt at the chosen IV (so
+    CIPH_K(IV||00000001) runs for the tag compare). Each texttrace is parsed into an ADDRESS-INDEXED
+    dict (see _index_trace), the raw/text files are deleted immediately, and no new process is
+    launched once deadline_s wall-clock seconds have elapsed. Returns a list of equal-length byte
+    vectors aligned over the common (INS_ADDRESS, occurrence, byte) keys, or None if the tools /
+    driver / trace format are unavailable."""
+    valgrind = _tool(tools_dir, "prefix", "bin", "valgrind")
+    texttrace = _tool(tools_dir, "prefix", "bin", "texttrace")
+    if not (driver and tools_dir and unwrap_line and valgrind and texttrace
+            and os.path.exists(driver) and os.path.exists(valgrind) and os.path.exists(texttrace)):
+        return None
+    dicts = []
+    tstart = time.time()
+    try:
+        for i, iv in enumerate(ivs):
+            if i > 0 and time.time() - tstart > deadline_s:
+                print("[dca] acquisition deadline reached after %d traces (%.0fs budget)"
+                      % (i, deadline_s), file=sys.stderr)
+                break
+            script = os.path.join(workdir, "mdca_%d.script" % i)
+            with open(script, "w") as f:
+                f.write(unwrap_line + "\n")
+                # ct||tag = 16-byte ct ++ 16-byte zero tag (NON-empty ct so a cipher operation
+                # definitely runs; the tag will not verify -> AUTH, but verify-then-decrypt computes
+                # CIPH_K(J0) first).
+                f.write("decrypt k0 %s - %s\n" % (bytes(iv).hex(), "00" * 32))
+            raw = os.path.join(workdir, "mdca_%d.trace" % i)
+            # Filter on the loaded LIBRARY module (the AES runs inside the dlopen'd .so, not the
+            # driver image). filt="" -> no filter.
+            cmd = [valgrind, "--tool=tracergrind"]
+            if filt:
+                cmd += ["--filter=%s" % filt]
+            cmd += ["--output=%s" % raw, driver, lib]
+            if zero_rng:
+                cmd += ["--test-rng", "zero"]
+            cmd += ["--script", script]
+            subprocess.run(cmd, capture_output=True, check=True, timeout=600)
+            # texttrace takes TWO args (raw trace in, text out) and writes to the FILE; it prints
+            # nothing to stdout (SideChannelMarvels/Tracer texttrace.c main()).
+            txtfile = os.path.join(workdir, "mdca_%d.txt" % i)
+            subprocess.run([texttrace, raw, txtfile], capture_output=True, check=True, timeout=600)
+            tail = _read_tail(txtfile, tail_bytes)
+            # Feed REVERSED (end-of-file first): occurrences counted from the end, so only the tail
+            # is scanned yet the J0 keys still align across traces.
+            (samples, n_lines, n_m, n_sel, n_addr, first,
+             total_samp, min_exec, max_exec) = _index_trace(reversed(tail), MODES, seg_maxlen, seg_cap)
+            for junk in (raw, txtfile, script):
+                try:
+                    os.remove(junk)
+                except OSError:
+                    pass
+            if i == 0:
+                print("[dca] trace0: %d tail lines scanned, %d [M] records, %d distinct INS_ADDR, "
+                      "%d records kept (LEN<=%d), %d samples kept, kept EXEC_ID %s..%s (max is the "
+                      "trace end)"
+                      % (n_lines, n_m, n_addr, n_sel, seg_maxlen, total_samp,
+                         min_exec, max_exec), file=sys.stderr)
+                for ln in first[:2]:
+                    print("[dca] trace0 kept: %s" % ln[:160], file=sys.stderr)
+            if not samples:
+                return None
+            dicts.append(samples)
+    except (subprocess.SubprocessError, OSError):
+        return None
+    if not dicts:
+        return None
+    vecs, keys = _align_traces(dicts)
+    n_common = len(keys)
+    # Which channel carries IV-dependent variation? Split the varying columns (before dedup) into
+    # ADDRESS-derived (the table index of a lookup) vs DATA-derived (the loaded/stored value).
+    vary_addr = vary_data = 0
+    for j, key in enumerate(keys):
+        col = [v[j] for v in vecs]
+        if len(set(col)) > 1:
+            if key[2] >= _CH_ADDR0:
+                vary_addr += 1
+            else:
+                vary_data += 1
+    print("[dca] aligned %d traces on %d common keys; varying columns: %d address-derived, "
+          "%d data-derived" % (len(vecs), n_common, vary_addr, vary_data), file=sys.stderr)
+    if n_common == 0:
+        return None
+    flags = bytes(1 if key[2] >= _CH_ADDR0 else 0 for key in keys)  # per-column channel: 1 = address
+    return vecs, flags
+
+
+# -------------------------------------------------------------------- capture cache
+# The gate and its shuffle-control are separate processes but must use the SAME zero-mask traces
+# (docs/attacks.md section 7). Whoever runs first caches the capture next to the report; the other
+# reuses it, so acquisition is paid once. Keyed by library, RNG mode, trace count and sample cap.
+def _cache_path(args, n):
+    base = os.path.dirname(args.out) if args.out else args.workdir
+    if not base:
+        return None
+    lib = os.path.basename(args.library)
+    z = "z" if args.zero_rng else "r"
+    return os.path.join(base, "mdca_cap_%s_%s_n%d_L%d_S%d.bin"
+                        % (lib, z, n, args.seg_maxlen, args.seg_cap))
+
+
+def _save_cache(path, traces, flags):
+    if not path or not traces:
+        return
+    width = len(traces[0])
+    try:
+        tmp = path + ".tmp"
+        with open(tmp, "wb") as f:
+            f.write(len(traces).to_bytes(4, "little"))
+            f.write(width.to_bytes(4, "little"))
+            f.write(bytes(flags))  # width channel flags (1 = address column)
+            for t in traces:
+                f.write(bytes(t))
+        os.replace(tmp, path)
+    except OSError:
+        pass
+
+
+def _load_cache(path):
+    if not path or not os.path.exists(path):
+        return None
+    try:
+        with open(path, "rb") as f:
+            hdr = f.read(8)
+            if len(hdr) < 8:
+                return None
+            nt = int.from_bytes(hdr[:4], "little")
+            w = int.from_bytes(hdr[4:8], "little")
+            if nt == 0 or w == 0:
+                return None
+            flags = f.read(w)
+            if len(flags) != w:
+                return None
+            data = f.read(nt * w)
+            if len(data) != nt * w:
+                return None
+            return [data[i * w:(i + 1) * w] for i in range(nt)], flags
+    except OSError:
+        return None
+
+
+def reduce_columns(traces, flags, cap):
+    """Keep only data-dependent sample positions (variance filter), highest-variance first, capped to
+    `cap`. Carries each surviving column's channel flag (1 = address). No value-dedup: deduping could
+    drop a real S-box-load column that happens to coincide with another, which is what lost a
+    position. Returns a list of (col_values, is_addr)."""
+    if not traces:
+        return []
+    n, width = len(traces), len(traces[0])
+    cols = []
+    for sidx in range(width):
+        col = [tr[sidx] for tr in traces]
+        if len(set(col)) < 2:
+            continue
+        m = sum(col) / n
+        var = sum((v - m) ** 2 for v in col)
+        cols.append((var, col, bool(flags[sidx]) if sidx < len(flags) else False))
+    cols.sort(key=lambda c: c[0], reverse=True)
+    return [(col, is_addr) for _, col, is_addr in cols[:cap]]
+
+
+# -------------------------------------------------------------------- full attack
+def run(args, workdir):
+    unwrap_line = read_unwrap_line(args.masked_script)
+    rng = random.Random(0x4D5CA)  # fixed seed: reproducible, example data only
+    n = min(args.budget_traces, args.cap_traces)
+    ivs = [bytes(rng.randrange(256) for _ in range(12)) for _ in range(n)]
+    inputs = [counter_block(iv) for iv in ivs]
+
+    res = {"order": args.order, "traces": 0, "trace_bytes": 0, "acq_s": 0.0,
+           "master": None, "note": "", "kept_cols": "-", "reused": False}
+
+    t0 = time.time()
+    # The gate and its shuffle-control share one capture (docs/attacks.md section 7): whoever runs
+    # first caches it, the other reuses it. Acquisition is also wall-clock bounded to a fraction of
+    # the cpu-second budget so it can never hang the runner.
+    cache = _cache_path(args, n)
+    traces = flags = None
+    loaded = _load_cache(cache)
+    if loaded is not None:
+        traces, flags = loaded
+        res["reused"] = True
+        print("[dca] reused cached capture: %d traces from %s"
+              % (len(traces), os.path.basename(cache)), file=sys.stderr)
+    else:
+        deadline = max(30.0, args.acq_budget_frac * args.budget_cpu_s)
+        # Default: filter on the library module the .so is loaded as (captures the AES [M] records);
+        # --filter "" disables it, --filter <s> overrides.
+        filt = os.path.basename(args.library) if args.filter is None else args.filter
+        cap = capture(args.driver, args.library, unwrap_line, ivs, args.zero_rng,
+                      args.tools_dir, workdir, deadline, args.seg_maxlen, args.seg_cap, filt,
+                      args.tail_bytes)
+        if cap:
+            traces, flags = cap
+            _save_cache(cache, traces, flags)
+    res["acq_s"] = round(time.time() - t0, 3)
+
+    if not traces:
+        res["note"] = ("live TracerGrind/texttrace or driver unavailable "
+                       "(HADES_TOOLS_DIR/--driver); no capture")
+        return res
+
+    m = len(traces)
+    inputs = inputs[:m]
+    res["traces"] = m
+    res["trace_bytes"] = len(traces[0])
+    if args.shuffle_control:
+        # Permute the input<->trace pairing (same captured traces): recovery must now fail -- the
+        # correlation is an artifact if it still succeeds.
+        order = list(range(m))
+        rng.shuffle(order)
+        inputs = [inputs[i] for i in order]
+
+    reduced = reduce_columns(traces, flags, args.cap_cols if args.order == 1 else args.cap_cols2)
+    res["kept_cols"] = len(reduced)
+    if not reduced:
+        res["note"] = "no data-dependent sample positions after the variance filter"
+        return res
+    data_cols = [c for c, is_addr in reduced if not is_addr]
+    addr_cols = [c for c, is_addr in reduced if is_addr]
+    data_prepped = _prep_cols(data_cols)
+    addr_prepped = _prep_cols(addr_cols)
+
+    if args.order == 1:
+        k_vary = recover_varying(inputs, data_prepped, addr_prepped)
+        k_fixed = recover_fixed(inputs, data_prepped, {p: v[0] for p, v in k_vary.items()})
+        master = assemble_master(k_vary, k_fixed)
+        res["master"] = master.hex() if master else None
+        # Per-position diagnostic: recovered byte, signed correlation and the winning phase/channel
+        # for every state byte, so a weak/missing position is localised directly in the CI log.
+        print("[dca] per-position (data_cols=%d, addr_cols=%d):"
+              % (len(data_cols), len(addr_cols)), file=sys.stderr)
+        for pos in range(16):
+            g, c, ch = k_vary[pos] if pos in k_vary else k_fixed[pos]
+            print("[dca]   pos %2d: byte=%02x corr=%+.3f via %s" % (pos, g, c, ch), file=sys.stderr)
+        res["note"] = ("order-1 two-phase CPA (signed value model, channel-separated): round-1 S-box "
+                       "on IV positions 0..11 (phase A, output model on DATA cols + index model on "
+                       "ADDRESS cols), round-1 MixColumns output on the J0 counter positions 12..15 "
+                       "(phase B, summed over 4 output rows)")
+    else:
+        k_vary = second_order_recover(inputs, [c for c, _ in reduced], args.max_pairs)
+        got = sum(1 for p in VARY_POS if p in k_vary)
+        res["note"] = ("order-2 centred-product combining CPA on positions 0..11 (%d/12 ranked); "
+                       "counter positions 12..15 need a 2nd-order round-1-output model, not closed "
+                       "within budget" % got)
+        res["master"] = None
+    return res
+
+
+def main():
+    ap = argparse.ArgumentParser(description="DCA on the Hades masked working-key core (T2)")
+    ap.add_argument("--library", required=True, help="target .so to attack")
+    ap.add_argument("--driver", default=os.environ.get("HADES_DRIVER"),
+                    help="hades_driver (live TracerGrind path; required to capture)")
+    ap.add_argument("--masked-script", required=True,
+                    help="masked.script (holds the k_A1 unwrap line)")
+    ap.add_argument("--keycheck", required=True, help="hds_keycheck binary")
+    ap.add_argument("--expect-key", default="wk_a1", help="hds_keycheck name for the working key")
+    ap.add_argument("--report-py", help="attacks/common/report.py")
+    ap.add_argument("--out", help="report JSON path")
+    ap.add_argument("--tools-env")
+    ap.add_argument("--build-type", default="Release")
+    ap.add_argument("--code-seed", default="plain")
+    ap.add_argument("--order", type=int, choices=(1, 2), default=1)
+    ap.add_argument("--budget-traces", type=int, default=2000)
+    ap.add_argument("--budget-cpu-s", type=int, default=1800)
+    ap.add_argument("--tools-dir", default=os.environ.get("HADES_TOOLS_DIR"),
+                    help="built SCM tools: <dir>/prefix/bin/{valgrind,texttrace}")
+    ap.add_argument("--zero-rng", action="store_true",
+                    help="install the all-zero RNG via the driver --test-rng zero (hooks library only)")
+    ap.add_argument("--shuffle-control", action="store_true",
+                    help="negative control: permute trace<->input pairing; recovery must FAIL")
+    ap.add_argument("--gate", action="store_true", help="exit non-zero if the key is not recovered")
+    ap.add_argument("--workdir", default=None)
+    # Acquisition / tractability knobs. The clear gate recovers in a few dozen traces; acquisition
+    # is wall-clock bounded to acq_budget_frac * budget_cpu_s so it can never hang the runner, and
+    # each trace is segmented to byte accesses and memory-bounded by seg_cap kept records.
+    ap.add_argument("--cap-traces", type=int, default=40,
+                    help="max TracerGrind processes launched (clear-gate CPA needs a few dozen)")
+    ap.add_argument("--seg-maxlen", type=int, default=4,
+                    help="keep only [M] accesses of LENGTH <= this (byte/word; drops 8-byte pointer "
+                         "spills). The round-1 S-box is byte LOADs; raise to catch wider state ops")
+    ap.add_argument("--seg-cap", type=int, default=500000,
+                    help="size of the TAIL sample window kept per trace (samples, not records; "
+                         "0 = keep all). The J0 tag block is at the END of the stream, so the window "
+                         "is anchored at the end; make it large enough to reach past the decrypt")
+    ap.add_argument("--tail-bytes", type=int, default=300 * 1024 * 1024,
+                    help="only parse the last this-many bytes of each texttrace (the J0 block is at "
+                         "the end); avoids scanning the full multi-GB dump. 0 = whole file")
+    ap.add_argument("--filter", default=None,
+                    help="TracerGrind --filter module (default: the library basename; \"\" disables)")
+    ap.add_argument("--acq-budget-frac", type=float, default=0.6,
+                    help="fraction of budget_cpu_s spent on acquisition before stopping")
+    ap.add_argument("--cap-cols", type=int, default=2000, help="order-1 sample columns kept")
+    ap.add_argument("--cap-cols2", type=int, default=1200, help="order-2 sample columns kept")
+    ap.add_argument("--max-pairs", type=int, default=60000, help="order-2 combined-sample pairs")
+    a = ap.parse_args()
+
+    workdir = a.workdir
+    if workdir is None:
+        import tempfile
+        workdir = tempfile.mkdtemp(prefix="hades_mdca_")
+    a.workdir = workdir
+
+    cpu0 = time.process_time()
+    res = run(a, workdir)
+    cpu = round(time.process_time() - cpu0, 3)
+
+    print("[dca] T2 masked core: order=%d traces=%d kept_cols=%s acq=%.3fs cpu=%.3fs reused=%s"
+          % (res["order"], res["traces"], res["kept_cols"], res["acq_s"], cpu, res["reused"]))
+    print("[dca] note:", res["note"])
+
+    cand = res["master"]
+    print("[dca] candidate working key:", cand if cand else "(none - key not recovered)")
+
+    recovered = False
+    if cand:
+        kc = subprocess.run([a.keycheck, a.expect_key, cand], capture_output=True, text=True)
+        sys.stdout.write(kc.stdout)
+        sys.stderr.write(kc.stderr)
+        recovered = kc.returncode == 0
+
+    # Negative control: a shuffled run must NOT recover.
+    if a.shuffle_control:
+        if recovered:
+            print("NEGATIVE CONTROL FAILED: %s recovered from shuffled trace<->input pairing"
+                  % a.expect_key, file=sys.stderr)
+            return 1
+        print("KEY MISMATCH: %s" % a.expect_key)
+
+    sys.stdout.flush()
+    if a.report_py and a.out:
+        cmd = [sys.executable, a.report_py, "--out", a.out, "--target", "T2",
+               "--attack", "DCA", "--library", a.library,
+               "--code-seed", a.code_seed, "--build-type", a.build_type,
+               "--budget", "traces=%d" % a.budget_traces,
+               "--budget", "cpu_s=%d" % a.budget_cpu_s,
+               "--budget", "order=%d" % a.order,
+               "--cost", "order=%d" % a.order,
+               "--cost", "traces_used=%d" % res["traces"],
+               "--cost", "trace_bytes=%d" % res["trace_bytes"],
+               "--cost", "acquisition_s=%s" % res["acq_s"],
+               "--cost", "analysis_cpu_s=%s" % cpu,
+               "--note", res["note"]]
+        if recovered:
+            cmd += ["--cost", "traces_to_recover=%d" % res["traces"]]
+        if a.tools_env:
+            cmd += ["--tools-env", a.tools_env]
+        if cand:
+            cmd += ["--check-cmd", "%s %s {candidate}" % (a.keycheck, a.expect_key),
+                    "--candidate", cand]
+        subprocess.run(cmd, check=True)
+
+    if a.gate and not recovered:
+        print("[dca] GATE FAILED: %s not recovered" % a.expect_key, file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
