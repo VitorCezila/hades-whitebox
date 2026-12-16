@@ -12,20 +12,29 @@ Two checked results (never self-reported):
   (1) E rebuild.  Reconstruct the seal, hence E, from the untouched file:
         M    = HMAC-SHA-256(k_sc, S_1 || ... || S_n)  over the non-writable PT_LOAD
                segments in program-header order (docs/android.md 5.1). k_sc (32 B)
-               lives in .rodata (covered by M) and is LOCATED BY ANALYSIS of the image.
+               lives in .rodata (covered by M).
         D    = SHA-256(out_1 || ... || out_7) over the KAT outputs in the documented
                order (5.2). out_1..out_6 are published FIPS/RFC/CAVP vector outputs
                (masked ops are deterministic, so the output equals the plain vector);
                out_7 = Root'(y) is a forward evaluation of the embedded root tables
-               (hades_tables.Root), y located in the image.
+               (hades_tables.Root). Only y (16 B, the KAT-7 INPUT) sits in the image;
+               its output is recomputed at load (docs/android.md 5.2), never stored.
         KDF  = SP 800-108r1 4.1 counter mode, HMAC-SHA-256 PRF, 32-bit counter before
                the fixed input, L in bits after (format pinned against the public
                generator KDF fixtures, kdf/manifest.txt: label||0x00||context||[L]_32).
         HDSE = W (176 B, in a writable segment) XOR KDF(M||D, "hades/seal/v1", -, 8*176).
-      From HDSE comes E (docs/key-domain.md 3, docs/table-format.md HDSE v2). A PUBLISHED
-      HDS1 fixture e^ (hds1/manifest.txt, data seed 1 = the seed the library embeds, key
-      FIPS-197 C.1 -> root_c1 or C.3 -> c3_256) is decoded with the rebuilt E^-1 and emitted
-      as a hex candidate, checked by hds_keycheck.
+
+      k_sc (-> M) and y (-> out_7 -> D) are the only unknowns feeding the keystream, so
+      they are located JOINTLY by the HDSE-magic oracle: for each (k_sc, y) window over
+      the read-only data (minus the known HDSR table body), the 176-byte writable window
+      that XORs to a buffer starting with "HDSE", version 2, body_len 160 and a valid E
+      (A_p . A_p^-1 = I) pins all of k_sc, y, W and E at once. This is fully offline; no
+      part assumes a build-internal layout.
+
+      From HDSE comes E (docs/table-format.md HDSE v2). A PUBLISHED HDS1 fixture e^
+      (hds1/manifest.txt, data seed 1 = the seed the library embeds, key FIPS-197 C.1 ->
+      root_c1 or C.3 -> c3_256) is decoded with the rebuilt E^-1 and emitted as a hex
+      candidate, checked by hds_keycheck.
 
   (2) Re-seal.  Patch one inert code byte (padding between functions, NOT on any KAT path,
       so D is unchanged), recompute M' over the patched non-writable segments, set
@@ -34,8 +43,12 @@ Two checked results (never self-reported):
       silent (SILENT OK): the seal is obfuscation of the integrity check, not a MAC against
       a reverse engineer (docs/android.md 5.4).
 
-Which layer gives way: the seal W sits in a writable segment, outside M; k_sc sits in the
-image; every input of M and D is in the untouched file. So E is rebuilt offline and the
+Negative control (pre-seal image): E is carvable from the clear HDSE directly, so the cost
+COLLAPSES -- no M||D reconstruction and no seal to undo. Detected structurally (clear E
+carvable / marker placeholder present) BEFORE any reconstruction; never via find-y.
+
+Which layer gives way: the seal W sits in a writable segment, outside M; k_sc and y sit in
+the image; every input of M and D is in the untouched file. So E is rebuilt offline and the
 integrity check is re-sealed after a code patch. Nothing here is a strength claim
 (CLAUDE.md 1): the break is predicted by docs/android.md 5.4.
 """
@@ -50,7 +63,7 @@ import tempfile
 import time
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "root"))
-from hades_tables import Root, Domain, carve_hdsr  # noqa: E402
+from hades_tables import Root, Domain, carve_hdsr, carve_hdse  # noqa: E402
 
 # --------------------------------------------------------------------------- KATs (D)
 # out_1..out_6 are PUBLISHED vector outputs, in the docs/android.md 5.2 order and layout
@@ -71,7 +84,6 @@ SEAL_LEN = 176            # HDSE v2 file = 16 B header + 160 B body; L = 8*176
 HDSE_MAGIC = b"HDSE"
 PF_W, PF_X = 0x2, 0x1
 
-# C.1 and C.3 published example keys (hds_keycheck names root_c1 / c3_256).
 C1_KEY = "000102030405060708090a0b0c0d0e0f"
 C3_KEY = "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
 
@@ -183,62 +195,6 @@ def valid_hdse(buf):
     return dom if dom.valid() else None
 
 
-def carve_clear_hdse(data):
-    """A clear HDSE in the image (pre-seal). Magic-based (fast). Returns (Domain, off)."""
-    i = data.find(HDSE_MAGIC)
-    while i != -1:
-        dom = valid_hdse(data[i:i + SEAL_LEN])
-        if dom is not None:
-            return dom, i
-        i = data.find(HDSE_MAGIC, i + 1)
-    return None
-
-
-# --------------------------------------------------------------------------- KAT 7 (y)
-def find_y(root, data, segs, body_span, budget_deadline):
-    """Locate y (16 B) and out_7 = Root'(y). Fast path: a (y || Root'(y)) pair in the
-    image (docs/android.md 5.2 "one build-time pair"). Scans the non-writable,
-    NON-executable data (where consts live), excluding the root table body."""
-    for a, b in _spans(segs, want_writable=False, want_exec=False, exclude=body_span):
-        for o in range(a, b - 16 + 1):
-            if time.process_time() > budget_deadline:
-                return None, None, None
-            cand = data[o:o + 16]
-            out7 = root.decrypt_raw(cand)
-            q = data.find(out7)
-            if q != -1 and q != o:
-                return cand, out7, o
-    return None, None, None
-
-
-# --------------------------------------------------------------------------- k_sc + W
-def find_seal(data, segs, D, body_span, budget_deadline):
-    """Locate k_sc (32 B, non-writable) and W (176 B, writable) jointly via the HDSE-magic
-    oracle: HDSE = W XOR KDF(HMAC(k_sc,msg)||D) must start with 'HDSE' and carry a valid E.
-    Returns (k_sc, hdse, w_file_off, Domain) or None."""
-    msg = nonwritable_message(data, segs)
-    w_spans = _spans(segs, want_writable=True)
-    ro_spans = _spans(segs, want_writable=False, want_exec=False, exclude=body_span)
-    cand_spans = ro_spans or _spans(segs, want_writable=False, exclude=body_span)
-    for a, b in cand_spans:
-        for o in range(a, b - 32 + 1):
-            if time.process_time() > budget_deadline:
-                return None
-            k_sc = data[o:o + 32]
-            M = hmac.new(k_sc, msg, hashlib.sha256).digest()
-            ks = seal_keystream(M, D)
-            needle = xor(ks[:4], HDSE_MAGIC)
-            for wa, wb in w_spans:
-                p = data.find(needle, wa, wb)
-                while p != -1 and p + SEAL_LEN <= wb:
-                    hdse = xor(data[p:p + SEAL_LEN], ks)
-                    dom = valid_hdse(hdse)
-                    if dom is not None:
-                        return k_sc, hdse, p, dom
-                    p = data.find(needle, p + 1, wb)
-    return None
-
-
 def find_marker(data, segs):
     """The 176-B placeholder in a writable segment: 32 nonzero marker bytes + 144 zeros
     (docs/android.md 5.3). Structural signal of 'no applied seal'. Returns offset or None."""
@@ -249,6 +205,55 @@ def find_marker(data, segs):
                     and any(data[o:o + 32]):
                 return o
             o += 1
+    return None
+
+
+# --------------------------------------------------------------------------- joint seal oracle
+def find_seal(root, data, segs, deadline, body_span):
+    """Locate k_sc (32 B), y (16 B) and W (176 B) JOINTLY via the HDSE-magic oracle.
+    k_sc (-> M) and y (-> out_7 -> D) are the only unknowns feeding KDF(M||D); the magic
+    window validates the whole keystream. Scans the read-only, non-executable data (where
+    consts live), excluding the known HDSR table body. Returns a dict or None."""
+    msg = nonwritable_message(data, segs)
+    w_spans = _spans(segs, want_writable=True)
+    ro = _spans(segs, want_writable=False, want_exec=False, exclude=body_span)
+    if not ro:  # no dedicated RO segment: fall back to all non-writable data
+        ro = _spans(segs, want_writable=False, exclude=body_span)
+    y_offs = [o for a, b in ro for o in range(a, b - 16 + 1)]
+    k_offs = [o for a, b in ro for o in range(a, b - 32 + 1)]
+
+    # Precompute D per y candidate (out_7 = Root'(y)) and M per k_sc candidate.
+    Dmap = []
+    for o in y_offs:
+        if time.process_time() > deadline:
+            return None
+        Dmap.append((o, hashlib.sha256(PUB_KAT + root.decrypt_raw(data[o:o + 16])).digest()))
+    Mmap = []
+    for o in k_offs:
+        if time.process_time() > deadline:
+            return None
+        Mmap.append((o, hmac.new(data[o:o + 32], msg, hashlib.sha256).digest()))
+
+    # Joint scan. Inner loop computes only the first keystream block (one PRF) for the
+    # 4-byte needle; the full 176-byte keystream is derived only on a needle hit.
+    fixed1 = struct.pack(">I", 1) + SEAL_LABEL + b"\x00" + struct.pack(">I", SEAL_LEN * 8)
+    new, sha = hmac.new, hashlib.sha256
+    m0, m1, m2, m3 = HDSE_MAGIC[0], HDSE_MAGIC[1], HDSE_MAGIC[2], HDSE_MAGIC[3]
+    for ko, M in Mmap:
+        if time.process_time() > deadline:
+            return None
+        for yo, D in Dmap:
+            k0 = new(M + D, fixed1, sha).digest()
+            needle = bytes((k0[0] ^ m0, k0[1] ^ m1, k0[2] ^ m2, k0[3] ^ m3))
+            for wa, wb in w_spans:
+                p = data.find(needle, wa, wb)
+                while p != -1 and p + SEAL_LEN <= wb:
+                    hdse = xor(data[p:p + SEAL_LEN], seal_keystream(M, D))
+                    dom = valid_hdse(hdse)
+                    if dom is not None:
+                        return {"k_sc": data[ko:ko + 32], "hdse": hdse, "w_off": p,
+                                "dom": dom, "D": D, "y_off": yo, "k_off": ko}
+                    p = data.find(needle, p + 1, wb)
     return None
 
 
@@ -274,8 +279,7 @@ def pick_fixture(blob_dir):
                 continue
             alg = blob[12]
             klen = 16 if alg == 0x01 else 32
-            ehat = blob[16:16 + klen]
-            return want[key_hex], alg, ehat
+            return want[key_hex], alg, blob[16:16 + klen]
     raise ValueError("no C.1/C.3 HDS1 fixture under data seed 1 in " + path)
 
 
@@ -293,8 +297,7 @@ def pick_inert_byte(data, segs, body_span):
             continue
         a, b = s.off, s.off + s.filesz
         for fill in (0x00, 0xCC):
-            run = bytes([fill]) * 16
-            p = data.find(run, a, b)
+            p = data.find(bytes([fill]) * 16, a, b)
             if p != -1:
                 off = p + 8
                 if body_span and body_span[0] <= off < body_span[1]:
@@ -317,7 +320,6 @@ def reseal_and_drive(data, segs, k_sc, hdse, w_off, D, body_span, a, tmp):
 
     patched = bytearray(data)
     patched[inert] ^= 0xFF  # flip a never-executed padding byte -> M changes, D does not
-
     patched_path = os.path.join(tmp, "libhades_patched.so")
     with open(patched_path, "wb") as f:
         f.write(patched)
@@ -372,6 +374,18 @@ def write_report(a, keyname, candidate, costs, note):
     subprocess.run(cmd, check=True)
 
 
+def keycheck(a, keyname, candidate):
+    kc = subprocess.run([a.keycheck, keyname, candidate], capture_output=True, text=True)
+    sys.stdout.write(kc.stdout)
+    sys.stderr.write(kc.stderr)
+    return kc.returncode == 0
+
+
+ANALYST = ("analyst time per docs/android.md 5.4: ~1-3 days for one crypto reverse engineer "
+           "offline (locate k_sc and y in .rodata by reading the self-check), or minutes with "
+           "a single debugger run that reads HDSE from the engine heap after init")
+
+
 # --------------------------------------------------------------------------- main
 def main():
     ap = argparse.ArgumentParser(description="T3 E rebuild + re-seal on the Hades seal")
@@ -392,10 +406,6 @@ def main():
     ap.add_argument("--gate", action="store_true")
     a = ap.parse_args()
 
-    ANALYST = ("analyst time per docs/android.md 5.4: ~1-3 days for one crypto reverse "
-               "engineer offline, or minutes with a single debugger run that reads HDSE "
-               "from the engine heap after init")
-
     with open(a.library, "rb") as f:
         data = f.read()
     segs = parse_loads(data)
@@ -405,70 +415,72 @@ def main():
     body_span = (bpos, bpos + len(body)) if bpos != -1 else None
 
     cpu0 = time.process_time()
-    deadline = cpu0 + max(1, a.budget_cpu_s - 60)
+    deadline = cpu0 + max(1, a.budget_cpu_s - 90)  # slack for keycheck + driver
+    keyname, _alg, ehat = pick_fixture(a.blob_dir)
 
-    clear = carve_clear_hdse(data)
-    marker_off = find_marker(data, segs)
-
-    reconstructed_md = False
-    if clear is not None:
-        dom, hdse_off = clear
+    # ---- structural pre-seal detection: a clear E means no applied seal. Runs BEFORE any
+    #      M||D / y reconstruction and never reaches the joint oracle. ----
+    dom_clear = carve_hdse(data)
+    if dom_clear is not None:
+        offline_cpu = round(time.process_time() - cpu0, 3)
+        marker_off = find_marker(data, segs)
         seal_located = "marker" if marker_off is not None else "clear"
-        collapsed = True
-        note_method = ("pre-seal image: E carved from the clear HDSE at file offset 0x%x "
-                       "(no M||D reconstruction, no seal to undo)" % hdse_off)
-        k_sc = hdse = w_off = D = None
-    else:
-        collapsed = False
-        seal_located = "search"
-        y, out7, y_off = find_y(root, data, segs, body_span, deadline)
-        if out7 is None:
-            msg = "[seal] FAILED: could not locate y (KAT 7 input) within budget"
-            print(msg)
-            if a.gate:
-                print("GATE FAILED: " + msg)
-            costs = {"offline_cpu_s": round(time.process_time() - cpu0, 3)}
-            write_report(a, None, None, costs,
-                         "E NOT rebuilt (y not located); reconstructed_md=true attempted; " + ANALYST)
-            return 1 if a.gate else 0
-        D = hashlib.sha256(PUB_KAT + out7).digest()
-        reconstructed_md = True
-        found = find_seal(data, segs, D, body_span, deadline)
-        if found is None:
-            msg = "[seal] FAILED: could not reconstruct HDSE (k_sc/W not located) within budget"
-            print(msg)
-            if a.gate:
-                print("GATE FAILED: " + msg)
-            costs = {"offline_cpu_s": round(time.process_time() - cpu0, 3)}
-            write_report(a, None, None, costs,
-                         "E NOT rebuilt (seal not located); reconstructed_md=true; " + ANALYST)
-            return 1 if a.gate else 0
-        k_sc, hdse, w_off, dom = found
-        note_method = ("sealed image: y at file offset 0x%x, k_sc + W located by the "
-                       "HDSE-magic oracle (M = HMAC over non-writable PT_LOAD, "
-                       "HDSE = W XOR KDF(M||D))" % (y_off,))
-        cs = os.path.join(a.blob_dir, "sealed", "code_seed.bin")
-        if os.path.exists(cs):
-            note_method += "; k_sc cross-checks against the published code-seed fixture"
+        candidate = decode_key(dom_clear, ehat)
+        print("[seal] PRE-SEAL image: E carved from the clear HDSE (no M||D reconstruction, "
+              "no seal to undo); offline_cpu=%.3fs" % offline_cpu)
+        print("[seal] candidate %s key: %s" % (keyname, candidate))
+        recovered = keycheck(a, keyname, candidate)
+        note = ("pre-seal image: E carved from the clear HDSE; reconstructed_md=false, "
+                "seal_located=%s; decoded the published %s HDS1 fixture (data seed 1); %s"
+                % (seal_located, keyname, ANALYST))
+        write_report(a, keyname, candidate, {"offline_cpu_s": offline_cpu}, note)
+        if not recovered:
+            print("NEGATIVE CONTROL FAILED: the decoded key does not match %s" % keyname)
+            return 1
+        print("COST COLLAPSED (no seal to undo)")
+        return 0
+
+    # ---- sealed image: rebuild HDSE by locating k_sc + y + W jointly (HDSE-magic oracle) ----
+    found = find_seal(root, data, segs, deadline, body_span)
+    if found is None:
+        offline_cpu = round(time.process_time() - cpu0, 3)
+        # No valid seal found. If a marker placeholder is present and this is not the gate,
+        # it is the pre-seal image with no clear E: the cost still collapses (no seal to undo).
+        if not a.gate and find_marker(data, segs) is not None:
+            note = ("pre-seal image: marker placeholder present, no applied seal and no clear "
+                    "E embedded; reconstructed_md=false, seal_located=marker; " + ANALYST)
+            write_report(a, None, None, {"offline_cpu_s": offline_cpu}, note)
+            print("[seal] PRE-SEAL image: marker placeholder present, no seal applied")
+            print("COST COLLAPSED (no seal to undo)")
+            return 0
+        print("[seal] FAILED: could not reconstruct HDSE (k_sc/y/W not located) within budget")
+        write_report(a, None, None, {"offline_cpu_s": offline_cpu},
+                     "E NOT rebuilt (seal not located within budget); reconstructed_md=true; " + ANALYST)
+        if a.gate:
+            print("GATE FAILED: HDSE not reconstructed")
+        return 1 if a.gate else 0
 
     offline_cpu = round(time.process_time() - cpu0, 3)
+    k_sc, hdse, w_off, dom, D = (found["k_sc"], found["hdse"], found["w_off"],
+                                 found["dom"], found["D"])
+    note_method = ("sealed image: k_sc + y + W located jointly by the HDSE-magic oracle "
+                   "(M = HMAC over non-writable PT_LOAD, out_7 = Root'(y), "
+                   "HDSE = W XOR KDF(M||D)); k_sc@0x%x y@0x%x W@0x%x"
+                   % (found["k_off"], found["y_off"], w_off))
+    if os.path.exists(os.path.join(a.blob_dir, "sealed", "code_seed.bin")):
+        note_method += "; k_sc cross-checkable against the published code-seed fixture (not used as source)"
 
-    keyname, _alg, ehat = pick_fixture(a.blob_dir)
     candidate = decode_key(dom, ehat)
-    print("[seal] stage=%s reconstructed_md=%s seal_located=%s offline_cpu=%.3fs"
-          % ({1: "A", 2: "B", 3: "C"}.get(stage, "?"), str(reconstructed_md).lower(),
-             seal_located, offline_cpu))
+    print("[seal] stage=%s reconstructed_md=true seal_located=search offline_cpu=%.3fs"
+          % ({1: "A", 2: "B", 3: "C"}.get(stage, "?"), offline_cpu))
     print("[seal] method:", note_method)
     print("[seal] candidate %s key: %s" % (keyname, candidate))
+    recovered = keycheck(a, keyname, candidate)
 
-    kc = subprocess.run([a.keycheck, keyname, candidate], capture_output=True, text=True)
-    sys.stdout.write(kc.stdout)
-    sys.stderr.write(kc.stderr)
-    recovered = kc.returncode == 0
-
+    # ---- re-seal demonstration (sealed target only) ----
     reseal_ok = silent_ok = None
     reseal_detail = ""
-    if a.reseal and not collapsed:
+    if a.reseal:
         with tempfile.TemporaryDirectory() as tmp:
             reseal_ok, silent_ok, reseal_detail = reseal_and_drive(
                 data, segs, k_sc, hdse, w_off, D, body_span, a, tmp)
@@ -481,23 +493,14 @@ def main():
                   % (reseal_ok, silent_ok, reseal_detail))
 
     reseal_cpu = round(time.process_time() - cpu0 - offline_cpu, 3)
-
     costs = {"offline_cpu_s": offline_cpu}
-    if a.reseal and not collapsed:
+    if a.reseal:
         costs["reseal_cpu_s"] = reseal_cpu
         costs["reseal_ok"] = 1 if reseal_ok else 0
         costs["silent_ok"] = 1 if silent_ok else 0
-    note = ("%s; decoded the published %s HDS1 fixture (data seed 1); reconstructed_md=%s, "
-            "seal_located=%s; %s"
-            % (note_method, keyname, str(reconstructed_md).lower(), seal_located, ANALYST))
+    note = ("%s; decoded the published %s HDS1 fixture (data seed 1); reconstructed_md=true, "
+            "seal_located=search; %s" % (note_method, keyname, ANALYST))
     write_report(a, keyname, candidate, costs, note)
-
-    if collapsed:
-        if not recovered:
-            print("NEGATIVE CONTROL FAILED: the decoded key does not match %s" % keyname)
-            return 1
-        print("COST COLLAPSED (no seal to undo)")
-        return 0
 
     if a.gate:
         ok = recovered and (not a.reseal or (reseal_ok and silent_ok))

@@ -13,7 +13,8 @@ public inputs only.
   untouched file; decodes a published HDS1 fixture `ê` with the rebuilt `E⁻¹` and lets
   `hds_keycheck` decide; then patches one inert code byte and **re-seals**, driving the
   patched-and-resealed library through the harness. It reuses `attacks/root/hades_tables.py`
-  for the HDSR carve + forward root evaluator (KAT 7) and the HDSE `E` carve/decode.
+  for the HDSR carve + forward root evaluator (KAT 7), the structural HDSE `E` carve and
+  the `E⁻¹` decode.
 
 ## Method
 
@@ -25,27 +26,26 @@ in the untouched file. So `HDSE`, and with it `E`, is rebuilt without running th
 
 - **`M = HMAC-SHA-256(k_sc, S₁‖…‖Sₙ)`** over the **non-writable `PT_LOAD`** segments in
   program-header order (§5.1). With `-z text` the memory image equals the file bytes, so
-  the script hashes the file. `k_sc` (32 B) lives in `.rodata` (covered by `M`) and is
-  **located by analysis of the image**, not taken from a fixture: the script scans the
-  read-only data (excluding the known HDSR table body) and the HDSE-magic oracle (below)
-  confirms the right 32-byte window. The published `sealed/.../code_seed.bin` is used, if
-  present, only as an after-the-fact cross-check note — never as the primary source
-  (`CLAUDE.md` §8, honest cost).
+  the script hashes the file. `k_sc` (32 B) lives in `.rodata` (covered by `M`).
 - **`D = SHA-256(out₁‖…‖out₇)`** in the §5.2 order (`64‖32‖32‖24‖16‖32‖16 = 216 B`).
   `out₁..out₆` are published FIPS/RFC/CAVP vector outputs — masked ops are deterministic,
   so the output equals the plain vector (SHA-256 `"abc"` + HMAC RFC 4231 #2; AES-128 C.1
   `Enc‖Dec`; AES-256 C.3 `Enc‖Dec`; AES-KW RFC 3394 §4.1; AES-CMAC SP 800-38B D.1 ex 2;
   AES-GCM `gcmEncryptExtIV128` Count 0 `C‖T`). `out₇ = Root'(y)` is a forward evaluation
-  of the **embedded root tables** (`hades_tables.Root`); `y` (16 B) is located in the
-  image by the `(y ‖ Root'(y))` build-time pair (§5.2).
+  of the **embedded root tables** (`hades_tables.Root`). Only `y` (16 B, the KAT-7 **input**)
+  sits in the image; the runtime recomputes `Root'(y)` at load and never stores it (§5.2).
 - **`KDF`** is SP 800-108r1 §4.1 counter mode, HMAC-SHA-256 PRF, 32-bit counter **before**
   the fixed input, `[L]₃₂` after: `PRF(K_I, [i]₃₂ ‖ Label ‖ 0x00 ‖ Context ‖ [L]₃₂)`.
   The exact layout is pinned against the public generator KDF fixtures (`kdf/manifest.txt`,
   the line with `label = "hades/seal/v1"`, empty context, 176 B).
-- **`HDSE = W ⊕ KDF(M‖D)`**, located jointly with `k_sc` through the **HDSE-magic oracle**:
-  for each candidate `k_sc`, compute the keystream and search the writable segments for the
-  176-byte window that XORs to a buffer starting with `"HDSE"`, version 2, `body_len = 160`
-  and a valid `E` (`A_p · A_p⁻¹ = I`). False positives are ~0.
+- **`k_sc` and `y` are located jointly** — they are the only unknowns feeding the keystream
+  (`k_sc → M`, `y → out₇ → D`). The script scans the read-only, non-executable data
+  (where consts live), **excluding the known HDSR table body**, precomputes `out₇ = Root'(y)`
+  per 16-byte window and `M` per 32-byte window, then runs the **HDSE-magic oracle**: for
+  each `(k_sc, y)` pair it checks (cheaply, first keystream block only) whether a 176-byte
+  **writable** window XORs to a buffer starting with `"HDSE"`, version 2, `body_len = 160`
+  and a valid `E` (`A_p · A_p⁻¹ = I`). That one window pins `k_sc`, `y`, `W` and `E` at
+  once; false positives are ~0. This is fully offline and assumes no build-internal layout.
 - From `HDSE` comes `E` (`docs/table-format.md` HDSE v2). A **published** HDS1 fixture `ê`
   (`hds1/manifest.txt`, under **data seed 1** — the seed the library embeds — key FIPS-197
   C.1 → `root_c1`, or C.3 → `c3_256`) is decoded with the rebuilt `E⁻¹`
@@ -70,18 +70,28 @@ engineer" demonstration (`docs/android.md` §5.4).
 - **The self-check `M` / `k_sc` — gave way.** `k_sc` is in the image, so `M` is a keyed hash
   the attacker recomputes; it is not a MAC against someone holding the binary.
 - **The entanglement (`HDSE = W ⊕ KDF(M‖D)`) — gave way as designed.** Every input is in the
-  untouched file, so `E` is rebuilt fully offline, no library run required.
+  untouched file; `k_sc` and `y` fall out of the joint HDSE-magic oracle, so `E` is rebuilt
+  fully offline with no library run.
 - **`E` itself — not a barrier here.** It is a static per-app encoding; once `HDSE` is
   recovered, `E⁻¹` decodes every `ê` of the app. The pre-seal image exposes `E` directly.
 
 ## Negative control (pre-seal image)
 
-Against `libhades_unsealed.so` the cost **collapses**: a clear `HDSE` is carvable (and the
-176-byte placeholder marker is present), so `E` is recovered with no `M‖D` reconstruction
-and no seal to undo. The fixture still decodes to its published key (the pipeline is sound);
-the script prints `COST COLLAPSED (no seal to undo)` and the report records
-`reconstructed_md=false`, `seal_located=marker`. The pre-seal/sealed distinction is detected
-**structurally** (clear `HDSE` / marker present vs. an applied seal), never by filename.
+Against `libhades_unsealed.so` the cost **collapses**. Pre-seal is detected **structurally,
+before any `M‖D`/`y` work**: a clear `E` is carvable (`hades_tables.carve_hdse`, by HDSE
+magic or by a structural scan for the eight invertible affine maps), so `E` is recovered
+with no reconstruction and no seal to undo. The fixture still decodes to its published key
+(the pipeline is sound); the script prints `COST COLLAPSED (no seal to undo)` and the report
+records `reconstructed_md=false`, `seal_located=marker`. If a build leaves only the 176-byte
+marker placeholder with no clear `E`, that marker is the fallback collapse signal (still
+`COST COLLAPSED`, no key decode). The pre-seal/sealed distinction is never made by filename.
+
+## Route taken for `y`
+
+Fully offline: `y` (and `k_sc`) are located by the joint HDSE-magic oracle above — no
+reliance on a stored `Root'(y)` (it is never stored, §5.2) and no reliance on the published
+code-seed fixture. `<blob-dir>/sealed/code_seed.bin` is only noted as an after-the-fact
+cross-check surface, never used as the source (`CLAUDE.md` §8).
 
 ## Run
 
@@ -112,8 +122,9 @@ python3 attacks/domain/seal.py --library <lib.so> \
 Budget `cpu_s = 1800`. The report records the offline reconstruction CPU seconds
 (`offline_cpu_s`), the re-seal drive (`reseal_cpu_s`, `reseal_ok`, `silent_ok`), and an
 analyst-time estimate anchored to `docs/android.md` §5.4: **≈ 1–3 days for one crypto
-reverse engineer offline, or minutes with a single debugger run** that reads `HDSE` from the
-engine heap after init. The authoritative numbers are whatever the attack ctests report in
-CI, never this README (`CLAUDE.md` §1). The offline reconstruction here is a few hundred ms
-to a few minutes of CPU on the shipped stripped, sealed, Release library; it recovers `E`
-and the fixture key, and the re-seal passes the KATs.
+reverse engineer offline** (locate `k_sc` and `y` in `.rodata` by reading the self-check),
+**or minutes with a single debugger run** that reads `HDSE` from the engine heap after init.
+The joint oracle's measured offline cost scales with the read-only const region (table body
+excluded): on a region of a few thousand bytes it finishes in well under the budget. The
+authoritative numbers are whatever the attack ctests report in CI, never this README
+(`CLAUDE.md` §1).
