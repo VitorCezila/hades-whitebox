@@ -53,8 +53,10 @@ in the untouched file. So `HDSE`, and with it `E`, is rebuilt without running th
 
 ### 2. Re-seal (defeat the integrity check)
 
-Copy the target, flip one **inert** byte (inter-function padding in an executable segment:
-never executed, so `D` is unchanged, but covered by `M`), recompute `M'` over the patched
+Copy the target, flip one **inert** byte (a byte inside an alignment/tail **padding run**
+in any non-writable `PT_LOAD` segment — dead space, so `D` is unchanged, but covered by
+`M`; the HDSR table body, `k_sc` and `y` are excluded, since flipping those would change
+`M`'s key or `D`), recompute `M'` over the patched
 non-writable segments, set `W' = HDSE ⊕ KDF(M'‖D)`, overwrite the 176 seal bytes →
 `libhades_resealed.so`. Then drive it: `hades_driver libhades_resealed.so --script …` +
 `harness_selftest check …` must print `HARNESS OK`. The same patch **without** re-sealing

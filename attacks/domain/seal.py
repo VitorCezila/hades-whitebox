@@ -296,22 +296,36 @@ def decode_key(dom, ehat):
 
 
 # --------------------------------------------------------------------------- re-seal
-def pick_inert_byte(data, segs, body_span):
-    """A padding byte between functions in an executable segment: NOT on any KAT path
-    (so D is unchanged), but covered by M (so re-sealing is required). Returns a file
-    offset, or None. Looks for a run of >= 16 identical fill bytes (0x00 or 0xCC)."""
-    for s in segs:
-        if s.writable or not s.executable:
-            continue
-        a, b = s.off, s.off + s.filesz
-        for fill in (0x00, 0xCC):
-            p = data.find(bytes([fill]) * 16, a, b)
-            if p != -1:
-                off = p + 8
-                if body_span and body_span[0] <= off < body_span[1]:
-                    continue
-                return off
-    return None
+def pick_inert_byte(data, segs, excludes, minrun=16):
+    """A functionally INERT byte inside a non-writable PT_LOAD segment: covered by M (so
+    flipping it changes M -> patched-not-resealed goes silent), but on no KAT path and not
+    touched by the driver ops (so after W' = HDSE XOR KDF(M'||D) the resealed copy still
+    runs). A run of >= minrun identical bytes is alignment/tail padding -- dead space; a
+    long zero-run in particular cannot be k_sc, y, E_st, a KAT e^ or a live code byte (all
+    high-entropy or executed). `excludes` are (start,end) file spans to avoid (the HDSR
+    table body, used by KAT 7 and the driver's KW unwrap; k_sc, the HMAC key; y, the KAT-7
+    input -- flipping any of these would change M's key or D). Returns (offset, seg) or
+    (None, None). Pass 1 prefers zero padding; pass 2 accepts any repeated-byte run."""
+    def excluded(pos):
+        return any(e0 <= pos < e1 for e0, e1 in excludes if e0 is not None)
+    for only_zero in (True, False):
+        for s in segs:
+            if s.writable:
+                continue
+            a, b = s.off, s.off + s.filesz
+            o = a
+            while o < b:
+                c = data[o]
+                j = o
+                while j < b and data[j] == c:
+                    j += 1
+                if (not only_zero or c == 0) and (j - o) >= minrun:
+                    mid = o + (j - o) // 2
+                    for pos in sorted(range(o, j), key=lambda x: abs(x - mid)):
+                        if not excluded(pos):
+                            return pos, s
+                o = j
+    return None, None
 
 
 def run_capture(argv, out_path):
@@ -319,15 +333,17 @@ def run_capture(argv, out_path):
         return subprocess.run(argv, stdout=f, stderr=subprocess.DEVNULL).returncode
 
 
-def reseal_and_drive(data, segs, k_sc, hdse, w_off, D, body_span, a, tmp):
+def reseal_and_drive(data, segs, k_sc, hdse, w_off, D, body_span, k_off, y_off, a, tmp):
     """Build libhades_resealed.so (patched + W recomputed) and libhades_patched.so
     (patched, not resealed), drive both and return (reseal_ok, silent_ok, detail)."""
-    inert = pick_inert_byte(data, segs, body_span)
+    excludes = [body_span, (k_off, k_off + 32), (y_off, y_off + 16), (w_off, w_off + SEAL_LEN)]
+    inert, seg = pick_inert_byte(data, segs, excludes)
     if inert is None:
-        return False, False, "no inert padding byte found in an executable segment"
+        return False, False, "no inert padding run found in a non-writable segment"
+    seg_kind = ("R-X" if seg.executable else "R--")
 
     patched = bytearray(data)
-    patched[inert] ^= 0xFF  # flip a never-executed padding byte -> M changes, D does not
+    patched[inert] ^= 0xFF  # flip an inert padding byte -> M changes, D does not
     patched_path = os.path.join(tmp, "libhades_patched.so")
     with open(patched_path, "wb") as f:
         f.write(patched)
@@ -357,7 +373,7 @@ def reseal_and_drive(data, segs, k_sc, hdse, w_off, D, body_span, a, tmp):
                             capture_output=True, text=True)
         sys.stdout.write(c2.stdout)
         silent_ok = "SILENT OK" in c2.stdout
-        detail = "inert byte at file offset 0x%x" % inert
+        detail = "inert padding byte at file offset 0x%x (%s segment)" % (inert, seg_kind)
     except OSError as e:
         detail = "driver/harness unavailable: %s" % e
     return reseal_ok, silent_ok, detail
@@ -482,7 +498,8 @@ def main():
     if a.reseal:
         with tempfile.TemporaryDirectory() as tmp:
             reseal_ok, silent_ok, reseal_detail = reseal_and_drive(
-                data, segs, k_sc, hdse, w_off, D, body_span, a, tmp)
+                data, segs, k_sc, hdse, w_off, D, body_span,
+                found["k_off"], found["y_off"], a, tmp)
         if reseal_ok and silent_ok:
             print("[seal] RESEAL OK: libhades_resealed.so passes its KATs (HARNESS OK) after a "
                   "code patch; the same patch without re-sealing is silent (SILENT OK) [%s]"
