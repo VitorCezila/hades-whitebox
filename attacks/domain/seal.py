@@ -296,35 +296,129 @@ def decode_key(dom, ehat):
 
 
 # --------------------------------------------------------------------------- re-seal
+def _elf_fields(data):
+    """(is64, end, phoff, phentsize, phnum, shoff, shentsize, shnum, ehsize)."""
+    is64 = data[4] == 2
+    end = "<" if data[5] == 1 else ">"
+    if is64:
+        phoff = struct.unpack_from(end + "Q", data, 0x20)[0]
+        shoff = struct.unpack_from(end + "Q", data, 0x28)[0]
+        ehsize = struct.unpack_from(end + "H", data, 0x34)[0]
+        phentsize = struct.unpack_from(end + "H", data, 0x36)[0]
+        phnum = struct.unpack_from(end + "H", data, 0x38)[0]
+        shentsize = struct.unpack_from(end + "H", data, 0x3A)[0]
+        shnum = struct.unpack_from(end + "H", data, 0x3C)[0]
+    else:
+        phoff = struct.unpack_from(end + "I", data, 0x1C)[0]
+        shoff = struct.unpack_from(end + "I", data, 0x20)[0]
+        ehsize = struct.unpack_from(end + "H", data, 0x28)[0]
+        phentsize = struct.unpack_from(end + "H", data, 0x2A)[0]
+        phnum = struct.unpack_from(end + "H", data, 0x2C)[0]
+        shentsize = struct.unpack_from(end + "H", data, 0x2E)[0]
+        shnum = struct.unpack_from(end + "H", data, 0x30)[0]
+    return is64, end, phoff, phentsize, phnum, shoff, shentsize, shnum, ehsize
+
+
+def _structural_spans(data):
+    """File spans the loader/ELF structure owns: the ELF header, the program-header table
+    and the section-header table. A patch here corrupts the image (dlopen/init fails), so
+    they are never valid inert bytes."""
+    is64, _e, phoff, phes, phn, shoff, shes, shn, ehsize = _elf_fields(data)
+    spans = [(0, ehsize or (64 if is64 else 52))]
+    if phoff and phn:
+        spans.append((phoff, phoff + phn * phes))
+    if shoff and shn:
+        spans.append((shoff, shoff + shn * shes))
+    return spans
+
+
+def _section_file_spans(data):
+    """[sh_offset, sh_offset+sh_size) of every file-backed section (sh_type != SHT_NULL,
+    != SHT_NOBITS). Used to find inter-section alignment gaps = guaranteed dead space."""
+    is64, end, _po, _pe, _pn, shoff, shes, shn, _eh = _elf_fields(data)
+    out = []
+    if not (shoff and shn):
+        return out
+    for i in range(shn):
+        b = shoff + i * shes
+        if b + shes > len(data):
+            break
+        sh_type = struct.unpack_from(end + "I", data, b + 4)[0]
+        if is64:
+            sh_off = struct.unpack_from(end + "Q", data, b + 24)[0]
+            sh_size = struct.unpack_from(end + "Q", data, b + 32)[0]
+        else:
+            sh_off = struct.unpack_from(end + "I", data, b + 16)[0]
+            sh_size = struct.unpack_from(end + "I", data, b + 20)[0]
+        if sh_type not in (0, 8) and sh_size > 0:  # SHT_NULL, SHT_NOBITS
+            out.append((sh_off, sh_off + sh_size))
+    return out
+
+
 def pick_inert_byte(data, segs, excludes, minrun=16):
     """A functionally INERT byte inside a non-writable PT_LOAD segment: covered by M (so
-    flipping it changes M -> patched-not-resealed goes silent), but on no KAT path and not
-    touched by the driver ops (so after W' = HDSE XOR KDF(M'||D) the resealed copy still
-    runs). A run of >= minrun identical bytes is alignment/tail padding -- dead space; a
-    long zero-run in particular cannot be k_sc, y, E_st, a KAT e^ or a live code byte (all
-    high-entropy or executed). `excludes` are (start,end) file spans to avoid (the HDSR
-    table body, used by KAT 7 and the driver's KW unwrap; k_sc, the HMAC key; y, the KAT-7
-    input -- flipping any of these would change M's key or D). Returns (offset, seg) or
-    (None, None). Pass 1 prefers zero padding; pass 2 accepts any repeated-byte run."""
+    flipping it changes M -> patched-not-resealed still LOADS but unmasks a garbage E =
+    silent), yet on no KAT path and not read by the driver ops (so after
+    W' = HDSE XOR KDF(M'||D) the resealed copy still runs). `excludes` are spans to avoid
+    (HDSR table body -- KAT 7 + KW unwrap; k_sc -- the HMAC key; y -- the KAT-7 input; W).
+    ELF structural regions (header, program-header table, section-header table) are excluded
+    too: a patch there corrupts the image and dlopen/init fails before any output. Returns
+    (offset, seg) or (None, None).
+
+    Pass 0 (preferred): an inter-section ALIGNMENT GAP -- bytes between two consecutive
+    file-backed sections, inside a non-writable segment -- which nothing references. Pass 1
+    (fallback, if section headers are stripped): a zero-run of >= minrun bytes past the first
+    page, outside every excluded/structural span."""
+    exc = [e for e in excludes if e and e[0] is not None] + _structural_spans(data)
+
     def excluded(pos):
-        return any(e0 <= pos < e1 for e0, e1 in excludes if e0 is not None)
-    for only_zero in (True, False):
-        for s in segs:
-            if s.writable:
-                continue
-            a, b = s.off, s.off + s.filesz
-            o = a
-            while o < b:
-                c = data[o]
-                j = o
-                while j < b and data[j] == c:
-                    j += 1
-                if (not only_zero or c == 0) and (j - o) >= minrun:
-                    mid = o + (j - o) // 2
-                    for pos in sorted(range(o, j), key=lambda x: abs(x - mid)):
-                        if not excluded(pos):
-                            return pos, s
-                o = j
+        return any(e0 <= pos < e1 for e0, e1 in exc)
+
+    nonwrite = [(s.off, s.off + s.filesz, s) for s in segs if not s.writable]
+
+    def seg_of(pos):
+        for a, b, s in nonwrite:
+            if a <= pos < b:
+                return s
+        return None
+
+    # Pass 0: inter-section alignment gaps (true dead space), preferring zero fill.
+    secs = sorted(_section_file_spans(data))
+    gaps = []
+    prev_end = 0
+    for off, e in secs:
+        if off > prev_end:
+            gaps.append((prev_end, off))
+        prev_end = max(prev_end, e)
+    for want_zero in (True, False):
+        for g0, g1 in gaps:
+            mid = (g0 + g1) // 2
+            for pos in sorted(range(g0, g1), key=lambda x: abs(x - mid)):
+                s = seg_of(pos)
+                if s is None or excluded(pos):
+                    continue
+                if want_zero and data[pos] != 0:
+                    continue
+                return pos, s
+
+    # Pass 1: zero-run fallback, past the first page, outside all excluded spans.
+    page = 0x1000
+    for s in segs:
+        if s.writable:
+            continue
+        a, b = s.off, s.off + s.filesz
+        o = a
+        while o < b:
+            c = data[o]
+            j = o
+            while j < b and data[j] == c:
+                j += 1
+            if c == 0 and (j - o) >= minrun:
+                mid = o + (j - o) // 2
+                for pos in sorted(range(o, j), key=lambda x: abs(x - mid)):
+                    if pos >= page and not excluded(pos):
+                        return pos, s
+            o = j
     return None, None
 
 
