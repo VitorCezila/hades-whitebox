@@ -43,9 +43,11 @@ Two checked results (never self-reported):
       silent (SILENT OK): the seal is obfuscation of the integrity check, not a MAC against
       a reverse engineer (docs/android.md 5.4).
 
-Negative control (pre-seal image): E is carvable from the clear HDSE directly, so the cost
-COLLAPSES -- no M||D reconstruction and no seal to undo. Detected structurally (clear E
-carvable / marker placeholder present) BEFORE any reconstruction; never via find-y.
+Negative control (pre-seal image): the 176-B marker placeholder is still present (no seal
+applied), so the cost COLLAPSES -- the seal slot is located trivially by the marker, with no
+keystream to derive. The app E is NOT recoverable there (E_st, the self-test domain embedded
+in clear in both images, is a decoy and is never used; W is absent), so no key is recovered;
+the collapse is purely in slot location. Detected by the marker BEFORE any oracle/decode.
 
 Which layer gives way: the seal W sits in a writable segment, outside M; k_sc and y sit in
 the image; every input of M and D is in the untouched file. So E is rebuilt offline and the
@@ -63,7 +65,7 @@ import tempfile
 import time
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "root"))
-from hades_tables import Root, Domain, carve_hdsr, carve_hdse  # noqa: E402
+from hades_tables import Root, Domain, carve_hdsr  # noqa: E402
 
 # --------------------------------------------------------------------------- KATs (D)
 # out_1..out_6 are PUBLISHED vector outputs, in the docs/android.md 5.2 order and layout
@@ -196,14 +198,20 @@ def valid_hdse(buf):
 
 
 def find_marker(data, segs):
-    """The 176-B placeholder in a writable segment: 32 nonzero marker bytes + 144 zeros
-    (docs/android.md 5.3). Structural signal of 'no applied seal'. Returns offset or None."""
+    """The 176-B seal placeholder in a writable segment: a high-entropy 32-byte marker
+    (DRBG output, docs/android.md 5.3) followed by 144 zero bytes. Its presence is the
+    structural signal of 'no applied seal' (the sealer overwrites it with W, so a sealed
+    file has none left). The entropy test rejects coincidental zero-adjacent .data, so the
+    sealed target is never mistaken for pre-seal. Returns the offset or None."""
+    zeros = b"\x00" * 144
     for a, b in _spans(segs, want_writable=True):
         o = a
         while o + SEAL_LEN <= b:
-            if data[o] != 0 and data[o + 32:o + SEAL_LEN] == b"\x00" * 144 \
-                    and any(data[o:o + 32]):
-                return o
+            if data[o + 32:o + SEAL_LEN] == zeros:
+                prefix = data[o:o + 32]
+                if prefix[31] != 0 and sum(1 for c in prefix if c) >= 24 \
+                        and len(set(prefix)) >= 16:
+                    return o
             o += 1
     return None
 
@@ -416,43 +424,34 @@ def main():
 
     cpu0 = time.process_time()
     deadline = cpu0 + max(1, a.budget_cpu_s - 90)  # slack for keycheck + driver
-    keyname, _alg, ehat = pick_fixture(a.blob_dir)
 
-    # ---- structural pre-seal detection: a clear E means no applied seal. Runs BEFORE any
-    #      M||D / y reconstruction and never reaches the joint oracle. ----
-    dom_clear = carve_hdse(data)
-    if dom_clear is not None:
+    # ---- Branch on the marker FIRST (docs/attacks.md 7 row 4.6, coordinator). ----
+    # The 176-B marker placeholder is present ONLY in the pre-seal image; the sealer
+    # overwrites it with W, so a sealed file has none. No clear app E is ever carved: the
+    # self-test domain E_st sits in clear in BOTH images (docs/android.md 5.2) and is a
+    # decoy -- it is NOT the app E and must never be used.
+    marker_off = find_marker(data, segs)
+    if marker_off is not None:
         offline_cpu = round(time.process_time() - cpu0, 3)
-        marker_off = find_marker(data, segs)
-        seal_located = "marker" if marker_off is not None else "clear"
-        candidate = decode_key(dom_clear, ehat)
-        print("[seal] PRE-SEAL image: E carved from the clear HDSE (no M||D reconstruction, "
-              "no seal to undo); offline_cpu=%.3fs" % offline_cpu)
-        print("[seal] candidate %s key: %s" % (keyname, candidate))
-        recovered = keycheck(a, keyname, candidate)
-        note = ("pre-seal image: E carved from the clear HDSE; reconstructed_md=false, "
-                "seal_located=%s; decoded the published %s HDS1 fixture (data seed 1); %s"
-                % (seal_located, keyname, ANALYST))
-        write_report(a, keyname, candidate, {"offline_cpu_s": offline_cpu}, note)
-        if not recovered:
-            print("NEGATIVE CONTROL FAILED: the decoded key does not match %s" % keyname)
-            return 1
+        note = ("pre-seal image: the 176-B marker placeholder is still present at file "
+                "offset 0x%x, so NO seal is applied -- the seal SLOT is located trivially "
+                "by the marker, unlike the sealed target where the marker is gone and the "
+                "slot + keystream KDF(M||D) must be derived. The app E is NOT recoverable "
+                "here: E_st (the self-test domain) is a decoy, and W (= HDSE XOR KDF) is "
+                "absent, so no key is recovered -- the collapse is in SLOT LOCATION, not key "
+                "recovery. reconstructed_md=false, seal_located=marker; %s" % (marker_off, ANALYST))
+        write_report(a, None, None, {"offline_cpu_s": offline_cpu}, note)
+        print("[seal] PRE-SEAL image: marker placeholder at 0x%x; no applied seal; app E not "
+              "recoverable (E_st is a decoy, W absent); offline_cpu=%.3fs"
+              % (marker_off, offline_cpu))
         print("COST COLLAPSED (no seal to undo)")
         return 0
 
-    # ---- sealed image: rebuild HDSE by locating k_sc + y + W jointly (HDSE-magic oracle) ----
+    # ---- Sealed target: recover the app E ONLY via the joint HDSE-magic oracle over the
+    #      writable sealed W (never by carving a clear E). ----
     found = find_seal(root, data, segs, deadline, body_span)
+    offline_cpu = round(time.process_time() - cpu0, 3)
     if found is None:
-        offline_cpu = round(time.process_time() - cpu0, 3)
-        # No valid seal found. If a marker placeholder is present and this is not the gate,
-        # it is the pre-seal image with no clear E: the cost still collapses (no seal to undo).
-        if not a.gate and find_marker(data, segs) is not None:
-            note = ("pre-seal image: marker placeholder present, no applied seal and no clear "
-                    "E embedded; reconstructed_md=false, seal_located=marker; " + ANALYST)
-            write_report(a, None, None, {"offline_cpu_s": offline_cpu}, note)
-            print("[seal] PRE-SEAL image: marker placeholder present, no seal applied")
-            print("COST COLLAPSED (no seal to undo)")
-            return 0
         print("[seal] FAILED: could not reconstruct HDSE (k_sc/y/W not located) within budget")
         write_report(a, None, None, {"offline_cpu_s": offline_cpu},
                      "E NOT rebuilt (seal not located within budget); reconstructed_md=true; " + ANALYST)
@@ -460,16 +459,16 @@ def main():
             print("GATE FAILED: HDSE not reconstructed")
         return 1 if a.gate else 0
 
-    offline_cpu = round(time.process_time() - cpu0, 3)
     k_sc, hdse, w_off, dom, D = (found["k_sc"], found["hdse"], found["w_off"],
                                  found["dom"], found["D"])
-    note_method = ("sealed image: k_sc + y + W located jointly by the HDSE-magic oracle "
-                   "(M = HMAC over non-writable PT_LOAD, out_7 = Root'(y), "
+    note_method = ("sealed image: k_sc + y + W located jointly by the HDSE-magic oracle over "
+                   "the writable segment (M = HMAC over non-writable PT_LOAD, out_7 = Root'(y), "
                    "HDSE = W XOR KDF(M||D)); k_sc@0x%x y@0x%x W@0x%x"
                    % (found["k_off"], found["y_off"], w_off))
     if os.path.exists(os.path.join(a.blob_dir, "sealed", "code_seed.bin")):
         note_method += "; k_sc cross-checkable against the published code-seed fixture (not used as source)"
 
+    keyname, _alg, ehat = pick_fixture(a.blob_dir)
     candidate = decode_key(dom, ehat)
     print("[seal] stage=%s reconstructed_md=true seal_located=search offline_cpu=%.3fs"
           % ({1: "A", 2: "B", 3: "C"}.get(stage, "?"), offline_cpu))

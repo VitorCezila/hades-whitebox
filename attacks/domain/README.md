@@ -77,14 +77,22 @@ engineer" demonstration (`docs/android.md` §5.4).
 
 ## Negative control (pre-seal image)
 
-Against `libhades_unsealed.so` the cost **collapses**. Pre-seal is detected **structurally,
-before any `M‖D`/`y` work**: a clear `E` is carvable (`hades_tables.carve_hdse`, by HDSE
-magic or by a structural scan for the eight invertible affine maps), so `E` is recovered
-with no reconstruction and no seal to undo. The fixture still decodes to its published key
-(the pipeline is sound); the script prints `COST COLLAPSED (no seal to undo)` and the report
-records `reconstructed_md=false`, `seal_located=marker`. If a build leaves only the 176-byte
-marker placeholder with no clear `E`, that marker is the fallback collapse signal (still
-`COST COLLAPSED`, no key decode). The pre-seal/sealed distinction is never made by filename.
+Against `libhades_unsealed.so` the cost **collapses — in seal-slot location, not key recovery**.
+Pre-seal is detected **structurally, before any oracle or decode**, by the 176-byte marker
+placeholder (a high-entropy 32-byte marker + 144 zero bytes) that is present only before the
+sealer runs; the sealer overwrites it with `W`, so a sealed file has none. Finding it means
+the seal slot is located trivially, with no keystream `KDF(M‖D)` to derive — unlike the
+sealed target, where the marker is gone and the slot plus keystream must be reconstructed.
+
+The app `E` is **not recoverable** from the pre-seal image, and the control does **not**
+decode a key: the only clear domain encoding embedded in both images is `E_st`, the self-test
+domain (`docs/android.md` §5.2), which is a **decoy** ≠ the app `E` and is never used; the
+app `E` exists only as the sealed `W = HDSE ⊕ KDF`, which the pre-seal image does not carry.
+The script prints exactly `COST COLLAPSED (no seal to undo)` and records
+`reconstructed_md=false`, `seal_located=marker`. The decode + `hds_keycheck` proof lives
+entirely in the sealed gate. The pre-seal/sealed distinction is never made by filename. An
+entropy test on the marker prefix keeps the sealed target (random `W`, nonzero tail) from
+ever being mistaken for pre-seal.
 
 ## Route taken for `y`
 
