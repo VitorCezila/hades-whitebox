@@ -380,5 +380,4 @@ set_tests_properties(hds1_forge_negctl_noracle PROPERTIES
 # full tag. Validates the distinguisher in CI without a tracer; the live break is the gate above.
 add_test(NAME hds1_forge_selftest COMMAND ${PYTHON3} ${_forge} --self-test)
 set_tests_properties(hds1_forge_selftest PROPERTIES
-  PASS_REGULAR_EXPRESSION "recovered T == truth: True"
-  FAIL_REGULAR_EXPRESSION "recovered T == truth: False|yield a full tag: True")
+  FAIL_REGULAR_EXPRESSION "yields T: False|fails on the shares-only trace: False")

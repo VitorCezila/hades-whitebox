@@ -41,23 +41,29 @@ The forgery (what success means)
      under k0 and let harness_selftest verify the GCM output against the reference GCM under the
      PUBLIC C.1 key (an "ENC <key> <aad> <pt>" expect line). The engine never hands over bytes.
 
-How the oracle extracts T from the trace (recover_tag)
-  The combine is 16 unmasked bytes combine[i] = T[i] XOR Z_j[i], with Z_j the chosen tag of
-  query j (random, distinct per query) and T fixed (the header/e-hat are fixed). Capture
-  m = --queries live imports, one per Z_j, and address-index each trace by (INS_ADDRESS,
-  occurrence-from-EOF, byte) exactly as the 4.5 DCA does (the import is control-flow oblivious,
-  so the keys align; occurrences counted from EOF so only the trace TAIL -- where the verify
-  sits -- need be parsed). A sample column is the SAME operand byte across all m traces. The
-  combine column for position i satisfies  column[j] XOR Z_j[i] = T[i]  CONSTANT over all j,
-  while every masked share column (t0, t1, t0 XOR Z_j) is random per trace and is constant after
-  XOR-with-Z only by chance (256^-(m-1)). So T[i] is the value v for which some column is
-  constant after XOR with Z_.[i]; with m distinct Z bytes a false column is ~256^-(m-1). This is
-  a signed-value DCA over the published fold, not a key search. Two queries already suffice (the
-  task's "diff two blobs" method: the column that changes by exactly Z0 XOR Z1 is the combine);
-  m >= 4 makes the automated location certain. A debugger needs ONE observation (read the
-  16-byte combine at the fold); the extra traces only disambiguate which bytes are the combine
-  in a raw instruction trace, so the reported query count is the trace cost, not the oracle's
-  information cost.
+How T is extracted from the trace (candidate_tags) -- CORRECTED MODEL (step 4.7)
+  key-domain.md section 9.2 says a debugger learns T XOR T_blob at the fold. That is a REGISTER
+  read: the unmasked fold (t0 XOR T_blob) XOR t1 = T XOR T_blob is computed and OR-reduced in
+  registers/SIMD and is NEVER written to memory byte-addressably, so TracerGrind's [M] DATA channel
+  (memory accesses only) cannot see it. The first attempt looked for that memory value and failed
+  (it locked onto the tag ECHO, the submitted T_blob loaded for the compare, whose only constant is
+  0 -> recovered tag all-zero, import rejected).
+  What the [M] trace DOES carry at the tag compare: the tag echo (column[j] = Z_j[i]) and the TWO
+  Boolean shares t0, t1 of the masked AES-CMAC tag, loaded/stored as the masked compare runs.
+  Within one trace t0 XOR t1 = T; across traces T is invariant while each share is fresh-random. So
+  T is recovered by RECOMBINING the shares: capture m = --queries live imports (chosen tags Z_j),
+  address-index each trace by (INS_ADDRESS, occurrence-from-EOF, byte) as the 4.5 DCA does (the
+  import is control-flow oblivious, so keys align; only the TAIL need be parsed), and find the PAIR
+  of memory buffers whose per-byte values XOR to a CONSTANT across all m traces (both varying per
+  trace, neither an echo). That per-byte constant, in buffer order, is T -- zero tag bytes included.
+  The 16-byte shares appear as buffer groups (one 16-byte SIMD record, or one instruction visited
+  16 times in a byte loop); the extractor pairs buffer groups by matching (occurrence, byte)
+  coordinate. Masking lets several masked states share a per-invocation mask and give a spurious
+  constant XOR, so candidate_tags returns a ranked list (share pairs nearest the compare first,
+  each forward and reversed) and the LIVE import picks the true T (it alone imports). A debugger
+  needs ONE observation (read t0 and t1, or T XOR T_blob, in registers at the fold); the queries
+  only disambiguate the trace columns, so the reported query count is the trace cost, not the
+  oracle's information cost.
 
 Authoritative numbers come from CI (the ctests in attacks/CMakeLists.txt). The extraction math
 is validated here against a synthetic trace (--self-test). No security claim is made (CLAUDE.md
@@ -137,14 +143,16 @@ def _parse_m(line):
 
 
 def _index_trace(lines, seg_maxlen, seg_cap):
-    """ADDRESS-INDEXED trace keyed by (INS_ADDRESS, occurrence, byte). `lines` is fed REVERSED
-    (EOF first), so occurrences count from the end: the k-th-from-last access by an instruction is
-    the same operation in every trace (the import is control-flow oblivious), so only the TAIL is
-    parsed and the keys still align. DATA value bytes only (the combine is a stored/loaded value);
-    records longer than seg_maxlen are dropped, parsing stops at seg_cap samples."""
+    """ADDRESS-INDEXED trace keyed by (INS_ADDRESS, occurrence, byte), fed REVERSED (EOF first) so
+    occurrences count from the end and only the TAIL is parsed (the import is control-flow
+    oblivious, so the keys align across traces). Returns (samples, recency, total): recency[key] is
+    the global [M]-record index from EOF (0 = the very last access), so the verify window is the
+    records with the SMALLEST recency -- the tag compare sits at the end of the import."""
     occ = {}
     samples = {}
+    recency = {}
     total = 0
+    g = 0
     for line in lines:
         if line[:3] != "[M]":
             continue
@@ -163,13 +171,17 @@ def _index_trace(lines, seg_maxlen, seg_cap):
         occ[ins] = k + 1
         for b in range(ln):
             try:
-                samples[(ins, k, b)] = int(data[2 * b:2 * b + 2], 16)
-                total += 1
+                val = int(data[2 * b:2 * b + 2], 16)
             except ValueError:
                 break
+            key = (ins, k, b)
+            samples[key] = val
+            recency[key] = g
+            total += 1
+        g += 1
         if seg_cap and total >= seg_cap:
             break
-    return samples, total
+    return samples, recency, total
 
 
 def _read_tail(path, tail_bytes):
@@ -194,15 +206,34 @@ def _align(dicts):
 
 # -------------------------------------------------------------------- extraction
 def recover_tag(vecs, zblobs, min_distinct):
-    """Recover the 16-byte tag T from aligned trace columns. combine[i] = T[i] XOR Z_j[i], so the
-    true column for position i is CONSTANT after XOR with Z_.[i]; T[i] is that constant. Returns
-    (T_bytes_or_None, per_position_support_Counters)."""
+    """Recover the 16-byte tag T from aligned trace columns.
+
+    A column is a candidate for position i when column[j] XOR Z_j[i] is CONSTANT over all j. TWO
+    column types satisfy that (and the plain generalised two-blob diff cannot tell them apart,
+    because echo and fold share the same difference Z_a XOR Z_b):
+
+      * the tag-echo: the submitted tag byte itself, loaded/stored for the compare, column[j] =
+        Z_j[i], so the constant is 0 for EVERY position -- and there are many such columns;
+      * the genuine fold combine[i] = T[i] XOR Z_j[i], whose constant is T[i].
+
+    The positive discriminator is the VALUE of the constant, not its frequency: the echo is always
+    0, the fold is T[i]. So per position, prefer a NONZERO constant (the fold) over 0 (the echo).
+    When T[i] == 0 the fold's constant is also 0 and coincides with the echo -- but then 0 is the
+    right answer anyway, so taking 0 when no nonzero candidate exists is correct. A random/noise
+    column produces a nonzero constant only with probability 256^-(m-1), so with m>=4 the only
+    nonzero candidate is the true fold. (The earlier version took most_common across all constants
+    and the ubiquitous echo 0 outvoted the fold, yielding T=0 -- the bug this fixes.)
+
+    min_distinct (>=2) only requires Z_.[i] to actually vary, which rejects fixed columns; the
+    strength is the m-trace constancy. Returns (T_bytes_or_None, per_position_diagnostic) where
+    each diagnostic entry is (kind, value, support) with kind in {"fold", "zero", "none"}."""
     if not vecs:
         return None, []
     m = len(vecs)
     width = len(vecs[0])
     md = min(min_distinct, m)
-    per = [collections.Counter() for _ in range(16)]
+    nz = [collections.Counter() for _ in range(16)]  # nonzero constants = the fold T[i]
+    zero_support = [0] * 16                           # constant-0 columns = echo (or T[i]==0 fold)
     zcols = [[z[i] for z in zblobs] for i in range(16)]
     zdistinct = [len(set(zcols[i])) >= md for i in range(16)]
     for col in range(width):
@@ -217,16 +248,155 @@ def recover_tag(vecs, zblobs, min_distinct):
                     ok = False
                     break
             if ok:
-                per[i][xs] += 1
+                if xs == 0:
+                    zero_support[i] += 1
+                else:
+                    nz[i][xs] += 1
     T = bytearray(16)
+    per = []
     complete = True
     for i in range(16):
-        if not per[i]:
+        if nz[i]:
+            val, cnt = nz[i].most_common(1)[0]
+            T[i] = val
+            per.append(("fold", val, cnt))
+        elif zero_support[i] > 0:
+            T[i] = 0
+            per.append(("zero", 0, zero_support[i]))
+        else:
             complete = False
             T[i] = 0
-        else:
-            T[i] = per[i].most_common(1)[0][0]
+            per.append(("none", 0, 0))
     return (bytes(T) if complete else None), per
+
+
+# ------------------------------------------------------ share recombination (the real observable)
+# CORRECTED MODEL (confirmed on the real trace, step 4.7). The unmasked fold combine = T XOR T_blob
+# that key-domain.md section 9.2 describes is formed and OR-reduced in REGISTERS/SIMD; it is never
+# written to memory byte-addressably, so TracerGrind's [M] DATA channel cannot see it (that is a
+# REGISTER read at the fold instruction, the debugger's view). What the [M] trace DOES carry at the
+# tag compare is (a) the submitted tag T_blob (the echo, column[j] = Z_j[i]) and (b) the two Boolean
+# shares t0, t1 of the masked AES-CMAC tag, loaded/stored as the compare runs. Within one trace
+# t0 XOR t1 = T; across traces T is invariant while each share is fresh-random. So T is recovered by
+# RECOMBINING the shares: a pair of [M] columns (A, B) with A[j] XOR B[j] CONSTANT over all m traces,
+# both varying per trace and neither an echo, carries a tag byte. The attack reads the shares, not
+# the fold. (recover_tag above -- the nonzero-"fold" reader -- is kept only for the self-test
+# regression: it returns the all-zero tag on this trace, exactly the earlier CI failure.)
+def _xor_const(col_a, col_b, m):
+    """The constant c if col_a[j] XOR col_b[j] == c for all j, else None."""
+    c = col_a[0] ^ col_b[0]
+    for j in range(1, m):
+        if (col_a[j] ^ col_b[j]) != c:
+            return None
+    return c
+
+
+def classify_columns(keys, vecs, zblobs):
+    """Split aligned columns into echoes (col == the submitted tag byte Z_.[p]; these locate the
+    verify window and are excluded as operands) and varying share candidates (vary per trace, not
+    an echo, not fixed). Returns (echoes: {col: p}, varying: [col])."""
+    m = len(vecs)
+    zcols = [[z[i] for z in zblobs] for i in range(16)]
+    echoes = {}
+    varying = []
+    for c in range(len(keys)):
+        column = [vecs[j][c] for j in range(m)]
+        if len(set(column)) == 1:
+            continue  # fixed: not a fresh share
+        p = None
+        for pp in range(16):
+            if all(column[j] == zcols[pp][j] for j in range(m)):
+                p = pp
+                break
+        if p is not None:
+            echoes[c] = p
+        else:
+            varying.append(c)
+    return echoes, varying
+
+
+def candidate_tags(keys, vecs, recency, zblobs, window_margin, max_groups, max_cols, max_cands,
+                   verbose=False):
+    """Recover T by recombining the masked-CMAC tag shares (see the block comment). The tag echo and
+    the two 16-byte shares t0, t1 appear in memory as BUFFER groups -- one instruction holding 16
+    DATA bytes (SIMD / __m128i) or one instruction visited 16 times in a byte loop (occurrences
+    0..15). Both shapes become an instruction-group keyed by its (occurrence, byte) coordinates. Two
+    share buffers are the pair (A, B) whose per-coordinate values XOR to a CONSTANT across all m
+    traces (both varying per trace, neither an echo); that per-coordinate constant, read in
+    coordinate order, is a tag byte -- including zero tag bytes (no nonzero filter). Masking lets
+    several masked states share a per-invocation mask and yield a spurious constant XOR, so this
+    returns an ordered list of candidate tags (most-recent buffer pairs first, each forward and
+    reversed for the loop direction) and the live import picks the true T. Anchored to the verify
+    window (records near the echoes) to stay tractable."""
+    m = len(vecs)
+    echoes, varying = classify_columns(keys, vecs, zblobs)
+    if echoes:
+        bound = max(recency[c] for c in echoes) + window_margin
+        win = [c for c in varying if recency[c] <= bound]
+    else:
+        win = sorted(varying, key=lambda c: recency[c])[:max_cols * 4]
+    # Group window columns by instruction into (occ, byte) -> column; a 16-byte buffer is a group
+    # with >= 16 coordinates (SIMD: occ fixed, byte 0..15; byte loop: occ 0..15, byte 0).
+    ins_groups = {}
+    for c in win:
+        ins, occ, b = keys[c]
+        ins_groups.setdefault(ins, {})[(occ, b)] = c
+    bufs = [g for g in ins_groups.values() if len(g) >= 16]
+
+    def grec(g):
+        return min(recency[c] for c in g.values())
+
+    bufs.sort(key=grec)
+    bufs = bufs[:max_groups]
+    if verbose:
+        print("[forge] classify: %d echo cols, %d varying (%d in window); %d buffer groups paired"
+              % (len(echoes), len(varying), len(win), len(bufs)), file=sys.stderr)
+    cache = {}
+
+    def col(c):
+        v = cache.get(c)
+        if v is None:
+            v = [vecs[j][c] for j in range(m)]
+            cache[c] = v
+        return v
+
+    scored = []
+    for a in range(len(bufs)):
+        gA = bufs[a]
+        for bb in range(a + 1, len(bufs)):
+            gB = bufs[bb]
+            common = sorted(coord for coord in gA if coord in gB)
+            if len(common) < 16:
+                continue
+            dvals = []
+            ok = True
+            for coord in common[:16]:  # the 16 lowest coordinates = buffer positions 0..15
+                d = _xor_const(col(gA[coord]), col(gB[coord]), m)
+                if d is None:
+                    ok = False
+                    break
+                dvals.append(d)
+            if not ok or len(dvals) < 16:
+                continue
+            T = bytes(dvals[:16])
+            score = min(grec(gA), grec(gB))
+            if any(T):
+                scored.append((score, T))
+            Tr = bytes(dvals[:16][::-1])  # buffer filled high->low
+            if any(Tr):
+                scored.append((score, Tr))
+
+    scored.sort(key=lambda sv: sv[0])  # most-recent (closest to the tag compare) first
+    seen = set()
+    uniq = []
+    for _score, T in scored:
+        if T in seen or not any(T):
+            continue
+        seen.add(T)
+        uniq.append(T)
+        if len(uniq) >= max_cands:
+            break
+    return uniq
 
 
 # -------------------------------------------------------------------- live capture
@@ -241,6 +411,7 @@ def capture(driver, lib, base, zblobs, tools_dir, workdir, deadline_s, seg_maxle
             and os.path.exists(valgrind) and os.path.exists(texttrace)):
         return None
     dicts = []
+    recs = []
     used_z = []
     total_bytes = 0
     tstart = time.time()
@@ -264,7 +435,7 @@ def capture(driver, lib, base, zblobs, tools_dir, workdir, deadline_s, seg_maxle
             tb = os.path.getsize(txt)
             total_bytes = max(total_bytes, tb)
             tail = _read_tail(txt, tail_bytes)
-            samples, nsamp = _index_trace(reversed(tail), seg_maxlen, seg_cap)
+            samples, rec_map, nsamp = _index_trace(reversed(tail), seg_maxlen, seg_cap)
         except (subprocess.SubprocessError, OSError) as e:
             if verbose:
                 print("[forge] query %d failed: %s" % (j, e), file=sys.stderr)
@@ -279,14 +450,16 @@ def capture(driver, lib, base, zblobs, tools_dir, workdir, deadline_s, seg_maxle
             print("[forge] query0: %d samples kept from the trace tail" % nsamp, file=sys.stderr)
         if samples:
             dicts.append(samples)
+            recs.append(rec_map)
             used_z.append(z)
     if len(dicts) < 2:
         return None
     keys, vecs = _align(dicts)
+    recency = [min(r[k] for r in recs) for k in keys]
     if verbose:
         print("[forge] aligned %d traces on %d common sample columns" % (len(vecs), len(keys)),
               file=sys.stderr)
-    return used_z, vecs, total_bytes
+    return used_z, keys, vecs, recency, total_bytes
 
 
 # -------------------------------------------------------------------- driver / harness
@@ -334,6 +507,27 @@ def gate_check(a, base, T, workdir):
     return (import_ok and harness_ok), hc.stdout, expect_path, out_path
 
 
+def import_batch(a, base, cands, workdir):
+    """Test every candidate tag in ONE driver process (one engine init): line i imports
+    (base || cands[i]); the engine prints 'ok k<n>' for a forged blob it accepts, 'err INVALID_BLOB'
+    otherwise. Returns (winner_tag, n_imported) where winner is the first accepted candidate, or
+    (None, 0). Only the true tag is accepted, so at most one slot is created."""
+    if not cands:
+        return None, 0
+    lines = ["import %s" % (base + bytes(c)).hex() for c in cands]
+    out = _run_driver(a.driver, a.library, lines, os.path.join(workdir, "forge_probe.out"))
+    if out is None:
+        return None, 0
+    n_ok = 0
+    winner = None
+    for i, ln in enumerate(out):
+        if i < len(cands) and ln.startswith("ok k"):
+            n_ok += 1
+            if winner is None:
+                winner = cands[i]
+    return winner, n_ok
+
+
 def negctl_check(a, base, workdir):
     """Negative control: NO oracle. Guess the tag (all zero) and import the forged blob -- an
     honest engine must reject it (INVALID_BLOB, no slot). Returns (rejected, driver_first_line)."""
@@ -368,38 +562,108 @@ def write_report(a, result_recovered, T, costs, note, check_cmd):
 
 
 # -------------------------------------------------------------------- self-test
-def selftest():
-    """Validate recover_tag against a synthetic trace: one column per combine byte (T[i] XOR Z_j),
-    plus masked-share and fixed noise columns. The extractor must recover T exactly and must not be
-    fooled by the shares."""
-    rng = random.Random(0x4D54)  # fixed, example data only
-    T = bytes(rng.randrange(256) for _ in range(16))
-    m = 8
+def _legacy_recover(vecs, zblobs, min_distinct):
+    """The ORIGINAL (buggy) selection: most_common over ALL constants incl. 0. Kept only so the
+    self-test can prove it is fooled by the tag-echo. Not used by the attack."""
+    m = len(vecs)
+    md = min(min_distinct, m)
+    per = [collections.Counter() for _ in range(16)]
+    zcols = [[z[i] for z in zblobs] for i in range(16)]
+    for col in range(len(vecs[0])):
+        column = [vecs[j][col] for j in range(m)]
+        for i in range(16):
+            if len(set(zcols[i])) < md:
+                continue
+            xs = column[0] ^ zcols[i][0]
+            if all((column[j] ^ zcols[i][j]) == xs for j in range(1, m)):
+                per[i][xs] += 1
+    return bytes(per[i].most_common(1)[0][0] if per[i] else 0 for i in range(16))
+
+
+def _build_trace(records, m):
+    """records: list of (ins, occ, per_trace_bytes) in MOST-RECENT-FIRST order (recency 0, 1, ...).
+    per_trace_bytes is a list of m byte-lists of equal width. Returns (keys, vecs, recency) in the
+    shape capture() produces."""
+    keys = []
+    cols = []       # per column: [value_trace0, ..., value_trace_{m-1}]
+    recency = []
+    for rec_idx, (ins, occ, per_trace) in enumerate(records):
+        width = len(per_trace[0])
+        for b in range(width):
+            keys.append((ins, occ, b))
+            cols.append([per_trace[j][b] for j in range(m)])
+            recency.append(rec_idx)
+    vecs = [bytes(cols[c][j] for c in range(len(cols))) for j in range(m)]
+    return keys, vecs, recency
+
+
+def _synth_shares(rng, T, m, byte_wise):
+    """A synthetic trace modelling the REAL import verify (step 4.7): NO materialized combine; the
+    tag echo and the two masked AES-CMAC shares t0, t1 (t0 XOR t1 = T) in memory, plus a spurious
+    same-mask pair and noise. byte_wise picks the storage layout. Returns (keys, vecs, recency,
+    zblobs)."""
     zblobs = [[rng.randrange(256) for _ in range(16)] for _ in range(m)]
-    t0 = [[rng.randrange(256) for _ in range(16)] for _ in range(m)]  # per-trace fresh share
-    fixed_noise = [rng.randrange(256) for _ in range(40)]
-    vecs = []
-    for j in range(m):
-        row = []
-        for i in range(16):
-            row.append(T[i] ^ zblobs[j][i])          # the leaking combine
-        for i in range(16):
-            row.append(t0[j][i])                     # share 0 (random per trace)
-        for i in range(16):
-            row.append(t0[j][i] ^ T[i])              # share 1 = t0 XOR T (random per trace)
-        for i in range(16):
-            row.append(t0[j][i] ^ zblobs[j][i])      # t0 XOR T_blob intermediate (masked)
-        row.extend(fixed_noise)                      # fixed unrelated bytes
-        vecs.append(bytes(row))
-    rec, _per = recover_tag(vecs, zblobs, min_distinct=4)
-    ok = rec == T
-    print("[forge:self-test] recovered T == truth: %s (m=%d traces, %d columns)"
-          % (ok, m, len(vecs[0])))
-    # The share/noise columns must NOT have produced a competing full tag.
-    rec2, _ = recover_tag([bytes(r[16:]) for r in vecs], zblobs, min_distinct=4)
-    print("[forge:self-test] shares+noise alone yield a full tag: %s (must be False)"
-          % (rec2 is not None))
-    return ok and rec2 is None
+    t0 = [[rng.randrange(256) for _ in range(16)] for _ in range(m)]
+    t1 = [[t0[j][i] ^ T[i] for i in range(16)] for j in range(m)]       # t0 XOR t1 = T
+    mask = [[rng.randrange(256) for _ in range(16)] for _ in range(m)]  # a per-invocation mask
+    sa = [rng.randrange(256) for _ in range(16)]                        # two unrelated states...
+    sb = [rng.randrange(256) for _ in range(16)]                        # ...masked by the SAME mask
+    ma = [[sa[i] ^ mask[j][i] for i in range(16)] for j in range(m)]
+    mb = [[sb[i] ^ mask[j][i] for i in range(16)] for j in range(m)]    # ma XOR mb = sa XOR sb (spurious const)
+    records = []
+    if byte_wise:
+        # 16 single-byte records per buffer, occ = position (a byte loop).
+        for name, buf in (("echo", zblobs), (0x2000, t0), (0x3000, t1), (0x4000, ma), (0x5000, mb)):
+            ins = 0x1000 if name == "echo" else name
+            for pos in range(16):
+                records.append((ins, pos, [[buf[j][pos]] for j in range(m)]))
+    else:
+        # one 16-byte SIMD record per buffer (__m128i).
+        records.append((0x1000, 0, zblobs))     # echo (T_blob)
+        records.append((0x2000, 0, t0))         # share 0
+        records.append((0x3000, 0, t1))         # share 1
+        records.append((0x4000, 0, ma))         # spurious same-mask state a
+        records.append((0x5000, 0, mb))         # spurious same-mask state b
+    # bulk noise AFTER the verify (larger recency), 16-byte random records.
+    for n in range(300):
+        records.append((0x9000 + n, 0, [[rng.randrange(256) for _ in range(16)] for _ in range(m)]))
+    keys, vecs, recency = _build_trace(records, m)
+    return keys, vecs, recency, zblobs
+
+
+def selftest():
+    """Validate the CORRECTED extractor against a synthetic trace that models the real observable:
+    the unmasked fold T XOR T_blob is NOT materialized in memory; only the tag echo and the two
+    masked-CMAC shares t0, t1 (t0 XOR t1 = T) are. Asserts, for BOTH the SIMD and the byte-wise
+    layouts, that share recombination (candidate_tags) returns T among its candidates; and that the
+    previous 'nonzero-fold' reader (recover_tag) now FAILS -- it returns the all-zero tag because no
+    combine column exists -- which is exactly the CI failure this fix addresses. T carries both zero
+    and nonzero bytes."""
+    rng = random.Random(0x4D54)  # fixed, example data only
+    T = bytearray(rng.randrange(256) for _ in range(16))
+    T[3] = 0
+    T[10] = 0
+    T = bytes(T)
+    m = 6
+    all_ok = True
+    for byte_wise in (False, True):
+        keys, vecs, recency, zblobs = _synth_shares(rng, T, m, byte_wise)
+        cands = candidate_tags(keys, vecs, recency, zblobs, window_margin=4000, max_groups=400,
+                               max_cols=600, max_cands=1000)
+        found = T in cands
+        rank = cands.index(T) + 1 if found else 0
+        layout = "byte-wise" if byte_wise else "SIMD-16B"
+        print("[forge:self-test] %-9s: share recombination yields T: %s (rank %d of %d candidates)"
+              % (layout, found, rank, len(cands)))
+        all_ok = all_ok and found
+    # The previous nonzero-fold reader must FAIL on the shares-only trace (reproduces the CI result).
+    keys, vecs, recency, zblobs = _synth_shares(rng, T, m, False)
+    legacy, _per = recover_tag(vecs, zblobs, min_distinct=2)
+    legacy_fails = legacy != T
+    print("[forge:self-test] previous nonzero-fold reader fails on the shares-only trace: %s "
+          "(must be True); it returns T = %s"
+          % (legacy_fails, legacy.hex() if legacy else "(incomplete)"))
+    return all_ok and legacy_fails
 
 
 # -------------------------------------------------------------------- main
@@ -440,24 +704,36 @@ def run(a, workdir):
     if not cap:
         res["note"] = "capture produced no usable traces"
         return ("gate_nocap", None), None, res
-    used_z, vecs, trace_bytes = cap
+    used_z, keys, vecs, recency, trace_bytes = cap
     res["queries"] = len(vecs)
     res["trace_bytes"] = trace_bytes
-    T, per = recover_tag(vecs, used_z, a.min_distinct)
-    support = min((c.most_common(1)[0][1] if c else 0) for c in per) if per else 0
-    print("[forge] recovered tag T = %s (min per-byte support %d columns across %d traces)"
-          % (T.hex() if T else "(incomplete)", support, len(vecs)))
-    if T is None:
-        res["note"] = "could not locate all 16 combine bytes within the captured traces"
+    cands = candidate_tags(keys, vecs, recency, used_z, a.window_margin, a.max_groups,
+                           a.max_cols, a.max_cands, verbose=True)
+    print("[forge] share recombination produced %d candidate tags; selecting by live import"
+          % len(cands))
+    if not cands:
+        res["note"] = ("no share-pair candidate found in the verify window across %d traces "
+                       "(expected two masked-CMAC tag shares t0, t1 with t0 XOR t1 constant)"
+                       % len(vecs))
         return ("gate_nokey", None), None, res
+    T, n_ok = import_batch(a, base, cands, workdir)
+    print("[forge] live import of %d candidates: %d accepted" % (len(cands), n_ok))
+    if T is None:
+        res["note"] = ("none of the %d share-recombination candidates imported; the two shares "
+                       "were not both in the captured window, or masking shape differs" % len(cands))
+        return ("gate_nokey", None), None, res
+    print("[forge] recovered tag T = %s (by recombining the masked-CMAC shares t0 XOR t1)" % T.hex())
     accepted, _hc, expect_path, out_path = gate_check(a, base, T, workdir)
-    res["note"] = ("forgery oracle: read the unmasked fold combine = T XOR T_blob from %d live "
-                   "TracerGrind imports; recovered T and imported a generator-never-issued blob "
-                   "(usage 0x%02x->0x%02x), GCM-verified live against the reference under the C.1 "
-                   "key. recovered_key = the leaked HDS1 CMAC tag T (the forgery credential), not "
-                   "an AES key; the engine never hands over key bytes. A debugger needs 1 "
-                   "observation; the %d queries only disambiguate which trace bytes are the combine."
-                   % (len(vecs), orig_usage, new_usage, len(vecs)))
+    res["note"] = ("forgery oracle: recovered the HDS1 tag T by RECOMBINING the two masked AES-CMAC "
+                   "shares t0, t1 (t0 XOR t1 = T) read from the [M] memory trace of %d live "
+                   "TracerGrind imports (the unmasked fold T XOR T_blob is register-only; the "
+                   "debugger of key-domain.md 9.2 reads it in a register, [M] cannot); imported a "
+                   "generator-never-issued blob (usage 0x%02x->0x%02x) and GCM-verified it live "
+                   "against the reference under the C.1 key. recovered_key = the leaked HDS1 CMAC "
+                   "tag T (the forgery credential), not an AES key; the engine never hands over key "
+                   "bytes. %d candidate tags, %d imported; a debugger needs 1 observation of the "
+                   "shares, the queries only disambiguate the trace columns."
+                   % (len(vecs), orig_usage, new_usage, len(cands), n_ok))
     check_cmd = " ".join(shlex.quote(x) for x in [a.harness_selftest, "check", expect_path, out_path])
     return ("gate", accepted), (T, check_cmd), res
 
@@ -485,6 +761,14 @@ def main():
     ap.add_argument("--min-distinct", type=int, default=2,
                     help="min distinct chosen-tag bytes required per position before a column counts "
                          "(>=2 rejects fixed columns; the strength is the m-trace constancy 256^-(m-1))")
+    ap.add_argument("--window-margin", type=int, default=4000,
+                    help="share candidates kept within this many [M] records of the tag-echo window")
+    ap.add_argument("--max-groups", type=int, default=400,
+                    help="max 16-byte record groups paired in the SIMD share search (per trace)")
+    ap.add_argument("--max-cols", type=int, default=600,
+                    help="max varying columns paired in the byte-wise share fallback")
+    ap.add_argument("--max-cands", type=int, default=1000,
+                    help="max candidate tags handed to the one-process live import selector")
     ap.add_argument("--seg-maxlen", type=int, default=16, help="keep [M] accesses of LENGTH <= this")
     ap.add_argument("--seg-cap", type=int, default=500000, help="tail sample window per trace")
     ap.add_argument("--tail-bytes", type=int, default=200 * 1024 * 1024,
