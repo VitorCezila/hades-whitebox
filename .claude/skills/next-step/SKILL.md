@@ -52,7 +52,8 @@ under `docs/`. It's written in plan mode, committed after approval, and ships wi
   trailer with the measured number, before and after.
 - Never weaken a vector, skip a test, or loosen an expected value. If something fails, the code is
   wrong.
-- Compile locally to catch errors. Push and treat the CI run as the test result
+- Compile locally to catch errors. CI runs on pull requests, not on branch pushes: push, open a draft
+  PR (`gh pr create --draft`) and treat its CI run as the test result
   (`"/c/Program Files/GitHub CLI/gh.exe" run watch` / `run view --log`).
 
 ## 4. Verify with the oracles, not with opinion
@@ -72,7 +73,7 @@ under `docs/`. It's written in plan mode, committed after approval, and ships wi
    - update "Latest numbers" (latest value only);
    - add or remove "Open questions" lines.
    Commit it as `docs: ...`.
-2. Push and open the PR with `gh pr create`. The title uses the commit-subject format. The body
+2. Push and mark the draft PR ready (`gh pr ready`). The title uses the commit-subject format. The body
    covers what changed, the results with CI run links, the agent verdicts, and what is not covered.
    Do **not** merge it.
 3. Report to the user: the PR link, the oracle results, anything you couldn't verify, and what the
