@@ -131,6 +131,22 @@ it.
   - The 4.5 ctests carry the `needs_tools` label and run in a dedicated CI step after the tool
     build (live tracing is mandatory — there is no offline route). The gate's zero-mask capture is
     cached and reused by the shuffled negative control.
+- **As built in 4.6** (2026-12-16, `attacks/domain/`):
+  - `seal.py` reconstructs the seal and `E` **offline from the untouched file** — no tracer, no
+    running the library — so it runs in the main tool-free ctest step (`-LE needs_tools`), not the
+    `needs_tools` lane. `M` = HMAC over the non-writable `PT_LOAD` segments; `D` = SHA-256 of the
+    KAT outputs (KATs 1–6 the published vectors, KAT 7 a forward eval of the embedded root tables,
+    reusing `attacks/root/hades_tables.py`); `HDSE = W ⊕ KDF(M‖D)`.
+  - `k_sc`, `y` and `W` are pinned **jointly** by one HDSE-magic oracle: a candidate `(k_sc, y)` is
+    kept only when the 176-byte writable window XORs to a well-formed HDSE (magic + version 2 +
+    invertible `E`). This both bounds the search and rejects the clear self-test domain `E_st`
+    (a decoy present in both images). No clear-`E` carve, no code-seed shortcut, no stored `Root'(y)`.
+  - The gate `domain_seal_rebuild_target` decodes a published HDS1 fixture ê with the rebuilt `E⁻¹`
+    (`hds_keycheck`), then patches one inert byte in an inter-section padding gap of a non-writable
+    segment (excluding the ELF header/phdr/shdr tables, the HDSR body, `k_sc`, `y`, `W`) and
+    re-seals: the patched-not-resealed copy is driven silent (`SILENT OK`), the re-sealed copy
+    passes the harness (`HARNESS OK`). The negative control `domain_seal_negctl_unsealed` detects
+    the pre-seal marker first and prints `COST COLLAPSED` without reconstruction or decode.
 - **What turns CI red.** A harness error, a failed key check *on a control* (§7), or a tool fetch
   mismatch. A real target that isn't recovered is a recorded result, not a failure. A real target
   that *is* recovered is also a recorded result: Phase 4 expects breaks.
