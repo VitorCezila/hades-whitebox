@@ -267,3 +267,52 @@ add_test(NAME masked_dca_target_ho COMMAND ${PYTHON3} ${_mdca}
 set_tests_properties(masked_dca_target_ho PROPERTIES LABELS needs_tools TIMEOUT 1500
   FIXTURES_REQUIRED masked_script
   PASS_REGULAR_EXPRESSION "\\[dca\\] candidate working key:")
+
+# 4.6 T3 E rebuild + re-seal (attacks/domain, wbc-attacker). docs/attacks.md §3, §7 row 4.6;
+# docs/android.md §5 (seal), docs/key-domain.md §3 (E). Same adversarial separation as 4.3-4.5:
+# the attack code reads only the compiled libraries, the public header and the published format.
+#
+# No tables are drawn at runtime here and no tracer is needed: the seal (W) and E are reconstructed
+# OFFLINE from the untouched file (M = HMAC over the non-writable segments, D = SHA-256 of the KAT
+# outputs, HDSE = W XOR KDF(M||D)). So these run in the main tool-free ctest step (-LE needs_tools),
+# not the needs_tools lane. The attack verifies two things, both CHECKED (never self-reported):
+#   (a) E rebuild: the rebuilt E^-1 decodes a PUBLISHED HDS1 fixture e^ (hds1/manifest.txt, under
+#       data seed 1 which the library embeds) back to its published key -> hds_keycheck KEY MATCH;
+#   (b) re-seal: a code-patched copy with W recomputed (libhades_resealed.so) passes the driver
+#       harness (HARNESS OK), while the same patch WITHOUT re-sealing goes silent (SILENT OK) --
+#       the concrete "the seal is obfuscation, not a MAC against a reverse engineer" demonstration
+#       (docs/android.md §5.4). seal.py drives hades_driver + harness_selftest itself for (b).
+set(_seal ${CMAKE_CURRENT_SOURCE_DIR}/domain/seal.py)
+set(_seal_common --keycheck $<TARGET_FILE:hds_keycheck>
+                 --blob-dir ${HADES_TEST_BLOB_DIR}
+                 --driver $<TARGET_FILE:hades_driver>
+                 --harness-selftest $<TARGET_FILE:harness_selftest>
+                 --script ${_script} --expect ${_expect}
+                 --report-py ${CMAKE_CURRENT_SOURCE_DIR}/common/report.py
+                 --tools-env ${CMAKE_CURRENT_SOURCE_DIR}/tools/pins.env
+                 --code-seed ${_code_seed_label})
+
+# GATE (oracle, §7 row 4.6): E rebuilt from the sealed target decodes the fixture e^ to its
+# published key (hds_keycheck KEY MATCH), AND the patched + re-sealed copy passes its KATs
+# (HARNESS OK) while patched-not-resealed is silent. A predicted, documented break (docs/android.md
+# §5.4): a failure here means the attack pipeline is wrong, not that E is strong (PROGRESS caution).
+# Red on failure. Needs the harness script fixture (harness_gen).
+add_test(NAME domain_seal_rebuild_target COMMAND ${PYTHON3} ${_seal}
+         --library ${_lib}/libhades_sealed.so ${_seal_common} --reseal
+         --out ${CMAKE_CURRENT_BINARY_DIR}/reports/domain_seal_target.json
+         --budget-cpu-s 1800 --gate)
+set_tests_properties(domain_seal_rebuild_target PROPERTIES FIXTURES_REQUIRED harness_script
+  PASS_REGULAR_EXPRESSION "KEY MATCH: (root_c1|c3_256)" FAIL_REGULAR_EXPRESSION "GATE FAILED")
+
+# NEGATIVE CONTROL (§7 row 4.6): the same measurement against the pre-seal image. The cost
+# COLLAPSES -- the marker is still in .data and no seal is applied, so E is recovered without
+# reconstructing M||D and no existing seal must be located. The decoded key still matches (the
+# decode + keycheck pipeline is sound); seal.py reports the collapse flag (reconstructed_md=false,
+# seal_located=marker). Recorded; must show the collapse.
+add_test(NAME domain_seal_negctl_unsealed COMMAND ${PYTHON3} ${_seal}
+         --library ${_lib}/libhades_unsealed.so ${_seal_common}
+         --out ${CMAKE_CURRENT_BINARY_DIR}/reports/domain_seal_unsealed.json
+         --budget-cpu-s 1800)
+set_tests_properties(domain_seal_negctl_unsealed PROPERTIES FIXTURES_REQUIRED harness_script
+  PASS_REGULAR_EXPRESSION "COST COLLAPSED \\(no seal to undo\\)"
+  FAIL_REGULAR_EXPRESSION "NEGATIVE CONTROL FAILED")
