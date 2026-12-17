@@ -1,0 +1,12 @@
+# Runs the Phase 4 attack suite on a dev machine (attacks/local/README.md).
+#   docker compose -f attacks/local/compose.yml run --rm attacks [offline|masked|ctest ...|shell]
+name: hades-attacks
+services:
+  attacks:
+    build: .
+    init: true
+    volumes:
+      - ../..:/src:ro          # the working tree, uncommitted changes included; never written to
+      - work:/work             # Linux-side copy, build trees, Gradle home and pinned tools
+volumes:
+  work:
