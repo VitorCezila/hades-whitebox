@@ -374,3 +374,11 @@ add_test(NAME hds1_forge_negctl_noracle COMMAND ${PYTHON3} ${_forge}
          --budget-cpu-s 600)
 set_tests_properties(hds1_forge_negctl_noracle PROPERTIES
   PASS_REGULAR_EXPRESSION "REJECTED \\(no oracle\\)" FAIL_REGULAR_EXPRESSION "NEGATIVE CONTROL FAILED")
+
+# Tool-free self-test of the tag-extraction math (mirrors masked_dca_selftest): recover_tag must
+# rebuild T from a synthetic combine+shares+noise trace, and the masked shares alone must NOT yield a
+# full tag. Validates the distinguisher in CI without a tracer; the live break is the gate above.
+add_test(NAME hds1_forge_selftest COMMAND ${PYTHON3} ${_forge} --self-test)
+set_tests_properties(hds1_forge_selftest PROPERTIES
+  PASS_REGULAR_EXPRESSION "recovered T == truth: True"
+  FAIL_REGULAR_EXPRESSION "recovered T == truth: False|yield a full tag: True")
