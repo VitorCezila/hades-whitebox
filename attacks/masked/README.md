@@ -43,7 +43,11 @@ intermediate exactly (`ρ = +1.0`) while its bitwise complement scores `−1.0`;
   model at `g=0` equals the raw input `in_p`, so scored against all columns it falsely wins (+1.0)
   on any column holding `in_p` (an input-byte load), which pinned a position at `0x00`; restricting
   it to address columns (whose input-load addresses are constant and dropped) removes that
-  artifact. AES-128 round-key 0 *is* the key, so these are 12 bytes of k_A1 directly.
+  artifact. A tie goes to the DATA channel: adding 0x80 to a byte equals XOR 0x80, so when the low
+  byte of the table base is near 0x80 the wrong guess `k_p ⊕ 0x80` also scores +1.0 on the address
+  channel, and rounding used to pick the winner (CI run 50073983914, base 0x84, byte 5 read as `2e`
+  instead of `ae`). `selftest.py` sweeps the base on synthetic traces, without the tools.
+  AES-128 round-key 0 *is* the key, so these are 12 bytes of k_A1 directly.
 - **Phase B (counter positions 12..15).** A constant S-box input gives no round-1 variation, so the
   key byte is pulled from the round-1 **MixColumns output** (FIPS-197 §5.1.3), which mixes the one
   fixed S-box byte with three varying ones; once Phase A is known the whole output column is

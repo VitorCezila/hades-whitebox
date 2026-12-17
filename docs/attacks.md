@@ -130,7 +130,8 @@ it.
     samples. Traces are address-indexed by `(INS_ADDRESS, occurrence, channel)`.
   - Two channels per record — the loaded DATA value and the access ADDRESS low byte (the table
     index) — scored on separate CPA models (`SBOX[in⊕g]` on DATA, `in⊕g` on ADDRESS); Phase B
-    recovers the fixed J0 counter bytes from the round-1 MixColumns output.
+    recovers the fixed J0 counter bytes from the round-1 MixColumns output. A tie goes to DATA: a table
+    base near 0x80 also gives `k ⊕ 0x80` a perfect ADDRESS score (`masked/selftest.py`, offline).
   - The 4.5 ctests carry the `needs_tools` label and run in a dedicated CI step after the tool
     build (live tracing is mandatory — there is no offline route). The gate's zero-mask capture is
     cached and reused by the shuffled negative control.
