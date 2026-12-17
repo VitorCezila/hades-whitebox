@@ -79,7 +79,10 @@ it.
   doesn't match counts as "not recovered".
 - **Budget.** Each attack has a budget, fixed in its sub-step before the run (traces, faults,
   CPU-hours). Exceeding it ends the run with "not recovered within N". CI runs a bounded budget on
-  every push; a larger budget runs on manual dispatch, and its result is recorded the same way.
+  every pull request, every push to `main` and nightly; a larger budget runs on manual dispatch, and
+  its result is recorded the same way. The 4.5 live tracing (~50 min) is left out only when no changed
+  file can reach the measured library, the driver or the attack code
+  (`.github/scripts/masked-dca-needed.sh`); the nightly run never leaves it out.
 - **The clear A half** (open question): T1's sub-steps report separately whether the identity
   encoding on root bytes 0..7 is what the attack uses.
 - **MB block rank** (open question, `chow-math.md` §6): T1's BGE sub-step records whether the

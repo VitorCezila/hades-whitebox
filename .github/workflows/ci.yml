@@ -1,22 +1,29 @@
 name: CI
 
+# One run per change: pull requests and main. A branch with no PR runs on demand
+# (`gh workflow run ci.yml --ref <branch>`). The nightly run never skips the 4.5 live tracing.
 on:
   push:
+    branches: [main]
   pull_request:
+  workflow_dispatch:
+  schedule:
+    - cron: "17 3 * * *"
 
 # Least privilege: CI only reads the repo. No secrets are used anywhere in this workflow.
 permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.ref }}
+  # Only a superseded pull request run is cancelled; every commit on main keeps its own verdict.
+  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
   cancel-in-progress: true
 
 env:
   # Keep in sync with hades/build.gradle.kts and gradle/gradle-daemon-jvm.properties.
   JAVA_VERSION: "21"
   ANDROID_PLATFORM: "platforms;android-37.0"
-  ANDROID_NDK: "ndk;28.2.13676358"
+  ANDROID_NDK: "ndk;28.2.13676358"  # also the path of the "Cache the NDK" steps
   ANDROID_CMAKE: "cmake;3.22.1"
   # External differential reference (docs/key-domain.md §1 decision 3, §10 row 2.9): BoringSSL
   # release tag 0.20261105.0. The SHA is what is trusted; the fetch verifies it.
@@ -156,11 +163,25 @@ jobs:
           done
 
       # ubuntu-latest ships the Android SDK + cmdline-tools at $ANDROID_HOME; no third-party action needed.
+      - name: Cache the NDK
+        uses: actions/cache@v6
+        with:
+          path: /usr/local/lib/android/sdk/ndk/28.2.13676358
+          key: ndk-${{ runner.os }}-${{ env.ANDROID_NDK }}
+
       - name: Install SDK platform, NDK and CMake
-        run: |
-          SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
-          yes | "$SDKMANAGER" --licenses > /dev/null || true
-          "$SDKMANAGER" --install "$ANDROID_PLATFORM" "$ANDROID_NDK" "$ANDROID_CMAKE"
+        run: bash .github/scripts/install-android-sdk.sh "$ANDROID_PLATFORM" "$ANDROID_NDK" "$ANDROID_CMAKE"
+
+      # The TestKit builds below use their own Gradle home, which setup-gradle does not cache. Without
+      # this, every run downloads AGP and its dependencies again and Maven Central may answer 429.
+      - name: Cache the TestKit dependencies
+        uses: actions/cache@v6
+        with:
+          path: |
+            plugin/build/testkit/caches/modules-2
+            !plugin/build/testkit/caches/modules-2/*.lock
+          key: testkit-modules-${{ hashFiles('gradle/libs.versions.toml', 'gradle/wrapper/gradle-wrapper.properties', 'plugin/**/*.kts', 'plugin/src/test/**') }}
+          restore-keys: testkit-modules-
 
       # Gradle plugin com.cezila.hades (docs/android.md §2, §10 row 3.6): TestKit builds of a fixture
       # app with the NDK installed above - exampleSecrets() debug (3 ABIs) and release with random
@@ -217,11 +238,14 @@ jobs:
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v6
 
+      - name: Cache the NDK
+        uses: actions/cache@v6
+        with:
+          path: /usr/local/lib/android/sdk/ndk/28.2.13676358
+          key: ndk-${{ runner.os }}-${{ env.ANDROID_NDK }}
+
       - name: Install SDK platform, NDK and CMake
-        run: |
-          SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
-          yes | "$SDKMANAGER" --licenses > /dev/null || true
-          "$SDKMANAGER" --install "$ANDROID_PLATFORM" "$ANDROID_NDK" "$ANDROID_CMAKE"
+        run: bash .github/scripts/install-android-sdk.sh "$ANDROID_PLATFORM" "$ANDROID_NDK" "$ANDROID_CMAKE"
 
       # JVM: reflection over the public API - no method returns key bytes outside the whitelist,
       # KeyHandle exposes no ref and no bytes, nothing Serializable/Parcelable, toString without
@@ -291,10 +315,23 @@ jobs:
   attacks:
     name: Attack harness (Phase 4)
     runs-on: ubuntu-latest
-    timeout-minutes: 150
+    timeout-minutes: 180
     steps:
       - name: Checkout
         uses: actions/checkout@v7
+        with:
+          fetch-depth: 0  # the next step compares with the base commit
+
+      # The 4.5 steps trace live for ~50 min. They are left out only when no changed file can reach
+      # the measured library, the driver or the attacks (docs/attacks.md §3); nightly always runs them.
+      - name: Does this change need the 4.5 live tracing?
+        id: masked
+        run: |
+          needed=$(bash .github/scripts/masked-dca-needed.sh "$EVENT" "$BASE")
+          echo "needed=$needed" | tee -a "$GITHUB_OUTPUT"
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE: ${{ github.event_name == 'pull_request' && 'HEAD^1' || github.event.before }}
 
       - name: Set up JDK
         uses: actions/setup-java@v6
@@ -420,7 +457,8 @@ jobs:
       # failure): `masked_dca_gate_zerorng` recovers k_A1 from the zero-mask control, and
       # `masked_dca_negctl_shuffled` must NOT recover it from shuffled inputs.
       - name: 4.5 masked-core DCA gate (tools present)
-        timeout-minutes: 55
+        if: steps.masked.outputs.needed == 'true'
+        timeout-minutes: 75
         run: |
           export HADES_TOOLS_DIR="$PWD/build/tools"
           export HADES_DRIVER="$PWD/build/attacks/hades_driver"
@@ -431,6 +469,7 @@ jobs:
       # masked core. A non-recovery within budget is a recorded cost, so a non-zero exit never turns
       # CI red. Reports land in build/attacks/reports/.
       - name: 4.5 masked-core DCA recorded measurement (tools present, non-gating)
+        if: steps.masked.outputs.needed == 'true'
         timeout-minutes: 60
         run: |
           export HADES_TOOLS_DIR="$PWD/build/tools"

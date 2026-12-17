@@ -229,11 +229,14 @@ set(_mdca_common --driver $<TARGET_FILE:hades_driver> --masked-script ${_mscript
 # GATE (oracle, §7 row 4.5): first-order DCA recovers k_A1 from the zero-mask control
 # (libhades_sealed_th.so + --test-rng zero), checked by hds_keycheck. This proves the trace capture,
 # alignment and the key check all work, so a non-recovery on the target means something.
+# The 48 traces took 1040-1730 s depending on the runner. The acquisition deadline
+# (--acq-budget-frac x --budget-cpu-s = 3000 s) only stops a runaway capture; the gate must not
+# depend on how fast the runner is. Both tests carry it: whichever runs first captures.
 add_test(NAME masked_dca_gate_zerorng COMMAND ${PYTHON3} ${_mdca}
          --library ${_lib}/libhades_sealed_th.so --zero-rng --order 1 ${_mdca_common}
          --out ${CMAKE_CURRENT_BINARY_DIR}/reports/masked_dca_gate_zerorng.json
-         --budget-cpu-s 3000 --budget-traces 2000 --cap-traces 48 --gate)
-set_tests_properties(masked_dca_gate_zerorng PROPERTIES LABELS needs_tools TIMEOUT 2200
+         --budget-cpu-s 3000 --acq-budget-frac 1.0 --budget-traces 2000 --cap-traces 48 --gate)
+set_tests_properties(masked_dca_gate_zerorng PROPERTIES LABELS needs_tools TIMEOUT 3900
   FIXTURES_REQUIRED masked_script
   PASS_REGULAR_EXPRESSION "KEY MATCH: wk_a1" FAIL_REGULAR_EXPRESSION "GATE FAILED")
 
@@ -243,8 +246,8 @@ set_tests_properties(masked_dca_gate_zerorng PROPERTIES LABELS needs_tools TIMEO
 add_test(NAME masked_dca_negctl_shuffled COMMAND ${PYTHON3} ${_mdca}
          --library ${_lib}/libhades_sealed_th.so --zero-rng --order 1 --shuffle-control ${_mdca_common}
          --out ${CMAKE_CURRENT_BINARY_DIR}/reports/masked_dca_negctl_shuffled.json
-         --budget-cpu-s 3000 --budget-traces 2000 --cap-traces 48)
-set_tests_properties(masked_dca_negctl_shuffled PROPERTIES LABELS needs_tools TIMEOUT 2200
+         --budget-cpu-s 3000 --acq-budget-frac 1.0 --budget-traces 2000 --cap-traces 48)
+set_tests_properties(masked_dca_negctl_shuffled PROPERTIES LABELS needs_tools TIMEOUT 3900
   FIXTURES_REQUIRED masked_script
   PASS_REGULAR_EXPRESSION "KEY MISMATCH: wk_a1" FAIL_REGULAR_EXPRESSION "NEGATIVE CONTROL FAILED")
 
