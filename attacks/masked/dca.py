@@ -175,6 +175,10 @@ def _best_abs(model, prepped):
 
 
 # -------------------------------------------------------------------- phase A / B
+# Scores closer than this are a tie: the gap is floating-point rounding, not evidence.
+TIE_EPS = 1e-9
+
+
 def recover_varying(inputs, data_prepped, addr_prepped):
     """Phase A: round-1 CPA for the 12 varying positions, channel-separated. A table-lookup S-box
     leaks on two things: the loaded VALUE (DATA channel) is SBOX[in_p ^ k_p], and the accessed
@@ -183,21 +187,27 @@ def recover_varying(inputs, data_prepped, addr_prepped):
     (in_p ^ g) on ADDRESS columns. This separation is essential: the index model at g=0 equals the
     raw input in_p and would falsely win (+1.0) against any column holding in_p (e.g. an input-byte
     load); scoring it only on address columns (whose input-load addresses are constant and dropped)
-    removes that g=0 artifact that pinned position 8 at 0x00. Returns {pos: (byte, corr, channel)}
-    with channel in {"A-data", "A-addr"}."""
+    removes that g=0 artifact that pinned position 8 at 0x00.
+
+    A tie goes to the DATA channel, which alone identifies the byte. The ADDRESS channel sees
+    (in_p ^ k_p) + (table base & 0xff) mod 256, and adding 0x80 equals XOR 0x80: with a base near
+    0x80 the wrong guess k_p ^ 0x80 also scores +1.0 there (selftest.py sweeps the base). Returns
+    {pos: (byte, corr, channel)} with channel in {"A-data", "A-addr"}."""
     out = {}
     n = len(inputs)
     for p in VARY_POS:
-        best_g, best_c, best_ch = 0, -2.0, "A-none"
+        best = {"A-data": (-2.0, 0), "A-addr": (-2.0, 0)}  # channel -> (corr, guess)
         for g in range(256):
             m_out = [SBOX[inputs[t][p] ^ g] for t in range(n)]
             m_idx = [inputs[t][p] ^ g for t in range(n)]
             c_data = _best_signed(m_out, data_prepped) if data_prepped else -2.0
             c_addr = _best_signed(m_idx, addr_prepped) if addr_prepped else -2.0
-            c, ch = (c_data, "A-data") if c_data >= c_addr else (c_addr, "A-addr")
-            if c > best_c:
-                best_c, best_g, best_ch = c, g, ch
-        out[p] = (best_g, best_c, best_ch)
+            if c_data > best["A-data"][0]:
+                best["A-data"] = (c_data, g)
+            if c_addr > best["A-addr"][0]:
+                best["A-addr"] = (c_addr, g)
+        ch = "A-data" if best["A-data"][0] >= best["A-addr"][0] - TIE_EPS else "A-addr"
+        out[p] = (best[ch][1], best[ch][0], ch)
     return out
 
 

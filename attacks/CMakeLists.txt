@@ -226,6 +226,19 @@ set(_mdca_common --driver $<TARGET_FILE:hades_driver> --masked-script ${_mscript
                  --tools-env ${CMAKE_CURRENT_SOURCE_DIR}/tools/pins.env
                  --code-seed ${_code_seed_label})
 
+# Offline regression of the 4.5 analysis (no tools, main ctest step): synthetic clear traces over a
+# sweep of S-box table base addresses. A base near 0x80 made the gate below miss a byte (CI run
+# 50073983914). The control repeats the sweep without the tie rule and must miss the key.
+add_test(NAME masked_dca_selftest COMMAND ${PYTHON3} ${CMAKE_CURRENT_SOURCE_DIR}/masked/selftest.py
+         --keycheck $<TARGET_FILE:hds_keycheck>)
+add_test(NAME masked_dca_selftest_detects_no_tie_rule
+         COMMAND ${PYTHON3} ${CMAKE_CURRENT_SOURCE_DIR}/masked/selftest.py
+         --keycheck $<TARGET_FILE:hds_keycheck> --no-tie-rule)
+set_tests_properties(masked_dca_selftest PROPERTIES
+  PASS_REGULAR_EXPRESSION "SELFTEST OK" FAIL_REGULAR_EXPRESSION "SELFTEST FAILED")
+set_tests_properties(masked_dca_selftest_detects_no_tie_rule PROPERTIES
+  PASS_REGULAR_EXPRESSION "SELFTEST FAILED")
+
 # GATE (oracle, §7 row 4.5): first-order DCA recovers k_A1 from the zero-mask control
 # (libhades_sealed_th.so + --test-rng zero), checked by hds_keycheck. This proves the trace capture,
 # alignment and the key check all work, so a non-recovery on the target means something.

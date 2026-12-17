@@ -275,6 +275,8 @@ cmake -S attacks -B build/attacks -DHADES_ATTACK_LIB_DIR=$PWD/build/runtime-rel/
   -DHADES_TEST_BLOB_DIR=$PWD/generator/build/test-blobs
 cmake --build build/attacks
 ctest --test-dir build/attacks --output-on-failure   # driver vs reference-made inputs, key check, report format
+#   dev machine without Linux (Docker, attacks/local/README.md): iterate here, let CI confirm:
+#   docker compose -f attacks/local/compose.yml run --rm attacks [offline|masked|ctest <args>|shell]
 #   driver: build/attacks/hades_driver <lib.so> [--script F] [--test-rng zero]   (commands: driver.c header)
 #   key check: hds_keycheck root_c1 <hex>   report: python3 attacks/common/report.py --help
 #   tools (pinned, attacks/tools/pins.env): bash attacks/tools/fetch-tools.sh build/tools && bash attacks/tools/build-tools.sh build/tools
