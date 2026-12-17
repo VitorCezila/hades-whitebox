@@ -70,3 +70,5 @@ Vectors: FIPS-197 A.1/B/C.1 + AESAVS ECB128 - pass (CI run 46716204119)
 
 - Title follows the commit subject format: `<type>(<scope>): <summary>`.
 - Body: what changed, the vector/attack results with CI run links, and what is *not* covered yet.
+- CI runs on pull requests and on `main`, not on every branch push. Open the PR as a draft to get CI
+  while work is in progress, or run it by hand: `gh workflow run ci.yml --ref <branch>`.

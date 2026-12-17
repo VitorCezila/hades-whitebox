@@ -1,7 +1,8 @@
 # Attack report — Phase 4
 
-_Status: steps 4.3 (BGE), 4.4 (DCA, DFA) on the root and 4.5 (DCA on the masked working-key core)
-measured; T3–T4 rows not run yet. Rewritten per release, not appended (`docs/attacks.md` §5)._
+_Status: steps 4.3 (BGE), 4.4 (DCA, DFA) on the root, 4.5 (DCA on the masked working-key core) and
+4.6 (E rebuild + re-seal, T3) measured; the T4 row is not run yet (4.7). Rewritten per release, not
+appended (`docs/attacks.md` §5)._
 
 This report gives the measured cost of each attack on each layer of Hades. **It makes no security
 claim.** A recovered key is a measured break. A key that isn't recovered is a measured cost ("not
@@ -33,9 +34,9 @@ attack recovered the key from its weakened control (`docs/attacks.md` §7).
 | T1 root | BGE | plain | yes: stage A 16/16, `root_c1` KEY MATCH (7.0 s CPU) | **partial**: 8/16 key bytes (state bytes 0..7), no candidate key; not recovered | extract 0.25 s + BGE 7.0 s CPU | cpu_s 1800 | [48436900701](https://github.com/VitorCezila/hades-whitebox/actions/runs/48436900701) | `98a5ce8` |
 | T1 root | DCA | plain | yes: stage A 16/16, `root_c1` KEY MATCH, 32 traces (7.0 s CPU) | **partial**: 8/16 bytes (clear half 0..7), no master; not recovered | gate 32 traces; stage C 512 traces, 7.0 s CPU | traces 512 / cpu_s 1800 | [48451695589](https://github.com/VitorCezila/hades-whitebox/actions/runs/48451695589) | `58e8f52` |
 | T1 root | DFA | plain | no control recovers (E-bound, see note) | not recovered: phoenixAES ran, 200 faults all effective in the clear half, bounded to 8/16 by E | ~1 s solve + 0.13 s extract | faults 200 / cpu_s 1800 | [48451695589](https://github.com/VitorCezila/hades-whitebox/actions/runs/48451695589) | `58e8f52` |
-| T2 masked core | DCA, first order | plain | yes: zero-mask `libhades_sealed_th.so`, `wk_a1` KEY MATCH 16/16, 48 traces (pos 0..11 via address/data S-box channel, 12..15 via MixColumns) | **not recovered**: masked `libhades_sealed.so`, no candidate; the first-order Boolean mask holds | gate 48 traces (acq 1728 s + 161 s CPU); target 31 traces, 115 s CPU | traces 5000 / cpu_s 1800 | [48799933272](https://github.com/VitorCezila/hades-whitebox/actions/runs/48799933272) | `b838623` |
-| T2 masked core | DCA, higher order | plain | (order-1 gate above) | **not recovered**: masked `libhades_sealed.so`, order-2 centred-product, no candidate | 31 traces, 244 s CPU | traces 5000 / cpu_s 2400 | [48799933272](https://github.com/VitorCezila/hades-whitebox/actions/runs/48799933272) | `b838623` |
-| T3 E + seal | E rebuild, re-seal | plain | — | _not run (4.6)_ | | | | |
+| T2 masked core | DCA, first order | plain | yes: zero-mask `libhades_sealed_th.so`, `wk_a1` KEY MATCH 16/16, 48 traces (pos 0..11 via address/data S-box channel, 12..15 via MixColumns) | **not recovered**: masked `libhades_sealed.so`, no candidate; acquisition-bound (31 traces, fewer than the 48 the unmasked gate used), so this does not measure the mask | gate 48 traces (acq 1728 s + 161 s CPU); target 31 traces, 115 s CPU | traces 5000 / cpu_s 1800 | [48799933272](https://github.com/VitorCezila/hades-whitebox/actions/runs/48799933272) | `b838623` |
+| T2 masked core | DCA, higher order | plain | (order-1 gate above) | **not recovered**: masked `libhades_sealed.so`, order-2 centred-product on bytes 0..11 only, no candidate; acquisition-bound, as above | 31 traces, 244 s CPU | traces 5000 / cpu_s 2400 | [48799933272](https://github.com/VitorCezila/hades-whitebox/actions/runs/48799933272) | `b838623` |
+| T3 E + seal | E rebuild, re-seal | plain | n/a (break is on the target); pre-seal `libhades_unsealed.so`: `COST COLLAPSED` (marker present, no reconstruction) | **recovered**: E rebuilt offline from the untouched sealed `.so`, decodes a fixture ê → `root_c1` KEY MATCH; a code-patched copy re-sealed with `W'=HDSE⊕KDF(M'‖D)` passes its KATs (HARNESS OK) while patched-not-resealed is silent (SILENT OK) | offline_cpu_s 67.56 (joint HDSE-magic oracle) + reseal 0.004 s; analyst ≈ 1–3 days offline / minutes with one debugger run (§5.4) | cpu_s 1800 | [49867204885](https://github.com/VitorCezila/hades-whitebox/actions/runs/49867204885) | `24ec705` |
 | T4 HDS1 verify | forgery oracle | plain | — | _not run (4.7)_ | | | | |
 
 Controls (`docs/attacks.md` §4): stage A tables (`libhades_sealed_stagea.so`), zero-mask RNG
@@ -44,8 +45,9 @@ Controls (`docs/attacks.md` §4): stage A tables (`libhades_sealed_stagea.so`), 
 Where it gave way (4.3, `attacks/root/README.md`): the internal encodings (mixing bijections, nibble
 bijections) fall to BGE's phase 1 as the construction predicts. The identity external encoding on
 bytes 0..7 then gives those 8 key bytes. The domain encoding E on bytes 8..15 held against the
-tables alone. Carving E from the embedded HDSE did not linearize that half on this target either;
-step 4.6 returns to it. That is a measured partial break, not evidence of strength.
+tables alone. Carving E from the embedded HDSE did not linearize that half within BGE's phase 1 on
+this target (a limit of that route, not of E); step 4.6 confirms E itself is rebuildable offline.
+That is a measured partial break, not evidence of strength.
 
 Where it gave way (4.4, `attacks/root/README.md`): **DCA** reaches the same 8/16 wall as BGE but
 confirms the pipeline on the control: on stage A its round-2 route is E-free, so all 16 bytes rank
@@ -59,7 +61,7 @@ anchored not by a §7 control (none can exist for last-round DFA on this constru
 independent BGE/DCA 8/16 wall and the offline validation that the fault→master pipeline closes when
 fed a full round key. Full DFA recovery depends on carving E (step 4.6). No evidence of strength.
 
-Where it held (4.5, T2, `attacks/masked/README.md`): **DCA on the masked working-key core**. The
+Not settled (4.5, T2, `attacks/masked/README.md`): **DCA on the masked working-key core**. The
 attack is proven on the control — against the zero-mask `libhades_sealed_th.so` (`--test-rng zero`,
 an unmasked AES) first-order DCA recovers the whole working key `wk_a1` (FIPS-197 A.1) byte for
 byte, 16/16 at correlation +1.000 in 48 live TracerGrind traces: a chosen-IV decrypt enciphers the
@@ -68,20 +70,42 @@ loaded value `SBOX[in⊕k]` and the table-index low byte of the access address `
 0..11 via the address/data channel and the fixed J0 counter bytes 12..15 via the round-1 MixColumns
 output. The shuffled negative control does not recover, so the recovery tracks the right inputs.
 Against the shipped masked `libhades_sealed.so` the same first-order attack **does not recover**
-within 5000 traces / 1800 s CPU (31 traces, no candidate), and the **second-order** centred-product
-variant does not recover within 5000 traces / 2400 s either — the first-order Boolean masking with
-per-invocation S-box table recomputation holds against this first- and second-order DCA at this
-budget. That is a measured cost, the Phase-5 baseline, not evidence of strength (`key-domain.md`
-§5.2): a higher order, a profiled/collision attack, or a larger budget is out of this step.
+from the 31 traces it captured before its time budget ran out (the 5000-trace budget is a nominal
+cap), and the **second-order** centred-product variant, on the same 31 traces and bytes 0..11 only,
+does not recover either. The unmasked gate itself used 48 traces, so 31 traces say nothing about the
+mask: 4.5 proves the attack pipeline, not the cost of the masking (`key-domain.md` §5.2). A Phase-5
+baseline needs thousands of traces, so a cheaper or longer acquisition comes first.
+
+Where it gave way (4.6, T3, `attacks/domain/README.md`): **E rebuild and re-seal**, exactly as the
+step-3.5 review predicted (`docs/android.md` §5.4). The domain encoding `E` is reconstructed
+**offline from the untouched sealed `.so`**, with no tracer and without running the library: `M` is
+the HMAC over the non-writable `PT_LOAD` segments, `D` is the SHA-256 of the KAT outputs (KATs 1–6
+the published vectors, KAT 7 a forward evaluation of the embedded root tables), and
+`HDSE = W ⊕ KDF(M‖D)`. `k_sc`, `y` and `W` are pinned jointly by a single HDSE-magic oracle: a
+candidate `(k_sc, y)` is accepted only when the 176-byte writable window XORs to a well-formed HDSE
+(`"HDSE"` + version 2 + a valid `E`), so the oracle confirms all of `k_sc`, `y`, `W` and `E` at
+once and ignores the clear self-test domain `E_st` decoy. The rebuilt `E⁻¹` decodes a published HDS1
+fixture ê to its clear key (`root_c1`, KEY MATCH). The integrity check is then defeated: a copy with
+one inert byte flipped in an inter-section padding gap of a non-writable segment goes silent when
+driven as-is (the stale `W` unmasks a garbage `E` — SILENT OK), and runs normally once re-sealed
+with `W' = HDSE ⊕ KDF(M'‖D)` (HARNESS OK). The whole reconstruction is 67.56 s of
+CPU; re-sealing adds one HMAC + KDF (0.004 s). The seal is obfuscation of the integrity check, not a
+MAC against a reverse engineer. The §7 negative control confirms the measurement: against the
+pre-seal image (`libhades_unsealed.so`) the marker is still present, so the seal slot is located
+trivially and there is no applied seal to reverse — the cost collapses (`COST COLLAPSED`). This also
+answers the root's held half (4.3/4.4): the E-encoded bytes 8..15 rested on `E` alone, and `E` is
+liftable — Phase 5 must add an external encoding whose material is not in the image (`bindToDevice`
+or a backend secret), since nothing in the shipped file can stay secret from a static analyst. 4.6
+measures the cost; it does not re-run BGE to complete the root key (out of scope here).
 
 ## 3. Open questions this report settles
 
 | Question (`PROGRESS.md`) | Answer |
 | --- | --- |
-| Root A half: how much the clear A exposes to BGE on round 1 | BGE and DCA both pull 8 of the 16 root key bytes from the clear half (bytes 0..7) in ~7 s; the E-folded half held, so no master (the remaining 64 bits are a 2^64 search, outside budget). DCA's gate shows the clear half even yields the full key when internal encodings are identity (stage A, 32 traces). DFA is bounded to the same clear half (0/16 on the sealed build) — it cannot even reach 8/16 because, unlike BGE/DCA, it reads only the output and needs E to read bytes 8..15. The clear A half is the common entry; closing the E half is 4.6 |
+| Root A half: how much the clear A exposes to BGE on round 1 | BGE and DCA both pull 8 of the 16 root key bytes from the clear half (bytes 0..7) in ~7 s; the E-folded half held, so no master (the remaining 64 bits are a 2^64 search, outside budget). DCA's gate shows the clear half even yields the full key when internal encodings are identity (stage A, 32 traces). DFA is bounded to the same clear half (0/16 on the sealed build) — it cannot even reach 8/16 because, unlike BGE/DCA, it reads only the output and needs E to read bytes 8..15. The clear A half is the common entry; the E half rested on `E` alone, and 4.6 shows `E` is liftable offline (completing the root key via BGE-with-E is a Phase-5-relevant note, not run here) |
 | Mixing bijections: full-rank 4×4 sub-blocks in MB | Not settled by 4.3: BGE strips the internal encodings whatever the sub-block ranks. Open for Phase 5 |
-| Masked working-key core: does the first-order mask hold against DCA | 4.5: first-order DCA breaks the zero-mask control (16/16, 48 traces) but does not recover the shipped masked core at first or second order within 5000 traces / 1800–2400 s. First-order masking + table recomputation holds at this budget; Phase 5 keeps the number as its baseline |
-| Seal: E rebuild offline and the re-seal cost | _4.6_ |
+| Masked working-key core: does the first-order mask hold against DCA | 4.5: first-order DCA breaks the zero-mask control (16/16, 48 traces) but does not recover the shipped masked core at first or second order from the 31 traces captured. Not settled: that is fewer traces than the unmasked gate used, so it is not a cost for the mask. Phase 5 needs thousands of traces before it has a baseline |
+| Seal: E rebuild offline and the re-seal cost | 4.6: `E` is rebuilt offline from the untouched sealed `.so` in 67.56 s (`HDSE = W ⊕ KDF(M‖D)`, with `k_sc`/`y`/`W` pinned jointly by the HDSE-magic oracle) and decodes a fixture ê to `root_c1`; a code-patched copy re-seals (one HMAC + KDF, 0.004 s) and passes its KATs while patched-not-resealed is silent. Confirmed as predicted (`android.md` §5.4). Phase 5 needs seal/encoding material that is not in the image |
 | HDS1 verify `T ⊕ T_blob` forgery oracle | _4.7_ |
 
 ## 4. Not protected

@@ -1,22 +1,29 @@
 name: CI
 
+# One run per change: pull requests and main. A branch with no PR runs on demand
+# (`gh workflow run ci.yml --ref <branch>`). The nightly run never skips the 4.5 live tracing.
 on:
   push:
+    branches: [main]
   pull_request:
+  workflow_dispatch:
+  schedule:
+    - cron: "17 3 * * *"
 
 # Least privilege: CI only reads the repo. No secrets are used anywhere in this workflow.
 permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.ref }}
+  # Only a superseded pull request run is cancelled; every commit on main keeps its own verdict.
+  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
   cancel-in-progress: true
 
 env:
   # Keep in sync with hades/build.gradle.kts and gradle/gradle-daemon-jvm.properties.
   JAVA_VERSION: "21"
   ANDROID_PLATFORM: "platforms;android-37.0"
-  ANDROID_NDK: "ndk;28.2.13676358"
+  ANDROID_NDK: "ndk;28.2.13676358"  # also the path of the "Cache the NDK" steps
   ANDROID_CMAKE: "cmake;3.22.1"
   # External differential reference (docs/key-domain.md §1 decision 3, §10 row 2.9): BoringSSL
   # release tag 0.20261105.0. The SHA is what is trusted; the fetch verifies it.
@@ -156,11 +163,25 @@ jobs:
           done
 
       # ubuntu-latest ships the Android SDK + cmdline-tools at $ANDROID_HOME; no third-party action needed.
+      - name: Cache the NDK
+        uses: actions/cache@v6
+        with:
+          path: /usr/local/lib/android/sdk/ndk/28.2.13676358
+          key: ndk-${{ runner.os }}-${{ env.ANDROID_NDK }}
+
       - name: Install SDK platform, NDK and CMake
-        run: |
-          SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
-          yes | "$SDKMANAGER" --licenses > /dev/null || true
-          "$SDKMANAGER" --install "$ANDROID_PLATFORM" "$ANDROID_NDK" "$ANDROID_CMAKE"
+        run: bash .github/scripts/install-android-sdk.sh "$ANDROID_PLATFORM" "$ANDROID_NDK" "$ANDROID_CMAKE"
+
+      # The TestKit builds below use their own Gradle home, which setup-gradle does not cache. Without
+      # this, every run downloads AGP and its dependencies again and Maven Central may answer 429.
+      - name: Cache the TestKit dependencies
+        uses: actions/cache@v6
+        with:
+          path: |
+            plugin/build/testkit/caches/modules-2
+            !plugin/build/testkit/caches/modules-2/*.lock
+          key: testkit-modules-${{ hashFiles('gradle/libs.versions.toml', 'gradle/wrapper/gradle-wrapper.properties', 'plugin/**/*.kts', 'plugin/src/test/**') }}
+          restore-keys: testkit-modules-
 
       # Gradle plugin com.cezila.hades (docs/android.md §2, §10 row 3.6): TestKit builds of a fixture
       # app with the NDK installed above - exampleSecrets() debug (3 ABIs) and release with random
@@ -217,11 +238,14 @@ jobs:
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v6
 
+      - name: Cache the NDK
+        uses: actions/cache@v6
+        with:
+          path: /usr/local/lib/android/sdk/ndk/28.2.13676358
+          key: ndk-${{ runner.os }}-${{ env.ANDROID_NDK }}
+
       - name: Install SDK platform, NDK and CMake
-        run: |
-          SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
-          yes | "$SDKMANAGER" --licenses > /dev/null || true
-          "$SDKMANAGER" --install "$ANDROID_PLATFORM" "$ANDROID_NDK" "$ANDROID_CMAKE"
+        run: bash .github/scripts/install-android-sdk.sh "$ANDROID_PLATFORM" "$ANDROID_NDK" "$ANDROID_CMAKE"
 
       # JVM: reflection over the public API - no method returns key bytes outside the whitelist,
       # KeyHandle exposes no ref and no bytes, nothing Serializable/Parcelable, toString without
@@ -291,10 +315,23 @@ jobs:
   attacks:
     name: Attack harness (Phase 4)
     runs-on: ubuntu-latest
-    timeout-minutes: 150
+    timeout-minutes: 180
     steps:
       - name: Checkout
         uses: actions/checkout@v7
+        with:
+          fetch-depth: 0  # the next step compares with the base commit
+
+      # The 4.5 steps trace live for ~50 min. They are left out only when no changed file can reach
+      # the measured library, the driver or the attacks (docs/attacks.md §3); nightly always runs them.
+      - name: Does this change need the 4.5 live tracing?
+        id: masked
+        run: |
+          needed=$(bash .github/scripts/masked-dca-needed.sh "$EVENT" "$BASE")
+          echo "needed=$needed" | tee -a "$GITHUB_OUTPUT"
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE: ${{ github.event_name == 'pull_request' && 'HEAD^1' || github.event.before }}
 
       - name: Set up JDK
         uses: actions/setup-java@v6
@@ -324,23 +361,29 @@ jobs:
       # the stage A and zero-RNG controls compute the same function; the unsealed image unwraps
       # nothing; the shipped library refuses the RNG hook; the key check accepts the C.1 key.
       # Controls: a corrupted driver output is reported; every one-bit-off key is rejected.
-      # This ctest run also covers step 4.3 (T1 BGE) and step 4.4 (T1 DCA + DFA, attacks/root).
-      # GATES (if either fails the build goes red): `root_bge_gate_stagea` and `root_dca_gate_stagea`
-      # recover the C.1 key from the stage-A control, checked by hds_keycheck. RECORDED, non-gating
-      # (a non-recovery is a result, docs/attacks.md §4): `root_bge_target_stagec`,
+      # This ctest run also covers step 4.3 (T1 BGE), step 4.4 (T1 DCA + DFA, attacks/root) and
+      # step 4.6 (T3 E rebuild + re-seal, attacks/domain).
+      # GATES (if any fails the build goes red): `root_bge_gate_stagea` and `root_dca_gate_stagea`
+      # recover the C.1 key from the stage-A control, checked by hds_keycheck; `domain_seal_rebuild_target`
+      # rebuilds E from the sealed target offline, decodes a published fixture e^ to its C.1/C.3 key
+      # (KEY MATCH) and re-seals a patched copy so it passes its KATs. RECORDED, non-gating (a
+      # non-recovery is a result, docs/attacks.md §4): `root_bge_target_stagec`,
       # `root_dca_target_stagec`, and `root_dfa_record_stagea` + `root_dfa_target_stagec` (DFA is
       # recorded at both stages, no gate: no control gives last-round DFA a clean 16/16 recovery
-      # because the E-encoded output half is never stripped; full recovery folds into 4.6). All
-      # write hades-attack-report/1 JSON into build/attacks/reports/. Must never be skipped or made
+      # because the E-encoded output half is never stripped). The 4.6 negative control
+      # `domain_seal_negctl_unsealed` must show the cost collapse on the pre-seal image. All write
+      # hades-attack-report/1 JSON into build/attacks/reports/. 4.6 runs here, tool-free (the seal
+      # and E are reconstructed offline from the file, no tracer). Must never be skipped or made
       # non-blocking.
-      - name: Harness + 4.3 BGE + 4.4 DCA/DFA - driver, key check, report format, root attacks (host, Release)
+      - name: Harness + 4.3 BGE + 4.4 DCA/DFA + 4.6 E-rebuild/re-seal - driver, key check, report format, root + domain attacks (host, Release)
         run: |
           cmake -S attacks -B build/attacks -DHADES_ATTACK_LIB_DIR="$PWD/build/runtime-rel/sealed" \
             -DHADES_TEST_BLOB_DIR="$PWD/generator/build/test-blobs"
           cmake --build build/attacks
           # The 4.5 masked-core DCA has no offline route (masks are drawn at runtime, key-domain.md
           # §5.2); its tests are labelled `needs_tools` and run in the dedicated step after the tool
-          # build. Everything else, including the 4.3/4.4 root gates, runs here tool-free.
+          # build. Everything else, including the 4.3/4.4 root gates and the 4.6 T3 gate +
+          # negative control (offline: no tracer), runs here tool-free.
           ctest --test-dir build/attacks --output-on-failure --verbose -LE needs_tools
 
       # Negative control: a wrong pin must fail the fetch (one repo commit altered, then the Valgrind
@@ -420,7 +463,8 @@ jobs:
       # failure): `masked_dca_gate_zerorng` recovers k_A1 from the zero-mask control, and
       # `masked_dca_negctl_shuffled` must NOT recover it from shuffled inputs.
       - name: 4.5 masked-core DCA gate (tools present)
-        timeout-minutes: 55
+        if: steps.masked.outputs.needed == 'true'
+        timeout-minutes: 75
         run: |
           export HADES_TOOLS_DIR="$PWD/build/tools"
           export HADES_DRIVER="$PWD/build/attacks/hades_driver"
@@ -431,6 +475,7 @@ jobs:
       # masked core. A non-recovery within budget is a recorded cost, so a non-zero exit never turns
       # CI red. Reports land in build/attacks/reports/.
       - name: 4.5 masked-core DCA recorded measurement (tools present, non-gating)
+        if: steps.masked.outputs.needed == 'true'
         timeout-minutes: 60
         run: |
           export HADES_TOOLS_DIR="$PWD/build/tools"
