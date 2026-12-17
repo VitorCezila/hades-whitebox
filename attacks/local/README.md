@@ -18,6 +18,7 @@ docker compose -f attacks/local/compose.yml run --rm attacks shell
 - The working tree is mounted read-only and copied to a Docker volume on each run, uncommitted changes
   included. Ignored files (`local.properties`, secrets, build outputs) are never copied.
 - The copy gets the repository's line endings, so a Windows checkout gives the same bytes as CI.
+- It needs a normal clone: in a `git worktree` the `.git` file points outside the mount.
 - Builds are incremental. The pinned tools are built once and again only when `attacks/tools/` changes.
 - Start over with `docker compose -f attacks/local/compose.yml down -v`.
 - A rerun after the first build takes about 25 s plus the attack itself. The 4.5 gate traces live and
