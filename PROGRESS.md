@@ -7,19 +7,18 @@
 
 ## Current focus
 
-**Phase 5 — Harden** (next). Phase 4 is complete: `docs/attack-report.md` gives the cost per layer.
-Recap of what Phase 4 measured. Root (4.3 BGE, 4.4 DCA/DFA): BGE and DCA both break the stage-A
-control 16/16 and reach 8/16 on the shipped stage-C tables (the clear A half), no master; DFA is
-bounded to the clear half. Masked working-key core (4.5): first-order DCA breaks the zero-mask
-control 16/16 at the gate's 48-trace capture cap and does not recover the shipped core (31 traces
-captured, acquisition-bound) — a weak indication the mask helps, not a cost. Seal (4.6, T3): `E` is
-rebuilt **offline** from the untouched sealed `.so` in 67.56 s and a patched copy re-seals, so the
-E-half rests on `E` alone. HDS1 forgery (4.7, T4): the import verify's `T ⊕ T_blob` is register-only,
-so the attack recombines the two masked-CMAC shares (`t0 ⊕ t1 = T`) read from the `[M]` trace over 6
-live imports and the engine selects the tag; a generator-never-issued blob then imports and
-GCM-verifies under `root_c1` — a documented honest limit (`key-domain.md` §9.2). Phase 5 targets:
-external encoding on root bytes 0..7 and seal/encoding material not in the image (`bindToDevice`, a
-backend secret); a cheaper/longer DCA acquisition for a real masking baseline; hardening the verify.
+**Phase 5 — Harden: step 5.2, DCA acquisition baseline.** The plan is `docs/harden.md`, decided
+2026-12-18:
+- the domain (HDSE) leaves the `.so` and is provisioned by the backend under the root;
+- `bindToDevice` = the `DEVICE` scope over an Android Keystore key;
+- obfuscation is generator source-level (no O-LLVM fork);
+- anti-instrumentation goes last, measured with Frida on the emulator;
+- large DCA acquisitions run nightly or on dispatch.
+
+Every countermeasure PR measures before (a test-only control with that countermeasure off) and after
+(the shipped build) in the same CI run. Phase 4 numbers are in `docs/attack-report.md`. 5.2 comes
+first because the masked core has no DCA baseline yet: 4.5 was acquisition-bound at 31 traces.
+**`harden.md` is never given to `wbc-attacker`.**
 
 ## Milestones
 
@@ -30,7 +29,7 @@ backend secret); a cheaper/longer DCA acquisition for a real masking baseline; h
 | 2 — Key domain | ✅ done | `KeyHandle`, `unwrap`/`wrap`/`import`, AES-GCM over encoded key; round-trip + differential vs BoringSSL |
 | 3 — Android | ✅ done | Gradle plugin + per-build seed, AAR with JNI, self-check on load; demo app decrypts a backend payload |
 | 4 — Break | ✅ done | `attacks/` with BGE, DCA, DFA (+ E/seal, HDS1 forgery) vs phases 1–3; `docs/attack-report.md` gives the cost per layer |
-| 5 — Harden | ⬜ todo | External encodings, masking, anti-DFA, obfuscation, silent failure, `bindToDevice`; before/after metric each |
+| 5 — Harden | 🔄 in progress (plan done) | External encodings, masking, anti-DFA, obfuscation, silent failure, `bindToDevice`; before/after metric each |
 | 6 — Product | ⬜ todo | Factory package + keytool bundle decrypts the demo payload; attacks re-run on the product shape (`docs/product.md`) |
 | 7 — Payments | ⬜ todo | AES DUKPT (X9.24-3) + ISO 9564 format 4 PIN block + secure PIN entry; vectors pass, backend decrypts the PIN block |
 
@@ -82,38 +81,41 @@ Each item is one PR; its oracle and negative control are in `docs/attacks.md` §
 - [x] 4.6 E rebuild + re-seal cost (`wbc-attacker`)
 - [x] 4.7 HDS1 verify forgery oracle; `docs/attack-report.md` complete (closes Phase 4)
 
+## Next up (Phase 5)
+
+Each item is one PR; its oracle, negative control and before/after metric are in `docs/harden.md` §11.
+
+- [x] Phase 5 plan (`docs/harden.md`; domain off the image, DEVICE scope, source-level obfuscation, Frida on emulator)
+- [ ] 5.2 DCA acquisition baseline for the masked core (cheaper capture, nightly thousands; `wbc-attacker`)
+- [ ] 5.3 Root v3: external encoding G (64-bit linear) on the A half
+- [ ] 5.4 Domain off the image: backend `env_dom` under the root, `provision`, seal v2
+- [ ] 5.5 `bindToDevice`: `DEVICE` scope over an Android Keystore key
+- [ ] 5.6 Masking: per-round masks, shuffling, dummy rounds, slot re-randomization
+- [ ] 5.7 Anti-DFA: duplicated rounds 8–10, branch-free contamination
+- [ ] 5.8 Source-level obfuscation + HDS1 verify decoys
+- [ ] 5.9 Anti-instrumentation (TracerPid, prologue checksums), Frida on the emulator
+- [ ] 5.10 Re-run all attacks; `attack-report.md` with before/after (closes Phase 5)
+
 ## Open questions
 
 - Phase 6 review items still open: `docs/product.md` §11 (bundle mask scope, asset loading, seal
   placeholder, keytool form). The NDK requirement goes away with the sealed AAR (decision 1).
-- Root A half (4.3/4.4 answer): the clear A half gives 8/16 root key bytes to BGE and to DCA from the
-  tables alone in ~7 s; the E-folded half held, so no master key. DFA is weaker still — bounded to the
-  clear half (0/16 on the sealed build), since it reads only the output and that half is E-encoded.
-  4.6 answer: `E` is rebuildable offline (below), so the E-half rested on `E` alone; the "did not
-  linearize" in 4.3 was a limit of BGE's phase-1 route, not strength of `E`. Phase 5: external
-  encoding on bytes 0..7, and material not in the image. Completing the root key via BGE-with-`E`
-  was not re-run in 4.6 (out of scope).
-- Masked core DCA (4.5) is not yet a cost baseline: the shipped target resisted 31 captured traces,
-  but the gate's 48 is a capture cap (`--cap-traces 48`), not a minimum — a weak indication the mask
-  helps, not a cost. Order 2 attacks only bytes 0..11. Phase 5 needs a cheaper or longer acquisition
-  (thousands of traces, both halves) before "before/after" numbers on masking mean anything.
-- HDS1 forgery (4.7 answer): recovered. `T ⊕ T_blob` is register-only (the §9.2 debugger reads it in
-  a register), so the `[M]` trace can't; the attack recombines the two masked-CMAC shares
-  (`t0 ⊕ t1 = T`) over 6 live imports and the engine selects the tag (118 candidates → 1). A
-  never-issued blob then imports and GCM-verifies under `root_c1`; the negative control (no memory
-  read) is rejected. One share observation per blob. Honest limit (`key-domain.md` §9.2); Phase 5 may
-  harden the verify (obfuscation, MAC bound to material not in the image).
-- Seal (4.6 answer): confirmed. `E` is rebuilt offline from the untouched stripped Release `.so` in
-  67.56 s (`HDSE = W ⊕ KDF(M ‖ D)`; `k_sc`/`y`/`W` pinned jointly by an HDSE-magic
-  oracle, no code-seed, no stored `Root'(y)`), decodes a fixture ê to `root_c1`; re-sealing a patched
-  copy is one HMAC + KDF (0.004 s) and it passes its KATs. Analyst ≈ 1–3 days offline / minutes with
-  a debugger (`android.md` §5.4). Phase 5 must add seal/encoding material that isn't in the image
-  (`bindToDevice`, a backend secret) — nothing in the shipped file can stay secret from a static analyst.
+- Root A half (4.3/4.4: 8/16 root key bytes from the clear half in ~7 s; DFA bounded to it) →
+  addressed by 5.3 (G on bytes 0..7). Completing the root key via BGE-with-`E` stays unmeasured until
+  5.10.
+- Masked-core DCA has no baseline yet (4.5: acquisition-bound at 31 traces; order 2 covered only bytes
+  0..11) → 5.2.
+- E/seal (4.6: E rebuilt offline in 67.56 s, re-seal 0.004 s) → 5.4 moves HDSE off the image, and
+  5.5 adds device material. Nothing left in the file can stay secret from a static analyst.
+- HDS1 forgery (4.7: share recombination, 118 candidates → 1, one observation per blob) → 5.8
+  (decoys + obfuscation). After 5.4 `k_mac` is off the image. A debugger still forges
+  (`key-domain.md` §9.2).
+- `product.md` §4.1 domain bundle vs `harden.md` §3: Phase 6 must reconcile them (HDSE now comes
+  from the backend).
 - JNI: one global mutex serializes every operation of every `Hades` instance (android.md §8, 3.7).
   Benchmark multi-threaded use in Phase 6; per-engine locking if it matters.
-- Mixing bijections: Phase 1 samples uniform GL(n,2); check whether Chow requires full-rank 4×4
-  sub-blocks in MB (`docs/chow-math.md` §6) before Phase 5 hardening. 4.3 did not settle it: BGE
-  strips the internal encodings either way.
+- Mixing bijections: decided in `harden.md` §1 decision 8 — keep uniform GL(n,2). 4.3 showed BGE
+  strips the internal encodings whatever the sub-block rank. Remove this line when 5.3 lands.
 
 ## Latest numbers
 
