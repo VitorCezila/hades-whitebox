@@ -344,6 +344,76 @@ def _parse_m(line):
 _CH_ADDR0 = 100  # channel tag for START_ADDRESS low byte (data channels are the byte offset)
 
 
+def _m_ins(line):
+    """The INS_ADDRESS integer of an [M] record, or None. Used to find the per-decrypt period when
+    splitting a batched trace; the sample parsing is still done by _index_trace."""
+    parts = line.split()
+    try:
+        return int(parts[parts.index("INS_ADDRESS:") + 1], 16)
+    except (ValueError, IndexError):
+        return None
+
+
+def _detect_period(ins, window=120000, min_occ=3, min_gap=256, tol=50):
+    """The per-decrypt record period rpd of a batched masked-core trace, or None.
+
+    Each `decrypt` runs the identical control-flow-oblivious sequence (that obliviousness is what
+    makes the core attackable at all), so the reversed [M] stream is periodic with period rpd over
+    the decrypt region at the end. EXEC_ID gives no boundary (the driver's between-line loop runs
+    outside the filtered library and does not advance it), so the period is read from the code
+    itself: instructions whose occurrences are evenly spaced (gap variation < tol, gap > min_gap, to
+    skip tight intra-round loops) vote for their spacing, and the winning spacing is the one the
+    stream actually autocorrelates at -- the block period, not a round sub-period. Measured on the
+    zero-mask build, the block period beats every round-length candidate on autocorrelation
+    (docs/attacks.md as built in 5.2)."""
+    import statistics  # noqa: F401 (kept for parity; median via sorted below to avoid float)
+    W = min(window, len(ins))
+    pos = {}
+    for i in range(W):
+        pos.setdefault(ins[i], []).append(i)
+    votes = {}
+    for ps in pos.values():
+        if len(ps) < min_occ:
+            continue
+        d = [ps[j + 1] - ps[j] for j in range(len(ps) - 1)]
+        if max(d) - min(d) < tol and min(d) > min_gap:
+            g = round(sum(d) / len(d))
+            votes[g] = votes.get(g, 0) + 1
+    if not votes:
+        return None
+
+    def autocorr(p):
+        w = min(40000, len(ins) - p)
+        if w <= 0:
+            return 0.0
+        return sum(1 for i in range(w) if ins[i] == ins[i + p]) / w
+
+    best = max(votes, key=lambda g: (round(autocorr(g), 3), votes[g]))
+    return best if autocorr(best) > 0.5 else None
+
+
+def _segment_reversed(mlines, k):
+    """Split the REVERSED (end-of-file first) [M] lines of a batched trace into the last `k` decrypt
+    segments, returned in SCRIPT order (so they line up with the IVs). Each segment is a list of [M]
+    lines kept newest-first, which is what _index_trace wants.
+
+    One traced process runs `unwrap` once then K `decrypt` lines, amortising the KW-256 unwrap
+    (~99.8% of the trace) over K J0 blocks (docs/harden.md section 5). For k == 1 this returns the
+    whole stream as a single segment -- exactly the one-decrypt-per-process parse of 4.5. For k > 1
+    it finds the record period (see _detect_period) and cuts the first k periods off the end (the k
+    decrypts; the unwrap sits before them). Returns [] if the period can't be found or the stream is
+    too short, so the caller aborts rather than mis-pairing a J0 with the wrong IV."""
+    if k <= 1:
+        return [mlines]
+    ins = [_m_ins(ln) for ln in mlines]
+    rpd = _detect_period(ins)
+    if not rpd or len(mlines) < k * rpd:
+        return []
+    segs = [mlines[j * rpd:(j + 1) * rpd] for j in range(k)]
+    segs.reverse()  # newest-first -> script order (segs[0] == the first decrypt of the batch)
+    return segs
+
+
 def _index_trace(lines, modes, seg_maxlen, seg_cap):
     """ADDRESS-INDEXED trace keyed by (INS_ADDRESS, occurrence, byte/channel). `lines` is fed in
     REVERSE (end-of-file first) by the caller, so the occurrence counter here counts FROM THE END:
@@ -444,34 +514,49 @@ def _parse_samples(txt, modes=MODES, seg_maxlen=4, seg_cap=0):
 
 
 def capture(driver, lib, unwrap_line, ivs, zero_rng, tools_dir, workdir, deadline_s, seg_maxlen,
-            seg_cap, filt, tail_bytes):
-    """One TracerGrind process per IV: unwrap k_A1, then a wrong-tag decrypt at the chosen IV (so
-    CIPH_K(IV||00000001) runs for the tag compare). Each texttrace is parsed into an ADDRESS-INDEXED
-    dict (see _index_trace), the raw/text files are deleted immediately, and no new process is
-    launched once deadline_s wall-clock seconds have elapsed. Returns a list of equal-length byte
-    vectors aligned over the common (INS_ADDRESS, occurrence, byte) keys, or None if the tools /
-    driver / trace format are unavailable."""
+            seg_cap, filt, tail_bytes, decrypts_per_proc=1):
+    """Trace the masked core and return one sample dict per IV, in IV order.
+
+    Each traced process runs `unwrap` once then up to `decrypts_per_proc` wrong-tag `decrypt` lines
+    at the chosen IVs (so CIPH_K(IV||00000001) runs for the tag compare before any plaintext). The
+    KW-256 unwrap is ~99.8% of the trace, so batching K decrypts amortises it over K J0 blocks
+    (docs/harden.md section 5). The single texttrace tail is split into the K per-decrypt segments at
+    the EXEC_ID gaps the driver's between-line loop leaves (see _segment_reversed), and each segment
+    is parsed into an ADDRESS-INDEXED dict by the unchanged _index_trace. The raw/text files are
+    deleted immediately, and no new process is launched once deadline_s wall-clock seconds have
+    elapsed. Returns a list of equal-length byte vectors aligned over the common
+    (INS_ADDRESS, occurrence, byte) keys, or None if the tools / driver / trace format are
+    unavailable."""
     valgrind = _tool(tools_dir, "prefix", "bin", "valgrind")
     texttrace = _tool(tools_dir, "prefix", "bin", "texttrace")
     if not (driver and tools_dir and unwrap_line and valgrind and texttrace
             and os.path.exists(driver) and os.path.exists(valgrind) and os.path.exists(texttrace)):
         return None
+    k = max(1, decrypts_per_proc)
+    batches = [ivs[b:b + k] for b in range(0, len(ivs), k)]
     dicts = []
     tstart = time.time()
+    first_proc = True
+    # Per-phase cost accounting (docs/harden.md section 5: "report the cost per trace"). The three
+    # phases are the TracerGrind run, the texttrace render and the tail parse; raw/txt bytes are the
+    # file sizes before they are deleted. Summed over the processes run; run() divides by the traces
+    # captured, so batching shows up directly as a lower per-trace cost.
+    cost = {"vg_s": 0.0, "tt_s": 0.0, "parse_s": 0.0, "raw_bytes": 0, "txt_bytes": 0}
     try:
-        for i, iv in enumerate(ivs):
-            if i > 0 and time.time() - tstart > deadline_s:
+        for bi, batch in enumerate(batches):
+            if bi > 0 and time.time() - tstart > deadline_s:
                 print("[dca] acquisition deadline reached after %d traces (%.0fs budget)"
-                      % (i, deadline_s), file=sys.stderr)
+                      % (len(dicts), deadline_s), file=sys.stderr)
                 break
-            script = os.path.join(workdir, "mdca_%d.script" % i)
+            script = os.path.join(workdir, "mdca_%d.script" % bi)
             with open(script, "w") as f:
                 f.write(unwrap_line + "\n")
                 # ct||tag = 16-byte ct ++ 16-byte zero tag (NON-empty ct so a cipher operation
                 # definitely runs; the tag will not verify -> AUTH, but verify-then-decrypt computes
-                # CIPH_K(J0) first).
-                f.write("decrypt k0 %s - %s\n" % (bytes(iv).hex(), "00" * 32))
-            raw = os.path.join(workdir, "mdca_%d.trace" % i)
+                # CIPH_K(J0) first). One line per IV in this batch, in order.
+                for iv in batch:
+                    f.write("decrypt k0 %s - %s\n" % (bytes(iv).hex(), "00" * 32))
+            raw = os.path.join(workdir, "mdca_%d.trace" % bi)
             # Filter on the loaded LIBRARY module (the AES runs inside the dlopen'd .so, not the
             # driver image). filt="" -> no filter.
             cmd = [valgrind, "--tool=tracergrind"]
@@ -481,36 +566,67 @@ def capture(driver, lib, unwrap_line, ivs, zero_rng, tools_dir, workdir, deadlin
             if zero_rng:
                 cmd += ["--test-rng", "zero"]
             cmd += ["--script", script]
+            tvg = time.time()
             subprocess.run(cmd, capture_output=True, check=True, timeout=600)
+            cost["vg_s"] += time.time() - tvg
             # texttrace takes TWO args (raw trace in, text out) and writes to the FILE; it prints
             # nothing to stdout (SideChannelMarvels/Tracer texttrace.c main()).
-            txtfile = os.path.join(workdir, "mdca_%d.txt" % i)
+            txtfile = os.path.join(workdir, "mdca_%d.txt" % bi)
+            ttt = time.time()
             subprocess.run([texttrace, raw, txtfile], capture_output=True, check=True, timeout=600)
+            cost["tt_s"] += time.time() - ttt
+            try:
+                cost["raw_bytes"] += os.path.getsize(raw)
+                cost["txt_bytes"] += os.path.getsize(txtfile)
+            except OSError:
+                pass
+            tpar = time.time()
             tail = _read_tail(txtfile, tail_bytes)
-            # Feed REVERSED (end-of-file first): occurrences counted from the end, so only the tail
-            # is scanned yet the J0 keys still align across traces.
-            (samples, n_lines, n_m, n_sel, n_addr, first,
-             total_samp, min_exec, max_exec) = _index_trace(reversed(tail), MODES, seg_maxlen, seg_cap)
+            # Keep only [M] lines (newest first), then split into the last len(batch) decrypt
+            # segments in script order. Each is parsed exactly as a single-decrypt trace was in 4.5.
+            mlines = [ln for ln in reversed(tail) if ln[:3] == "[M]"]
+            segs = _segment_reversed(mlines, len(batch))
+            cost["parse_s"] += time.time() - tpar
             for junk in (raw, txtfile, script):
                 try:
                     os.remove(junk)
                 except OSError:
                     pass
-            if i == 0:
-                print("[dca] trace0: %d tail lines scanned, %d [M] records, %d distinct INS_ADDR, "
-                      "%d records kept (LEN<=%d), %d samples kept, kept EXEC_ID %s..%s (max is the "
-                      "trace end)"
-                      % (n_lines, n_m, n_addr, n_sel, seg_maxlen, total_samp,
-                         min_exec, max_exec), file=sys.stderr)
-                for ln in first[:2]:
-                    print("[dca] trace0 kept: %s" % ln[:160], file=sys.stderr)
-            if not samples:
+            if len(segs) != len(batch):
+                # The period was not found or the tail was too short: the segmentation is unreliable
+                # for this build. Fail cleanly (None) rather than mis-pair a J0 with the wrong IV.
+                print("[dca] segmentation failed: %d segments for %d decrypts -- capture aborted "
+                      "(raise --tail-bytes or lower --decrypts-per-proc)" % (len(segs), len(batch)),
+                      file=sys.stderr)
                 return None
-            dicts.append(samples)
+            for si, seg in enumerate(segs):
+                tp = time.time()
+                (samples, n_lines, n_m, n_sel, n_addr, firstln,
+                 total_samp, min_exec, max_exec) = _index_trace(seg, MODES, seg_maxlen, seg_cap)
+                cost["parse_s"] += time.time() - tp
+                if first_proc and si == 0:
+                    print("[dca] proc0 decrypts=%d; seg0: %d lines, %d [M], %d distinct INS_ADDR, "
+                          "%d kept (LEN<=%d), %d samples, EXEC_ID %s..%s"
+                          % (len(batch), n_lines, n_m, n_addr, n_sel, seg_maxlen, total_samp,
+                             min_exec, max_exec), file=sys.stderr)
+                    for ln in firstln[:2]:
+                        print("[dca] seg0 kept: %s" % ln[:160], file=sys.stderr)
+                if not samples:
+                    return None
+                dicts.append(samples)
+            if first_proc:
+                nd = max(1, len(dicts))
+                print("[dca] proc0 cost: vg=%.1fs texttrace=%.1fs parse=%.1fs raw=%dMB txt=%dMB "
+                      "over %d decrypts -> %.1fs/trace"
+                      % (cost["vg_s"], cost["tt_s"], cost["parse_s"], cost["raw_bytes"] >> 20,
+                         cost["txt_bytes"] >> 20, len(dicts),
+                         (cost["vg_s"] + cost["tt_s"] + cost["parse_s"]) / nd), file=sys.stderr)
+                first_proc = False
     except (subprocess.SubprocessError, OSError):
         return None
     if not dicts:
         return None
+    cost["n"] = len(dicts)
     vecs, keys = _align_traces(dicts)
     n_common = len(keys)
     # Which channel carries IV-dependent variation? Split the varying columns (before dedup) into
@@ -528,7 +644,7 @@ def capture(driver, lib, unwrap_line, ivs, zero_rng, tools_dir, workdir, deadlin
     if n_common == 0:
         return None
     flags = bytes(1 if key[2] >= _CH_ADDR0 else 0 for key in keys)  # per-column channel: 1 = address
-    return vecs, flags
+    return vecs, flags, cost
 
 
 # -------------------------------------------------------------------- capture cache
@@ -541,8 +657,9 @@ def _cache_path(args, n):
         return None
     lib = os.path.basename(args.library)
     z = "z" if args.zero_rng else "r"
-    return os.path.join(base, "mdca_cap_%s_%s_n%d_L%d_S%d.bin"
-                        % (lib, z, n, args.seg_maxlen, args.seg_cap))
+    return os.path.join(base, "mdca_cap_%s_%s_n%d_L%d_S%d_K%d.bin"
+                        % (lib, z, n, args.seg_maxlen, args.seg_cap,
+                           args.decrypts_per_proc))
 
 
 def _save_cache(path, traces, flags):
@@ -614,7 +731,8 @@ def run(args, workdir):
     inputs = [counter_block(iv) for iv in ivs]
 
     res = {"order": args.order, "traces": 0, "trace_bytes": 0, "acq_s": 0.0,
-           "master": None, "note": "", "kept_cols": "-", "reused": False}
+           "master": None, "note": "", "kept_cols": "-", "reused": False,
+           "per_trace_s": "-", "vg_per_trace_s": "-", "txt_mb_per_trace": "-"}
 
     t0 = time.time()
     # The gate and its shuffle-control share one capture (docs/attacks.md section 7): whoever runs
@@ -635,10 +753,19 @@ def run(args, workdir):
         filt = os.path.basename(args.library) if args.filter is None else args.filter
         cap = capture(args.driver, args.library, unwrap_line, ivs, args.zero_rng,
                       args.tools_dir, workdir, deadline, args.seg_maxlen, args.seg_cap, filt,
-                      args.tail_bytes)
+                      args.tail_bytes, args.decrypts_per_proc)
         if cap:
-            traces, flags = cap
+            traces, flags, cost = cap
             _save_cache(cache, traces, flags)
+            # Per-trace cost (docs/harden.md section 5): the mean over the traces captured this run.
+            nc = max(1, cost.get("n", len(traces)))
+            res["per_trace_s"] = round((cost["vg_s"] + cost["tt_s"] + cost["parse_s"]) / nc, 2)
+            res["vg_per_trace_s"] = round(cost["vg_s"] / nc, 2)
+            res["txt_mb_per_trace"] = round((cost["txt_bytes"] >> 20) / nc, 1)
+            print("[dca] capture cost per trace: %.2fs total (vg %.2fs + texttrace %.2fs + parse "
+                  "%.2fs), %.1f MB texttrace, over %d traces"
+                  % (res["per_trace_s"], cost["vg_s"] / nc, cost["tt_s"] / nc,
+                     cost["parse_s"] / nc, res["txt_mb_per_trace"], nc), file=sys.stderr)
     res["acq_s"] = round(time.time() - t0, 3)
 
     if not traces:
@@ -735,6 +862,10 @@ def main():
                          "the end); avoids scanning the full multi-GB dump. 0 = whole file")
     ap.add_argument("--filter", default=None,
                     help="TracerGrind --filter module (default: the library basename; \"\" disables)")
+    ap.add_argument("--decrypts-per-proc", type=int, default=100,
+                    help="decrypts (J0 blocks) per traced process. The KW-256 unwrap is ~99.8%% of a "
+                         "trace, so batching K decrypts amortises it K-fold (docs/harden.md section 5). "
+                         "1 = the 4.5 one-decrypt-per-process behaviour")
     ap.add_argument("--acq-budget-frac", type=float, default=0.6,
                     help="fraction of budget_cpu_s spent on acquisition before stopping")
     ap.add_argument("--cap-cols", type=int, default=2000, help="order-1 sample columns kept")
@@ -787,6 +918,9 @@ def main():
                "--cost", "trace_bytes=%d" % res["trace_bytes"],
                "--cost", "acquisition_s=%s" % res["acq_s"],
                "--cost", "analysis_cpu_s=%s" % cpu,
+               "--cost", "per_trace_s=%s" % res["per_trace_s"],
+               "--cost", "vg_per_trace_s=%s" % res["vg_per_trace_s"],
+               "--cost", "txt_mb_per_trace=%s" % res["txt_mb_per_trace"],
                "--note", res["note"]]
         if recovered:
             cmd += ["--cost", "traces_to_recover=%d" % res["traces"]]
