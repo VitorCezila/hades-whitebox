@@ -151,6 +151,24 @@ it.
     re-seals: the patched-not-resealed copy is driven silent (`SILENT OK`), the re-sealed copy
     passes the harness (`HARNESS OK`). The negative control `domain_seal_negctl_unsealed` detects
     the pre-seal marker first and prints `COST COLLAPSED` without reconstruction or decode.
+- **As built in 4.7** (2026-12-18, `attacks/hds1/`):
+  - `forge.py` measures the HDS1 import-verify forgery oracle (T4). The verify's fold
+    `(t0 ⊕ T_blob) ⊕ t1 = T ⊕ T_blob` is register-only, so TracerGrind's `[M]` channel (memory
+    accesses, not registers) can't read it — the first gate run proved it (`0/16` fold bytes, only
+    the submitted-tag echo). Instead the attack reads the two Boolean CMAC shares `t0`, `t1` from the
+    `[M]` trace and **recombines** them (`t0 ⊕ t1 = T`): it pairs two buffer groups whose per-byte
+    values XOR to a constant across the live imports (neither an echo), giving a ranked candidate
+    list, and the engine selects the real tag — all candidates imported in one driver process, one
+    returns `ok`. So it needs the pinned tools and the driver (`HADES_TOOLS_DIR`/`HADES_DRIVER`) and
+    carries the `needs_tools` label, like 4.5. The forged blob is a published fixture ê with its
+    usage byte changed (never issued by the generator); ê still decodes to `root_c1`, so the import
+    is confirmed by a reference GCM check (`harness_selftest`), never by extracting key bytes.
+  - The gate `hds1_forge_gate` (`needs_tools`, run after the tool build) recovers the tag and the
+    forged blob imports + GCM-verifies (`FORGERY ACCEPTED`). The negative control
+    `hds1_forge_negctl_noracle` is tool-free (no tracer): the same blob with a guessed tag is
+    rejected (`INVALID_BLOB`, no slot), so it runs in the main `-LE needs_tools` step. A tool-free
+    `hds1_forge_selftest` validates the share-recombination math against a synthetic trace (and
+    guards against the register-only regression) without a tracer.
 - **What turns CI red.** A harness error, a failed key check *on a control* (§7), or a tool fetch
   mismatch. A real target that isn't recovered is a recorded result, not a failure. A real target
   that *is* recovered is also a recorded result: Phase 4 expects breaks.
