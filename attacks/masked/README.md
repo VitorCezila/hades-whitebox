@@ -110,11 +110,44 @@ python3 attacks/masked/dca.py --library <lib.so> --driver <hades_driver> \
         --order {1,2} [--zero-rng] [--shuffle-control] [--gate]
 ```
 
+## 5.2: batched acquisition (amortising the unwrap)
+
+Step 4.5 ran **one TracerGrind process per trace** at ~20 s each, so only ~40–48 traces fit the
+budget — acquisition-bound, not a measure of the mask. Step 5.2 (`docs/harden.md` §5) measured where
+the cost went: the **KW-256 unwrap** that sets up the `k0` handle is ~99.8 % of a trace (908 MB raw;
+each J0 `decrypt` adds ~1.6 MB), and `texttrace` rendering the whole dump is the wall-time
+bottleneck. So each traced process now runs `unwrap` once then **K `decrypt`s** (`--decrypts-per-proc`,
+default 100), amortising the unwrap K-fold.
+
+Splitting the one trace back into K per-decrypt J0 traces: **EXEC_ID gives no boundary** — with the
+library instruction filter on, the driver's between-line loop (getline/parse/dispatch) runs outside
+the filtered module and does not advance EXEC_ID, so consecutive decrypts are contiguous. But each
+`decrypt` is control-flow **oblivious** (the premise the whole DCA rests on), so the reversed `[M]`
+stream is **periodic** over the decrypt region at the end. `_detect_period` reads the record period
+`rpd` from the code itself: instructions whose occurrences are evenly spaced (gap variation < `tol`,
+gap > `min_gap` to skip tight intra-round loops) vote for their spacing, and the winner is the
+spacing the stream actually **autocorrelates** at — the block period, not a round sub-period (on the
+zero-mask build the block period scored 0.92 while every round-length candidate collapsed to ≈ 0).
+`_segment_reversed` then cuts the last K periods off the end (the K decrypts; the unwrap sits before
+them), newest-first, and returns them in script order so each J0 pairs with its IV. If the period
+can't be found or the tail is too short the capture aborts rather than mis-pair a J0 with the wrong
+IV. `K == 1` keeps the exact 4.5 whole-tail parse. **The CPA, alignment and key check are
+unchanged** — a segment is parsed exactly as a single-decrypt trace was.
+
+Measured in the local container (zero-mask gate, K = 48 in one process): **KEY MATCH 16/16** at corr
++1.000, the shuffled control KEY MISMATCH, **~0.94 s/trace** (vg 0.33 + texttrace 0.52 + parse 0.09)
+versus ~20 s/trace at one process per trace. The per-trace cost (`per_trace_s`, `vg_per_trace_s`,
+`txt_mb_per_trace`) is in the report JSON. CI is the authoritative run.
+
 ## Budget / cost
 
-Budgets are set in `attacks/CMakeLists.txt` (gate `traces 2000`, `cpu_s 900`; targets `traces 5000`,
-`cpu_s 1800`/`2400`). The attack caps the TracerGrind processes it actually launches (`--cap-traces`,
-default 40 — the signed value model separates the clear gate in a few dozen traces; validated at N=24 and N=48 on a synthetic clear-AES trace) and the pure-Python CPA columns
+The shipped-target trace count is a build variable (`attacks/CMakeLists.txt`):
+`HADES_MDCA_TARGET_TRACES` (+ `HADES_MDCA_CPU_S`, `HADES_MDCA_PER_PROC`), with the ctest timeout
+computed from them. CI passes **2000 traces** on `schedule`/`workflow_dispatch` and the **50-trace
+smoke** default on a pull request; the number is recorded from the nightly/dispatch run. The gate and
+its shuffled control batch all 48 clear-gate traces in one process. The attack caps the TracerGrind
+processes it launches (`--cap-traces`; the signed value model separates the clear gate in a few dozen
+traces; validated at N=24 and N=48 on a synthetic clear-AES trace) and the pure-Python CPA columns
 (`--cap-cols`) and the kept byte-accesses (`--seg-cap`, `--seg-maxlen`); acquisition is capped to `--acq-budget-frac` (default 0.6) of `--budget-cpu-s` wall-clock and then the CPA runs on the traces collected, so a run can never hang the runner. The CPA math (both phases, signed value
 model) is validated against a synthetic clear-AES intermediate trace; the live capture, trace
 alignment and the masked-target outcome are measured in CI, the authoritative source. The report
