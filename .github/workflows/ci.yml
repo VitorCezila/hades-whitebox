@@ -385,7 +385,10 @@ jobs:
           # a smoke budget; the nightly / manual run captures thousands (batched ~1 s/trace).
           MDCA_TRACES=50; MDCA_CPU=1800
           if [ "$EVENT" = schedule ] || [ "$EVENT" = workflow_dispatch ]; then
-            MDCA_TRACES=2000; MDCA_CPU=5400
+            # harden.md section 5 fixes N >= 5000 for the recorded baseline. Order-1 analysis is now
+            # trace-count-independent (folded CPA) and order-2 is POI/pair-bounded, so both orders
+            # finish in ~48 min total (shared ~40 min acquisition + ~7 min order-2 analysis).
+            MDCA_TRACES=5000; MDCA_CPU=5400
           fi
           echo "masked-core DCA target budget: $MDCA_TRACES traces, cpu_s $MDCA_CPU (event $EVENT)"
           cmake -S attacks -B build/attacks -DHADES_ATTACK_LIB_DIR="$PWD/build/runtime-rel/sealed" \
