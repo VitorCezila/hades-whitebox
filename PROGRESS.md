@@ -7,18 +7,19 @@
 
 ## Current focus
 
-**Phase 4 — Break.** Plan in `docs/attacks.md`; harness (4.2), root BGE (4.3), root DCA+DFA (4.4),
-masked-core DCA (4.5) and E rebuild + re-seal (4.6, T3) done. On the root: BGE and DCA both break the
-stage-A control 16/16 and reach 8/16 on the shipped stage-C tables (the clear A half), no master; DFA
-is bounded to the clear half. On the masked working-key core (4.5): first-order DCA breaks the
-zero-mask control 16/16 (48 traces) and does not recover the shipped masked core at first or second
-order — but only 31 traces were captured (acquisition-bound, ~36 s/trace; 5000 is the nominal cap),
-so 4.5 proves the attack pipeline, not the mask's cost. On the seal (4.6): `E` is rebuilt **offline
-from the untouched sealed `.so`** in 67.56 s (`HDSE = W ⊕ KDF(M‖D)`; `k_sc`/`y`/`W`
-pinned jointly by an HDSE-magic oracle), decodes a fixture ê to `root_c1`, and a code-patched copy
-re-seals and passes its KATs — confirming `android.md` §5.4: the shipped file keeps no secret from a
-static analyst, so the root's E-half rests on `E` alone. Next: 4.7, HDS1 forgery oracle + finish
-`docs/attack-report.md` (closes Phase 4).
+**Phase 5 — Harden** (next). Phase 4 is complete: `docs/attack-report.md` gives the cost per layer.
+Recap of what Phase 4 measured. Root (4.3 BGE, 4.4 DCA/DFA): BGE and DCA both break the stage-A
+control 16/16 and reach 8/16 on the shipped stage-C tables (the clear A half), no master; DFA is
+bounded to the clear half. Masked working-key core (4.5): first-order DCA breaks the zero-mask
+control 16/16 at the gate's 48-trace capture cap and does not recover the shipped core (31 traces
+captured, acquisition-bound) — a weak indication the mask helps, not a cost. Seal (4.6, T3): `E` is
+rebuilt **offline** from the untouched sealed `.so` in 67.56 s and a patched copy re-seals, so the
+E-half rests on `E` alone. HDS1 forgery (4.7, T4): the import verify's `T ⊕ T_blob` is register-only,
+so the attack recombines the two masked-CMAC shares (`t0 ⊕ t1 = T`) read from the `[M]` trace over 6
+live imports and the engine selects the tag; a generator-never-issued blob then imports and
+GCM-verifies under `root_c1` — a documented honest limit (`key-domain.md` §9.2). Phase 5 targets:
+external encoding on root bytes 0..7 and seal/encoding material not in the image (`bindToDevice`, a
+backend secret); a cheaper/longer DCA acquisition for a real masking baseline; hardening the verify.
 
 ## Milestones
 
@@ -28,7 +29,7 @@ static analyst, so the root's E-half rests on `E` alone. Next: 4.7, HDS1 forgery
 | 1 — Core | ✅ done | AES-128 Chow root (`unwrap` only) + AES-KW in C; passes FIPS-197 and RFC 3394 on host |
 | 2 — Key domain | ✅ done | `KeyHandle`, `unwrap`/`wrap`/`import`, AES-GCM over encoded key; round-trip + differential vs BoringSSL |
 | 3 — Android | ✅ done | Gradle plugin + per-build seed, AAR with JNI, self-check on load; demo app decrypts a backend payload |
-| 4 — Break | ⬜ todo | `attacks/` with BGE, DCA, DFA vs phases 1–2; report with attack cost per layer |
+| 4 — Break | ✅ done | `attacks/` with BGE, DCA, DFA (+ E/seal, HDS1 forgery) vs phases 1–3; `docs/attack-report.md` gives the cost per layer |
 | 5 — Harden | ⬜ todo | External encodings, masking, anti-DFA, obfuscation, silent failure, `bindToDevice`; before/after metric each |
 | 6 — Product | ⬜ todo | Factory package + keytool bundle decrypts the demo payload; attacks re-run on the product shape (`docs/product.md`) |
 | 7 — Payments | ⬜ todo | AES DUKPT (X9.24-3) + ISO 9564 format 4 PIN block + secure PIN entry; vectors pass, backend decrypts the PIN block |
@@ -79,7 +80,7 @@ Each item is one PR; its oracle and negative control are in `docs/attacks.md` §
 - [x] 4.4 Root: DCA and DFA (`wbc-attacker`)
 - [x] 4.5 Masked working-key core: DCA (`wbc-attacker`)
 - [x] 4.6 E rebuild + re-seal cost (`wbc-attacker`)
-- [ ] 4.7 HDS1 verify forgery oracle; `docs/attack-report.md` complete (closes Phase 4)
+- [x] 4.7 HDS1 verify forgery oracle; `docs/attack-report.md` complete (closes Phase 4)
 
 ## Open questions
 
@@ -92,11 +93,16 @@ Each item is one PR; its oracle and negative control are in `docs/attacks.md` §
   linearize" in 4.3 was a limit of BGE's phase-1 route, not strength of `E`. Phase 5: external
   encoding on bytes 0..7, and material not in the image. Completing the root key via BGE-with-`E`
   was not re-run in 4.6 (out of scope).
-- Masked core DCA (4.5) is not yet a cost baseline: the shipped target got 31 traces (gate needed 48),
-  and order 2 attacks only bytes 0..11. Phase 5 needs a cheaper or longer acquisition (thousands of
-  traces, both halves) before "before/after" numbers on masking mean anything.
-- HDS1 import verify: the last combine yields T ⊕ T_blob, a forgery oracle under a debugger
-  (key-domain §9.2). Measure in Phase 4 (4.7) next to E lifting; harden in Phase 5 if it is cheaper.
+- Masked core DCA (4.5) is not yet a cost baseline: the shipped target resisted 31 captured traces,
+  but the gate's 48 is a capture cap (`--cap-traces 48`), not a minimum — a weak indication the mask
+  helps, not a cost. Order 2 attacks only bytes 0..11. Phase 5 needs a cheaper or longer acquisition
+  (thousands of traces, both halves) before "before/after" numbers on masking mean anything.
+- HDS1 forgery (4.7 answer): recovered. `T ⊕ T_blob` is register-only (the §9.2 debugger reads it in
+  a register), so the `[M]` trace can't; the attack recombines the two masked-CMAC shares
+  (`t0 ⊕ t1 = T`) over 6 live imports and the engine selects the tag (118 candidates → 1). A
+  never-issued blob then imports and GCM-verifies under `root_c1`; the negative control (no memory
+  read) is rejected. One share observation per blob. Honest limit (`key-domain.md` §9.2); Phase 5 may
+  harden the verify (obfuscation, MAC bound to material not in the image).
 - Seal (4.6 answer): confirmed. `E` is rebuilt offline from the untouched stripped Release `.so` in
   67.56 s (`HDSE = W ⊕ KDF(M ‖ D)`; `k_sc`/`y`/`W` pinned jointly by an HDSE-magic
   oracle, no code-seed, no stored `Root'(y)`), decodes a fixture ê to `root_c1`; re-sealing a patched
@@ -148,6 +154,7 @@ _(One line per metric, latest only. Filled in as things get measured.)_
 - DCA traces to recover root key: 32 on the stage-A control (gate); not recovered on the shipped stage-C target within 512 traces (row 4.4 above)
 - DCA on the masked working-key core (4.5, Release sealed, example secrets, plain; `wbc-attacker`, Bos et al. CHES 2016, live TracerGrind, signed two-channel CPA): gate = zero-mask `libhades_sealed_th.so` → `wk_a1` (FIPS-197 A.1) KEY MATCH 16/16 at corr +1.000 in 48 traces (pos 0..11 via the DATA/ADDRESS S-box channel, 12..15 via MixColumns), shuffled control KEY MISMATCH; shipped masked `libhades_sealed.so` not recovered at order 1 (31 traces, 1800 s CPU) nor order 2 (31 traces, 2400 s, bytes 0..11 only) — acquisition-bound below the 48 traces the unmasked gate needed, so not a measure of the mask (5000 = nominal cap) — CI run 48799933272
 - E rebuild + re-seal (4.6, T3, Release sealed, example secrets, plain; `wbc-attacker`, offline from the untouched `.so`, docs/android.md §5.4): `E` rebuilt as `HDSE = W ⊕ KDF(M‖D)` with `k_sc`/`y`/`W` pinned jointly by an HDSE-magic oracle in offline_cpu_s 67.56, decodes a published HDS1 fixture ê to `root_c1` (KEY MATCH); a copy with one inert non-writable padding byte flipped is driven silent (SILENT OK) and, re-sealed with `W'=HDSE⊕KDF(M'‖D)` (0.004 s), passes its KATs (HARNESS OK); pre-seal negative control `libhades_unsealed.so` COST COLLAPSED (marker present) — gate + negative control pass in CI (run 49867204885); analyst ≈ 1–3 days offline / minutes with a debugger
+- HDS1 forgery oracle (4.7, T4, Release sealed, example secrets, plain; `wbc-attacker`, live TracerGrind): the verify's `T ⊕ T_blob` is register-only, so the attack recombines the two masked-CMAC shares `t0`,`t1` (`t0 ⊕ t1 = T`) from the `[M]` trace of 6 live imports (118 candidate tags ranked, the engine imports and accepts 1); a generator-never-issued blob (fixture ê, usage 0x3f→0x06) then imports and GCM-verifies under `root_c1` (FORGERY ACCEPTED); negative control `hds1_forge_negctl_noracle` (guessed tag, no memory read) → INVALID_BLOB, no slot — gate + control pass in CI (run 50144852209); cost = 1 share observation per blob (debugger), wall_s 208 / cpu_s 16.1 / 2.70 GB per trace is the pipeline cost
 - Per-block latency (root vs native AES): _not measured_
 - C runtime root v2 (host, ASan/UBSan, Ê in the harness): C.1 (stages A/B/C × 3 seed pairs, 9,000 blocks) + chow-math §11 differential — 102 example keys over 3 seeds × 100 = 10,200 blocks vs reference AES and AESAVS DECRYPT 284/284 (150 table generations) — all pass in CI (run 47871343116); 8 negative controls caught (incl. v1 blob rejected, wrong data seed)
 - Root v1 → v2 regression (JVM): byte-identical except exactly the 8 folded Tyi_1 and 8 T10 tables, stages A/B/C × 3 seed pairs — pass in CI (run 47871343116)

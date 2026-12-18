@@ -371,11 +371,13 @@ jobs:
       # `root_dca_target_stagec`, and `root_dfa_record_stagea` + `root_dfa_target_stagec` (DFA is
       # recorded at both stages, no gate: no control gives last-round DFA a clean 16/16 recovery
       # because the E-encoded output half is never stripped). The 4.6 negative control
-      # `domain_seal_negctl_unsealed` must show the cost collapse on the pre-seal image. All write
-      # hades-attack-report/1 JSON into build/attacks/reports/. 4.6 runs here, tool-free (the seal
-      # and E are reconstructed offline from the file, no tracer). Must never be skipped or made
+      # `domain_seal_negctl_unsealed` must show the cost collapse on the pre-seal image. The 4.7 T4
+      # forgery-oracle negative control `hds1_forge_negctl_noracle` (the forged blob is rejected when
+      # the oracle step is skipped) also runs here tool-free; its live gate runs after the tool build.
+      # All write hades-attack-report/1 JSON into build/attacks/reports/. 4.6 runs here, tool-free (the
+      # seal and E are reconstructed offline from the file, no tracer). Must never be skipped or made
       # non-blocking.
-      - name: Harness + 4.3 BGE + 4.4 DCA/DFA + 4.6 E-rebuild/re-seal - driver, key check, report format, root + domain attacks (host, Release)
+      - name: Harness + 4.3 BGE + 4.4 DCA/DFA + 4.6 E-rebuild/re-seal + 4.7 forgery negctl - driver, key check, report format, root + domain + hds1 attacks (host, Release)
         run: |
           cmake -S attacks -B build/attacks -DHADES_ATTACK_LIB_DIR="$PWD/build/runtime-rel/sealed" \
             -DHADES_TEST_BLOB_DIR="$PWD/generator/build/test-blobs"
@@ -483,6 +485,23 @@ jobs:
           ctest --test-dir build/attacks --output-on-failure --verbose \
             -R 'masked_dca_target_o1|masked_dca_target_ho' \
             || echo "::warning::4.5 recorded measurement returned non-zero (non-gating; see log and reports)"
+
+      # 4.7 T4 HDS1 import-verify forgery-oracle GATE (docs/attacks.md §7 row 4.7; docs/key-domain.md
+      # §9.2). The forgery reads the (t0 XOR T_blob) XOR t1 value the masked AES-CMAC verify forms at
+      # import time, so it MUST trace a LIVE import under TracerGrind -- there is no offline route.
+      # GATE (red on failure): the never-issued forged blob (a published fixture e^ with a changed
+      # usage field) is accepted after the oracle recovers its tag, and the imported key passes a
+      # reference GCM check under root_c1. Its tool-free negative control (hds1_forge_negctl_noracle:
+      # the same blob, oracle skipped -> rejected) runs in the main ctest step above. A predicted,
+      # documented break (docs/key-domain.md §9.2): a failure means the attack pipeline is wrong, not
+      # that the MAC is strong (CLAUDE.md §1).
+      - name: 4.7 HDS1 forgery-oracle gate (tools present)
+        if: steps.masked.outputs.needed == 'true'
+        timeout-minutes: 30
+        run: |
+          export HADES_TOOLS_DIR="$PWD/build/tools"
+          export HADES_DRIVER="$PWD/build/attacks/hades_driver"
+          ctest --test-dir build/attacks --output-on-failure --verbose -R hds1_forge_gate
 
       # EXAMPLE secrets only. The libraries, public headers, driver and harness script, for the
       # wbc-attacker (interface + binaries), plus the report-format JSONs.

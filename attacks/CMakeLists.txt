@@ -332,3 +332,52 @@ add_test(NAME domain_seal_negctl_unsealed COMMAND ${PYTHON3} ${_seal}
 set_tests_properties(domain_seal_negctl_unsealed PROPERTIES FIXTURES_REQUIRED harness_script
   PASS_REGULAR_EXPRESSION "COST COLLAPSED \\(no seal to undo\\)"
   FAIL_REGULAR_EXPRESSION "NEGATIVE CONTROL FAILED")
+
+# 4.7 T4 HDS1 import-verify forgery oracle (attacks/hds1, wbc-attacker). docs/attacks.md §3, §7 row
+# 4.7; docs/key-domain.md §9 (the HDS1 blob layout) and §9.2 (the import verify folds
+# (t0 XOR T_blob) XOR t1 into one OR; a debugger/tracer there reads the correct tag T of any blob it
+# submits -- a forgery oracle). Same adversarial separation as 4.3-4.6: the attack reads only the
+# compiled library, the public header, the driver and the published format.
+#
+# The tag is a masked AES-CMAC computed at runtime, so there is NO offline route (unlike the root
+# 4.3/4.4): the attack must TRACE a live import under TracerGrind to read (t0 XOR T_blob) XOR t1.
+# The forged blob is a published fixture e^ (data seed 1 -> root_c1) with a changed usage field, so
+# it was never issued by the generator; its e^ still decodes to the C.1 key, so the imported key is
+# confirmed by a reference GCM check under root_c1 (harness_selftest), never by extracting key bytes.
+set(_forge ${CMAKE_CURRENT_SOURCE_DIR}/hds1/forge.py)
+set(_forge_common --keycheck $<TARGET_FILE:hds_keycheck>
+                  --driver $<TARGET_FILE:hades_driver>
+                  --harness-selftest $<TARGET_FILE:harness_selftest>
+                  --blob-dir ${HADES_TEST_BLOB_DIR}
+                  --report-py ${CMAKE_CURRENT_SOURCE_DIR}/common/report.py
+                  --tools-env ${CMAKE_CURRENT_SOURCE_DIR}/tools/pins.env
+                  --code-seed ${_code_seed_label})
+
+# GATE (oracle, §7 row 4.7): the never-issued forged blob is ACCEPTED after the oracle recovers its
+# tag, and the imported key passes a reference GCM check under root_c1. Live tracing, so it carries
+# the `needs_tools` label and runs only in the dedicated CI step with HADES_TOOLS_DIR/HADES_DRIVER
+# set. A predicted, documented break (docs/key-domain.md §9.2): a failure here means the attack
+# pipeline is wrong, not that the MAC is strong (CLAUDE.md §1).
+add_test(NAME hds1_forge_gate COMMAND ${PYTHON3} ${_forge}
+         --library ${_lib}/libhades_sealed.so ${_forge_common} --gate
+         --out ${CMAKE_CURRENT_BINARY_DIR}/reports/hds1_forge.json
+         --budget-cpu-s 1800)
+set_tests_properties(hds1_forge_gate PROPERTIES LABELS needs_tools TIMEOUT 1200
+  PASS_REGULAR_EXPRESSION "FORGERY ACCEPTED" FAIL_REGULAR_EXPRESSION "GATE FAILED")
+
+# NEGATIVE CONTROL (§7 row 4.7): the SAME forged blob with the oracle step SKIPPED (a guessed tag)
+# is rejected by the unmodified engine (INVALID_BLOB, no slot). This shows the forgery rests on the
+# memory read, not on the blob shape. No tracer is needed, so it runs tool-free in the main step.
+add_test(NAME hds1_forge_negctl_noracle COMMAND ${PYTHON3} ${_forge}
+         --library ${_lib}/libhades_sealed.so ${_forge_common} --no-oracle
+         --out ${CMAKE_CURRENT_BINARY_DIR}/reports/hds1_forge_negctl.json
+         --budget-cpu-s 600)
+set_tests_properties(hds1_forge_negctl_noracle PROPERTIES
+  PASS_REGULAR_EXPRESSION "REJECTED \\(no oracle\\)" FAIL_REGULAR_EXPRESSION "NEGATIVE CONTROL FAILED")
+
+# Tool-free self-test of the tag-extraction math (mirrors masked_dca_selftest): recover_tag must
+# rebuild T from a synthetic combine+shares+noise trace, and the masked shares alone must NOT yield a
+# full tag. Validates the distinguisher in CI without a tracer; the live break is the gate above.
+add_test(NAME hds1_forge_selftest COMMAND ${PYTHON3} ${_forge} --self-test)
+set_tests_properties(hds1_forge_selftest PROPERTIES
+  FAIL_REGULAR_EXPRESSION "yields T: False|fails on the shares-only trace: False")
