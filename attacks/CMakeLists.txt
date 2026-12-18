@@ -226,6 +226,18 @@ set(_mdca_common --driver $<TARGET_FILE:hades_driver> --masked-script ${_mscript
                  --tools-env ${CMAKE_CURRENT_SOURCE_DIR}/tools/pins.env
                  --code-seed ${_code_seed_label})
 
+# 5.2 DCA acquisition baseline (docs/harden.md section 5). The KW-256 unwrap is ~99.8% of a trace,
+# so dca.py runs K `decrypt`s per traced process and splits the one trace into K per-decrypt J0
+# segments by its record period (the amortised cost measured at ~1 s/trace vs ~20 s before). The
+# shipped-target trace count is a build variable: a pull request runs a smoke budget; the nightly /
+# workflow_dispatch run sets it to thousands (CI passes -DHADES_MDCA_TARGET_TRACES). The per-trace
+# cost and traces-to-recover land in the report either way.
+set(HADES_MDCA_TARGET_TRACES "50" CACHE STRING "masked-core DCA shipped-target trace budget (5.2)")
+set(HADES_MDCA_CPU_S "1800" CACHE STRING "masked-core DCA target CPU/acquisition budget seconds (5.2)")
+set(HADES_MDCA_PER_PROC "100" CACHE STRING "masked-core DCA decrypts (J0 blocks) per traced process (5.2)")
+# ctest wall timeout: acquisition (~1.5 s/trace, generous) + the CPU budget + a fixed margin.
+math(EXPR _mdca_timeout "${HADES_MDCA_TARGET_TRACES} * 2 + ${HADES_MDCA_CPU_S} + 600")
+
 # Offline regression of the 4.5 analysis (no tools, main ctest step): synthetic clear traces over a
 # sweep of S-box table base addresses. A base near 0x80 made the gate below miss a byte (CI run
 # 50073983914). The control repeats the sweep without the tie rule and must miss the key.
@@ -242,14 +254,16 @@ set_tests_properties(masked_dca_selftest_detects_no_tie_rule PROPERTIES
 # GATE (oracle, §7 row 4.5): first-order DCA recovers k_A1 from the zero-mask control
 # (libhades_sealed_th.so + --test-rng zero), checked by hds_keycheck. This proves the trace capture,
 # alignment and the key check all work, so a non-recovery on the target means something.
-# The 48 traces took 1040-1730 s depending on the runner. The acquisition deadline
-# (--acq-budget-frac x --budget-cpu-s = 3000 s) only stops a runaway capture; the gate must not
-# depend on how fast the runner is. Both tests carry it: whichever runs first captures.
+# The 48 clear-gate traces are captured in ONE batched process (--decrypts-per-proc 48), ~1 min now
+# (was ~1040-1730 s at one process per trace). The acquisition deadline (--acq-budget-frac x
+# --budget-cpu-s = 3000 s) only stops a runaway capture; the gate must not depend on the runner's
+# speed. Both tests carry it: whichever runs first captures, the other reuses the shared cache.
 add_test(NAME masked_dca_gate_zerorng COMMAND ${PYTHON3} ${_mdca}
          --library ${_lib}/libhades_sealed_th.so --zero-rng --order 1 ${_mdca_common}
          --out ${CMAKE_CURRENT_BINARY_DIR}/reports/masked_dca_gate_zerorng.json
-         --budget-cpu-s 3000 --acq-budget-frac 1.0 --budget-traces 2000 --cap-traces 48 --gate)
-set_tests_properties(masked_dca_gate_zerorng PROPERTIES LABELS needs_tools TIMEOUT 3900
+         --budget-cpu-s 3000 --acq-budget-frac 1.0 --budget-traces 2000 --cap-traces 48
+         --decrypts-per-proc 48 --gate)
+set_tests_properties(masked_dca_gate_zerorng PROPERTIES LABELS needs_tools TIMEOUT 1800
   FIXTURES_REQUIRED masked_script
   PASS_REGULAR_EXPRESSION "KEY MATCH: wk_a1" FAIL_REGULAR_EXPRESSION "GATE FAILED")
 
@@ -259,8 +273,9 @@ set_tests_properties(masked_dca_gate_zerorng PROPERTIES LABELS needs_tools TIMEO
 add_test(NAME masked_dca_negctl_shuffled COMMAND ${PYTHON3} ${_mdca}
          --library ${_lib}/libhades_sealed_th.so --zero-rng --order 1 --shuffle-control ${_mdca_common}
          --out ${CMAKE_CURRENT_BINARY_DIR}/reports/masked_dca_negctl_shuffled.json
-         --budget-cpu-s 3000 --acq-budget-frac 1.0 --budget-traces 2000 --cap-traces 48)
-set_tests_properties(masked_dca_negctl_shuffled PROPERTIES LABELS needs_tools TIMEOUT 3900
+         --budget-cpu-s 3000 --acq-budget-frac 1.0 --budget-traces 2000 --cap-traces 48
+         --decrypts-per-proc 48)
+set_tests_properties(masked_dca_negctl_shuffled PROPERTIES LABELS needs_tools TIMEOUT 1800
   FIXTURES_REQUIRED masked_script
   PASS_REGULAR_EXPRESSION "KEY MISMATCH: wk_a1" FAIL_REGULAR_EXPRESSION "NEGATIVE CONTROL FAILED")
 
@@ -269,18 +284,24 @@ set_tests_properties(masked_dca_negctl_shuffled PROPERTIES LABELS needs_tools TI
 add_test(NAME masked_dca_target_o1 COMMAND ${PYTHON3} ${_mdca}
          --library ${_lib}/libhades_sealed.so --order 1 ${_mdca_common}
          --out ${CMAKE_CURRENT_BINARY_DIR}/reports/masked_dca_o1.json
-         --budget-cpu-s 1800 --budget-traces 5000)
-set_tests_properties(masked_dca_target_o1 PROPERTIES LABELS needs_tools TIMEOUT 1200
+         --budget-cpu-s ${HADES_MDCA_CPU_S} --acq-budget-frac 1.0
+         --budget-traces ${HADES_MDCA_TARGET_TRACES} --cap-traces ${HADES_MDCA_TARGET_TRACES}
+         --decrypts-per-proc ${HADES_MDCA_PER_PROC})
+set_tests_properties(masked_dca_target_o1 PROPERTIES LABELS needs_tools TIMEOUT ${_mdca_timeout}
   FIXTURES_REQUIRED masked_script
   PASS_REGULAR_EXPRESSION "\\[dca\\] candidate working key:")
 
 # RECORDED (non-gating): second-order DCA (combining or collision, the attacker's choice, cited in
 # the report) on the shipped masked core. One mask pair per invocation is the hypothesis it tests.
+# Order 2 reuses the order-1 capture (same lib/traces/K -> same cache key), so acquisition is paid
+# once; only the combining CPA re-runs.
 add_test(NAME masked_dca_target_ho COMMAND ${PYTHON3} ${_mdca}
          --library ${_lib}/libhades_sealed.so --order 2 ${_mdca_common}
          --out ${CMAKE_CURRENT_BINARY_DIR}/reports/masked_dca_ho.json
-         --budget-cpu-s 2400 --budget-traces 5000)
-set_tests_properties(masked_dca_target_ho PROPERTIES LABELS needs_tools TIMEOUT 1500
+         --budget-cpu-s ${HADES_MDCA_CPU_S} --acq-budget-frac 1.0
+         --budget-traces ${HADES_MDCA_TARGET_TRACES} --cap-traces ${HADES_MDCA_TARGET_TRACES}
+         --decrypts-per-proc ${HADES_MDCA_PER_PROC})
+set_tests_properties(masked_dca_target_ho PROPERTIES LABELS needs_tools TIMEOUT ${_mdca_timeout}
   FIXTURES_REQUIRED masked_script
   PASS_REGULAR_EXPRESSION "\\[dca\\] candidate working key:")
 

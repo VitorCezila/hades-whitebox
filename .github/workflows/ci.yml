@@ -315,7 +315,7 @@ jobs:
   attacks:
     name: Attack harness (Phase 4)
     runs-on: ubuntu-latest
-    timeout-minutes: 180
+    timeout-minutes: 240  # the nightly/dispatch run captures thousands of masked-core DCA traces (5.2)
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -378,9 +378,19 @@ jobs:
       # seal and E are reconstructed offline from the file, no tracer). Must never be skipped or made
       # non-blocking.
       - name: Harness + 4.3 BGE + 4.4 DCA/DFA + 4.6 E-rebuild/re-seal + 4.7 forgery negctl - driver, key check, report format, root + domain + hds1 attacks (host, Release)
+        env:
+          EVENT: ${{ github.event_name }}
         run: |
+          # 5.2 masked-core DCA shipped-target budget (docs/harden.md section 5): a pull request runs
+          # a smoke budget; the nightly / manual run captures thousands (batched ~1 s/trace).
+          MDCA_TRACES=50; MDCA_CPU=1800
+          if [ "$EVENT" = schedule ] || [ "$EVENT" = workflow_dispatch ]; then
+            MDCA_TRACES=2000; MDCA_CPU=5400
+          fi
+          echo "masked-core DCA target budget: $MDCA_TRACES traces, cpu_s $MDCA_CPU (event $EVENT)"
           cmake -S attacks -B build/attacks -DHADES_ATTACK_LIB_DIR="$PWD/build/runtime-rel/sealed" \
-            -DHADES_TEST_BLOB_DIR="$PWD/generator/build/test-blobs"
+            -DHADES_TEST_BLOB_DIR="$PWD/generator/build/test-blobs" \
+            -DHADES_MDCA_TARGET_TRACES="$MDCA_TRACES" -DHADES_MDCA_CPU_S="$MDCA_CPU"
           cmake --build build/attacks
           # The 4.5 masked-core DCA has no offline route (masks are drawn at runtime, key-domain.md
           # §5.2); its tests are labelled `needs_tools` and run in the dedicated step after the tool
@@ -478,7 +488,7 @@ jobs:
       # CI red. Reports land in build/attacks/reports/.
       - name: 4.5 masked-core DCA recorded measurement (tools present, non-gating)
         if: steps.masked.outputs.needed == 'true'
-        timeout-minutes: 60
+        timeout-minutes: ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && 150 || 60 }}
         run: |
           export HADES_TOOLS_DIR="$PWD/build/tools"
           export HADES_DRIVER="$PWD/build/attacks/hades_driver"
