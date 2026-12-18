@@ -683,7 +683,16 @@ def capture(driver, lib, unwrap_line, ivs, zero_rng, tools_dir, workdir, deadlin
     if k > 1:
         want = k * 8 * 1024 * 1024 + 64 * 1024 * 1024
         eff_tail = want if tail_bytes == 0 else max(tail_bytes, want)
-    dicts = []
+    # Compact each trace to a fixed-width byte row AS it is parsed, instead of holding one fat
+    # per-trace dict for every trace until the end: at thousands of traces the ~6k-entry dicts cost
+    # several GB and OOM the CI runner (run 50373569799). Execution is oblivious, so every trace
+    # shares the first trace's key set; a key missing from any later trace is marked absent and
+    # dropped at the end. This is exactly _align_traces' intersection (which is always a subset of
+    # the first trace's keys), so (vecs, keys) are byte-for-byte what _align_traces produced, at
+    # ~31 MB (n x |keys| bytes) instead of ~n x 1 MB of dicts.
+    rows = []            # one full-width byte vector per trace, over keys0
+    keys0 = None         # the fixed key order from the first trace (oblivious execution)
+    absent = None        # keys0 positions missing in some trace -> dropped from the common set
     tstart = time.time()
     first_proc = True
     # Per-phase cost accounting (docs/harden.md section 5: "report the cost per trace"). The three
@@ -695,7 +704,7 @@ def capture(driver, lib, unwrap_line, ivs, zero_rng, tools_dir, workdir, deadlin
         for bi, batch in enumerate(batches):
             if bi > 0 and time.time() - tstart > deadline_s:
                 print("[dca] acquisition deadline reached after %d traces (%.0fs budget)"
-                      % (len(dicts), deadline_s), file=sys.stderr)
+                      % (len(rows), deadline_s), file=sys.stderr)
                 break
             script = os.path.join(workdir, "mdca_%d.script" % bi)
             with open(script, "w") as f:
@@ -762,21 +771,35 @@ def capture(driver, lib, unwrap_line, ivs, zero_rng, tools_dir, workdir, deadlin
                         print("[dca] seg0 kept: %s" % ln[:160], file=sys.stderr)
                 if not samples:
                     return None
-                dicts.append(samples)
+                if keys0 is None:
+                    keys0 = sorted(samples)
+                    absent = bytearray(len(keys0))
+                row = bytearray(len(keys0))
+                for i, key in enumerate(keys0):
+                    v = samples.get(key, -1)
+                    if v < 0:
+                        absent[i] = 1   # missing here -> excluded from the common set
+                    else:
+                        row[i] = v
+                rows.append(bytes(row))
             if first_proc:
-                nd = max(1, len(dicts))
+                nd = max(1, len(rows))
                 print("[dca] proc0 cost: vg=%.1fs texttrace=%.1fs parse=%.1fs raw=%dMB txt=%dMB "
                       "over %d decrypts -> %.1fs/trace"
                       % (cost["vg_s"], cost["tt_s"], cost["parse_s"], cost["raw_bytes"] >> 20,
-                         cost["txt_bytes"] >> 20, len(dicts),
+                         cost["txt_bytes"] >> 20, len(rows),
                          (cost["vg_s"] + cost["tt_s"] + cost["parse_s"]) / nd), file=sys.stderr)
                 first_proc = False
     except (subprocess.SubprocessError, OSError):
         return None
-    if not dicts:
+    if not rows or keys0 is None:
         return None
-    cost["n"] = len(dicts)
-    vecs, keys = _align_traces(dicts)
+    cost["n"] = len(rows)
+    # Drop the keys missing from any trace, then slice every row to the common positions: the same
+    # (vecs, keys) _align_traces(dicts) would return, built without holding the per-trace dicts.
+    common_pos = [i for i in range(len(keys0)) if not absent[i]]
+    keys = [keys0[i] for i in common_pos]
+    vecs = [bytes(row[i] for i in common_pos) for row in rows]
     n_common = len(keys)
     # Which channel carries IV-dependent variation? Split the varying columns (before dedup) into
     # ADDRESS-derived (the table index of a lookup) vs DATA-derived (the loaded/stored value).
