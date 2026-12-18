@@ -41,16 +41,25 @@ Model (unmasked reference = the zero-mask gate; FIPS-197 section 5.1 forward cip
     chaining (attacks/root/dca.py).
 
 Order 2 (shipped masked target)
-  With one mask pair per invocation the first-order leak cancels; the second-order attack
-  combines two samples of the same trace with the centred product (Prouff, Rivain, Bevan,
-  Statistical Analysis of Second Order DPA, IEEE Trans. Computers 2009; the DCA transposition
-  is Bos et al. 2016 section V) and correlates HW(SBOX[in_p XOR g]) against the combined
-  samples. It is bounded (sub-sampled) to stay within the CPU budget; a non-recovery within
-  budget is a recorded result, never a strength claim (CLAUDE.md section 1).
+  With one mask pair per invocation the first-order leak cancels; the second-order attack maps
+  each sample byte to its Hamming weight, combines two samples of the same trace with the centred
+  product (Prouff, Rivain, Bevan, Statistical Analysis of Second Order DPA, IEEE Trans. Computers
+  2009; the DCA transposition is Bos et al. 2016 section V) and correlates HW(SBOX[in_p XOR g])
+  against the combined samples (positions 0..11). To finish within budget at thousands of traces
+  rather than time out, it (a) keeps only the highest-variance POIs (the masked shares are
+  near-uniform bytes, so they sit at the top), (b) bounds the number of combined pairs, and
+  (c) scores all 256 guesses of every column in one Walsh-Hadamard transform (the correlation is
+  an XOR-convolution of the model table with the column's per-input-value partial sums), so the
+  analysis cost no longer scales with the trace count. Counter positions 12..15 are NOT scored at
+  order 2: their first-order byte came from the round-1 MixColumns OUTPUT (phase B), whose masked
+  value needs the centred product of two shares of that output byte -- a distinct pair this phase-A
+  combining does not form -- so order 2 reports 0..11 and never a full master. A non-recovery
+  within budget is a recorded result, never a strength claim (CLAUDE.md section 1).
 
-Authoritative numbers come from CI. The CPA math (both phases, signed value model) is
-validated against a synthetic clear-AES intermediate trace; the live capture, alignment and
-the masked-target outcome are measured by the ctests in attacks/CMakeLists.txt, the oracle.
+Authoritative numbers come from CI. The CPA math (order-1 both phases signed value model; order-2
+Hamming-weight combining) is validated against synthetic traces by selftest.py; the live capture,
+alignment and the masked-target outcome are measured by the ctests in attacks/CMakeLists.txt, the
+oracle.
 """
 import argparse
 import collections
@@ -118,6 +127,48 @@ def counter_block(iv12):
 
 
 # -------------------------------------------------------------------- CPA core
+# The distinguisher is accelerated by FOLDING over the 256 possible input-byte values. A key-byte
+# guess g only enters a model through table[in_p ^ g], so the Pearson correlation of a sample column
+# against ALL 256 guesses is the XOR-correlation of the model table with the per-value partial sums
+# of that (centred) column -- evaluated for every guess at once with a Walsh-Hadamard transform
+# (O(256 log 256)). The analysis cost is then independent of the trace count n beyond a single
+# bucketing pass, which is what lets order 2 run over thousands of traces within budget. The score
+# for each (guess, column) is the SAME correlation the earlier per-guess code produced
+# (selftest.py is the oracle for both orders).
+def _wht(a):
+    """In-place fast Walsh-Hadamard transform (unnormalised) of a length-256 sequence."""
+    a = list(a)
+    h = 1
+    while h < 256:
+        for i in range(0, 256, h * 2):
+            for j in range(i, i + h):
+                x = a[j]
+                y = a[j + h]
+                a[j] = x + y
+                a[j + h] = x - y
+        h *= 2
+    return a
+
+
+def _xorcorr(tab_w, b):
+    """[sum_v tab[v ^ g] * b[v] for g in 0..255] via the WHT (XOR convolution). tab_w is _wht(tab)."""
+    B = _wht(b)
+    P = [tab_w[i] * B[i] for i in range(256)]
+    C = _wht(P)
+    inv = 1.0 / 256.0
+    return [c * inv for c in C]
+
+
+IDVAL = list(range(256))                       # the index/value table (identity): model in_p ^ g
+_ID_W = _wht(IDVAL)
+_IDSQ_W = _wht([v * v for v in IDVAL])
+_SBOX_W = _wht(SBOX)                            # the round-1 S-box output value model
+_SBOXSQ_W = _wht([v * v for v in SBOX])
+HW_SBOX = [HW[SBOX[v]] for v in range(256)]     # Hamming-weight S-box model (order-2 combining)
+_HWSBOX_W = _wht(HW_SBOX)
+_HWSBOXSQ_W = _wht([v * v for v in HW_SBOX])
+
+
 def _prep_cols(cols):
     """Centre each sample column once: returns [(centered_list, ss)]."""
     prepped = []
@@ -130,10 +181,35 @@ def _prep_cols(cols):
     return prepped
 
 
+def _counts(byte_seq):
+    cnt = [0] * 256
+    for v in byte_seq:
+        cnt[v] += 1
+    return cnt
+
+
+def _model_ss(tab_w, tabsq_w, cnt, n):
+    """ss_model[g] = sum_t (table[in ^ g] - mean)^2 for all g, from the input-value counts. This is
+    the exact variance of the per-guess model vector the per-guess code built, computed once per
+    (position, table) instead of per guess."""
+    s1 = _xorcorr(tab_w, cnt)
+    s2 = _xorcorr(tabsq_w, cnt)
+    return [s2[g] - s1[g] * s1[g] / n for g in range(256)]
+
+
+def _bucket(byte_seq, centered):
+    """Partial sums S[v] = sum of the centred column over traces whose input byte equals v."""
+    S = [0.0] * 256
+    for v, x in zip(byte_seq, centered):
+        S[v] += x
+    return S
+
+
 def _best_signed(model, prepped):
-    """Max SIGNED Pearson of a model vector against every prepared sample column. Signed, not
-    abs: on clear data the true guess reproduces the intermediate exactly (+1.0) while its
-    complement scores -1.0, so the sign breaks the g vs g^0xff ambiguity."""
+    """Max SIGNED Pearson of a model vector against every prepared sample column (kept for the unit
+    self-test of the math; the folded path above is what the analysis uses). Signed, not abs: on
+    clear data the true guess reproduces the intermediate (+1.0) while its complement scores -1.0, so
+    the sign breaks the g vs g^0xff ambiguity."""
     n = len(model)
     mm = sum(model) / n
     dm = [v - mm for v in model]
@@ -148,27 +224,6 @@ def _best_signed(model, prepped):
         for t in range(n):
             cov += dm[t] * c[t]
         corr = cov / ((sm * ss) ** 0.5)
-        if corr > best:
-            best = corr
-    return best
-
-
-def _best_abs(model, prepped):
-    """Max |Pearson| (used by the order-2 combined samples, whose polarity is not fixed)."""
-    n = len(model)
-    mm = sum(model) / n
-    dm = [v - mm for v in model]
-    sm = sum(v * v for v in dm)
-    if sm == 0.0:
-        return 0.0
-    best = 0.0
-    for c, ss in prepped:
-        if ss == 0.0:
-            continue
-        cov = 0.0
-        for t in range(n):
-            cov += dm[t] * c[t]
-        corr = abs(cov) / ((sm * ss) ** 0.5)
         if corr > best:
             best = corr
     return best
@@ -192,20 +247,40 @@ def recover_varying(inputs, data_prepped, addr_prepped):
     A tie goes to the DATA channel, which alone identifies the byte. The ADDRESS channel sees
     (in_p ^ k_p) + (table base & 0xff) mod 256, and adding 0x80 equals XOR 0x80: with a base near
     0x80 the wrong guess k_p ^ 0x80 also scores +1.0 there (selftest.py sweeps the base). Returns
-    {pos: (byte, corr, channel)} with channel in {"A-data", "A-addr"}."""
+    {pos: (byte, corr, channel)} with channel in {"A-data", "A-addr"}. Folded over input values (the
+    per-guess scan became one WHT per column); the scores match the per-guess code exactly."""
     out = {}
     n = len(inputs)
     for p in VARY_POS:
+        inb = [inputs[t][p] for t in range(n)]
+        cnt = _counts(inb)
         best = {"A-data": (-2.0, 0), "A-addr": (-2.0, 0)}  # channel -> (corr, guess)
-        for g in range(256):
-            m_out = [SBOX[inputs[t][p] ^ g] for t in range(n)]
-            m_idx = [inputs[t][p] ^ g for t in range(n)]
-            c_data = _best_signed(m_out, data_prepped) if data_prepped else -2.0
-            c_addr = _best_signed(m_idx, addr_prepped) if addr_prepped else -2.0
-            if c_data > best["A-data"][0]:
-                best["A-data"] = (c_data, g)
-            if c_addr > best["A-addr"][0]:
-                best["A-addr"] = (c_addr, g)
+        if data_prepped:
+            ssm = _model_ss(_SBOX_W, _SBOXSQ_W, cnt, n)
+            for c, ss in data_prepped:
+                if ss == 0.0:
+                    continue
+                cov = _xorcorr(_SBOX_W, _bucket(inb, c))  # cov[g] = sum_t SBOX[in^g] c[t]
+                for g in range(256):
+                    sm = ssm[g]
+                    if sm <= 0.0:
+                        continue
+                    corr = cov[g] / ((sm * ss) ** 0.5)
+                    if corr > best["A-data"][0]:
+                        best["A-data"] = (corr, g)
+        if addr_prepped:
+            ssm = _model_ss(_ID_W, _IDSQ_W, cnt, n)
+            for c, ss in addr_prepped:
+                if ss == 0.0:
+                    continue
+                cov = _xorcorr(_ID_W, _bucket(inb, c))    # cov[g] = sum_t (in^g) c[t]
+                for g in range(256):
+                    sm = ssm[g]
+                    if sm <= 0.0:
+                        continue
+                    corr = cov[g] / ((sm * ss) ** 0.5)
+                    if corr > best["A-addr"][0]:
+                        best["A-addr"] = (corr, g)
         ch = "A-data" if best["A-data"][0] >= best["A-addr"][0] - TIE_EPS else "A-addr"
         out[p] = (best[ch][1], best[ch][0], ch)
     return out
@@ -216,36 +291,59 @@ def recover_fixed(inputs, data_prepped, k_vary):
     Phase-A key bytes. The fixed byte adds a constant to its column, read out of the MixColumns
     output (DATA channel). Each guess is scored by the SUM of signed correlations over ALL FOUR
     output rows of the affected column (not the max): the true guess must fit every row, which
-    sharpens the thin margin that left bytes 13/14 unstable. Returns {pos: (byte, corr, "B")}."""
+    sharpens the thin margin that left bytes 13/14 unstable. Returns {pos: (byte, corr, "B")}.
+
+    Folded like phase A: for output row i the predicted byte is base_i[t] XOR c(i,g), where base_i is
+    the MixColumns combination of the three KNOWN S-box bytes and c(i,g)=xtime-combo of the fixed
+    S-box byte. The per-guess scan over a column is one WHT of the base-value partial sums (the model
+    value table is the identity, indexed by base XOR c)."""
     out = {}
     n = len(inputs)
     for f in FIXED_POS:
-        col, r_f = FIXED_COL[f]
-        idx = _column_inputs(col)
-        known_b = []
+        colnum, r_f = FIXED_COL[f]
+        idx = _column_inputs(colnum)
+        # S-box bytes of the three KNOWN inputs feeding this column (r != r_f), per trace.
+        sbx = []
         for t in range(n):
-            row_b = [0, 0, 0, 0]
+            row = [0, 0, 0, 0]
             for r in range(4):
                 if r == r_f:
                     continue
-                pos = idx[r]
-                row_b[r] = SBOX[inputs[t][pos] ^ k_vary[pos]]
-            known_b.append(row_b)
+                row[r] = SBOX[inputs[t][idx[r]] ^ k_vary[idx[r]]]
+            sbx.append(row)
+        row_best = [[-9.0] * 256 for _ in range(4)]  # row_best[i][g] = max over data cols
+        for i in range(4):
+            base = []
+            for t in range(n):
+                o = 0
+                for r in range(4):
+                    if r == r_f:
+                        continue
+                    o ^= gf_mul(MC[i][r], sbx[t][r])
+                base.append(o)
+            cnt = _counts(base)
+            ssm_c = _model_ss(_ID_W, _IDSQ_W, cnt, n)   # indexed by c = base-offset of the guess
+            c_of_g = [gf_mul(MC[i][r_f], SBOX[FIXED_VAL[f] ^ g]) for g in range(256)]
+            if not data_prepped:
+                continue
+            for c, ss in data_prepped:
+                if ss == 0.0:
+                    continue
+                cov = _xorcorr(_ID_W, _bucket(base, c))  # cov[c_off] = sum_t (base^c_off) col
+                rb = row_best[i]
+                for g in range(256):
+                    cc = c_of_g[g]
+                    sm = ssm_c[cc]
+                    if sm <= 0.0:
+                        continue
+                    corr = cov[cc] / ((sm * ss) ** 0.5)
+                    if corr > rb[g]:
+                        rb[g] = corr
         best_g, best_c = 0, -9.0
         for g in range(256):
-            bf = SBOX[FIXED_VAL[f] ^ g]  # the fixed S-box byte is a constant for this guess
-            row_sum = 0.0
-            for i in range(4):  # every output row of the mixed column
-                pred = []
-                for t in range(n):
-                    o = 0
-                    for r in range(4):
-                        b = bf if r == r_f else known_b[t][r]
-                        o ^= gf_mul(MC[i][r], b)
-                    pred.append(o)
-                row_sum += _best_signed(pred, data_prepped) if data_prepped else -2.0
-            if row_sum > best_c:
-                best_c, best_g = row_sum, g
+            rs = row_best[0][g] + row_best[1][g] + row_best[2][g] + row_best[3][g]
+            if rs > best_c:
+                best_c, best_g = rs, g
         out[f] = (best_g, best_c / 4.0, "B")  # mean per-row correlation
     return out
 
@@ -262,44 +360,72 @@ def assemble_master(k_vary, k_fixed):
 
 
 # -------------------------------------------------------------------- second order
-def second_order_recover(inputs, cols, max_pairs):
-    """Order-2 combining CPA on the varying positions (phase A only). Combines pairs of sample
-    columns with the centred product and correlates HW(SBOX[in XOR g]) (abs Pearson, since the
-    combined polarity is not fixed). Bounded by max_pairs (columns sub-sampled). Returns
-    {pos: (byte, corr)} for 0..11 or {} if there are no columns. Phase B at order 2 would need
-    the masked round-1 output of two further shares and is not attempted; a partial recovery
-    yields no full master."""
+def second_order_recover(inputs, cols, max_pairs, cap_poi):
+    """Order-2 combining CPA on the varying positions 0..11 (phase A only), made tractable at
+    thousands of traces by two bounds and the WHT fold.
+
+    Points of interest: the sample columns arrive variance-sorted (reduce_columns), so the first
+    cap_poi are the most data-dependent -- the masked shares, being near-uniform random bytes, sit
+    at the top. Only those are combined. The number of centred-product pairs is then bounded to
+    max_pairs by trimming the POI set to keep*(keep-1)/2 <= max_pairs: rather than combine every pair
+    of ~2000 columns (the order-2 intractability of 5.2), only the highest-variance POIs are paired.
+
+    Combining (Prouff-Rivain-Bevan, Statistical Analysis of Second Order DPA, IEEE TC 2009; the DCA
+    transposition is Bos et al. CHES 2016 section V): each POI byte is mapped to its Hamming weight
+    and centred, and a pair is combined by the centred product. The centred product of HW(share1) and
+    HW(share2) is linear in HW of the unmasked value, so it correlates with HW(SBOX[in_p ^ g]) (abs
+    Pearson -- the combined polarity is negative, so the sign is not fixed). Each combined column is
+    streamed (built, scored against all 12 positions via one WHT per position, then discarded), so
+    memory stays O(cap_poi * n) regardless of the pair count.
+
+    Returns {pos: (byte, abscorr)} for 0..11. Counter positions 12..15 are NOT scored here: at first
+    order they came from the round-1 MixColumns OUTPUT (phase B), whose masked value at second order
+    would need the centred product of two shares of that output byte -- a distinct pair of memory
+    samples this phase-A combining does not form. They are reported as uncovered, not silently
+    dropped; a 0..11-only result is therefore never a full (keycheck-confirmable) master, which is
+    why order-2 recovery is only ever claimed through hds_keycheck on a complete key."""
     import math
-    if len(cols) < 2:
-        return {}
-    w = len(cols)
-    keep = w
-    if w * (w - 1) // 2 > max_pairs:
-        keep = max(2, int((1 + math.sqrt(1 + 8 * max_pairs)) / 2))
-    step = max(1, w // keep)
-    sel = list(range(0, w, step))[:keep]
     n = len(inputs)
-    cent = []
-    for s in sel:
-        col = cols[s]
-        m = sum(col) / n
-        cent.append([v - m for v in col])
-    combos = []
-    for a in range(len(cent)):
-        for b in range(a + 1, len(cent)):
-            ca, cb = cent[a], cent[b]
-            combos.append([ca[t] * cb[t] for t in range(n)])
-    prepped = _prep_cols(combos)
-    out = {}
-    for p in VARY_POS:
-        best_g, best_c = 0, -1.0
-        for g in range(256):
-            pred = [HW[SBOX[inputs[t][p] ^ g]] for t in range(n)]
-            c = _best_abs(pred, prepped)
-            if c > best_c:
-                best_c, best_g = c, g
-        out[p] = (best_g, best_c)
-    return out
+    if len(cols) < 2 or n == 0:
+        return {}
+    poi = cols[:cap_poi]
+    keep = len(poi)
+    if keep * (keep - 1) // 2 > max_pairs:
+        keep = max(2, int((1 + math.sqrt(1 + 8 * max_pairs)) / 2))
+    poi = poi[:keep]
+    hwc = []
+    for col in poi:
+        h = [HW[v] for v in col]
+        m = sum(h) / n
+        hwc.append([v - m for v in h])
+    inb = [[inputs[t][p] for t in range(n)] for p in VARY_POS]
+    ssmp = [_model_ss(_HWSBOX_W, _HWSBOXSQ_W, _counts(inb[j]), n) for j in range(len(VARY_POS))]
+    best = {p: (0, -1.0) for p in VARY_POS}
+    npair = 0
+    for a in range(keep):
+        ca = hwc[a]
+        for b in range(a + 1, keep):
+            cb = hwc[b]
+            prod = [ca[t] * cb[t] for t in range(n)]
+            m = sum(prod) / n
+            pc = [v - m for v in prod]
+            ss = sum(v * v for v in pc)
+            if ss == 0.0:
+                continue
+            npair += 1
+            for j, p in enumerate(VARY_POS):
+                cov = _xorcorr(_HWSBOX_W, _bucket(inb[j], pc))
+                ssm = ssmp[j]
+                bg, bc = best[p]
+                for g in range(256):
+                    sm = ssm[g]
+                    if sm <= 0.0:
+                        continue
+                    corr = abs(cov[g]) / ((sm * ss) ** 0.5)
+                    if corr > bc:
+                        bc, bg = corr, g
+                best[p] = (bg, bc)
+    return {p: best[p] for p in VARY_POS}
 
 
 # -------------------------------------------------------------------- live capture
@@ -834,11 +960,22 @@ def run(args, workdir):
                        "ADDRESS cols), round-1 MixColumns output on the J0 counter positions 12..15 "
                        "(phase B, summed over 4 output rows)")
     else:
-        k_vary = second_order_recover(inputs, [c for c, _ in reduced], args.max_pairs)
+        k_vary = second_order_recover(inputs, [c for c, _ in reduced], args.max_pairs, args.cap_poi2)
         got = sum(1 for p in VARY_POS if p in k_vary)
-        res["note"] = ("order-2 centred-product combining CPA on positions 0..11 (%d/12 ranked); "
-                       "counter positions 12..15 need a 2nd-order round-1-output model, not closed "
-                       "within budget" % got)
+        # Per-position diagnostic (as order-1): the ranked byte and its combined abs-correlation for
+        # every varying position, so a surprise 2nd-order break shows up directly in the CI log.
+        print("[dca] order-2 per-position (kept_cols=%d, cap_poi=%d, max_pairs=%d):"
+              % (len(reduced), args.cap_poi2, args.max_pairs), file=sys.stderr)
+        for pos in VARY_POS:
+            g, c = k_vary[pos]
+            print("[dca]   pos %2d: byte=%02x abscorr=%.4f via O2-combine" % (pos, g, c),
+                  file=sys.stderr)
+        res["note"] = ("order-2 Hamming-weight centred-product combining CPA on positions 0..11 "
+                       "(%d/12 ranked, POI-capped + pair-bounded); counter positions 12..15 are NOT "
+                       "covered at order 2 (their phase-B round-1-output model needs the centred "
+                       "product of two shares of the MixColumns output, a pair this phase-A combining "
+                       "does not form) -- so no full master is assembled and order-2 is reported as "
+                       "not recovered unless hds_keycheck confirms a complete key" % got)
         res["master"] = None
     return res
 
@@ -892,8 +1029,15 @@ def main():
     ap.add_argument("--acq-budget-frac", type=float, default=0.6,
                     help="fraction of budget_cpu_s spent on acquisition before stopping")
     ap.add_argument("--cap-cols", type=int, default=2000, help="order-1 sample columns kept")
-    ap.add_argument("--cap-cols2", type=int, default=1200, help="order-2 sample columns kept")
-    ap.add_argument("--max-pairs", type=int, default=60000, help="order-2 combined-sample pairs")
+    ap.add_argument("--cap-cols2", type=int, default=1200,
+                    help="order-2 sample columns kept after the variance filter (the POI pool)")
+    ap.add_argument("--cap-poi2", type=int, default=400,
+                    help="order-2 points of interest actually combined: the highest-variance "
+                         "columns of the pool. The pair count is then bounded by --max-pairs; "
+                         "keeping this small is what makes order-2 tractable at thousands of traces")
+    ap.add_argument("--max-pairs", type=int, default=80000,
+                    help="order-2 upper bound on combined-sample (centred-product) pairs; the POI "
+                         "set is trimmed so keep*(keep-1)/2 <= this")
     a = ap.parse_args()
 
     workdir = a.workdir
