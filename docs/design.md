@@ -3,7 +3,7 @@
 White-box cryptography library for Android. This document is the source of truth for the project;
 `CLAUDE.md` and the code defer to it.
 
-_Last updated: 2026-12-09_
+_Last updated: 2026-12-18_
 
 ---
 
@@ -149,6 +149,13 @@ clear on the device.
    root white-boxes the inverse cipher (`docs/chow-math.md`); root-key encryption (wrap) runs only
    on the backend.
 
+### Provisioning the domain (from Phase 5)
+
+The app's domain file (E, app tag, blob MAC key) isn't stored in the `.so`. The backend sends it
+once as a domain envelope wrapped under the root key, and the app keeps that envelope and passes
+it to `provision` on every start. Until an engine is provisioned, every other operation is a usage
+error. The envelope format and its limits are in `docs/harden.md` §3.
+
 ### Model B — import of a pre-encoded key (keys known at build time)
 
 1. The developer runs `hades-keytool encode --seed <build> --key <file>` on their own machine; the
@@ -203,6 +210,7 @@ clear.
 
 ```kotlin
 val hades = Hades.init(context)                  // HMAC of the .so + KATs; failure disables all calls
+hades.provision(domainEnvelope)                  // Phase 5: domain from the backend, root-wrapped
 
 // Model A: session key from the backend
 val session: KeyHandle = hades.unwrap(wrappedFromBackend)
@@ -238,6 +246,7 @@ Prefix `HDS_`, used by the JNI layer and testable on host:
 
 ```c
 HDS_Result HDS_Engine_Init(HDS_Engine** engine);
+HDS_Result HDS_Engine_Provision(HDS_Engine*, const uint8_t* env, size_t len);   /* Phase 5 */
 HDS_Result HDS_Key_Unwrap(HDS_Engine*, const uint8_t* blob, size_t len, HDS_KeyRef* out);
 HDS_Result HDS_Key_Import(HDS_Engine*, const uint8_t* blob, size_t len, HDS_KeyRef* out);
 HDS_Result HDS_Key_Export(HDS_Engine*, HDS_KeyRef key, uint32_t scope, uint8_t* out, size_t* out_len);
@@ -301,14 +310,15 @@ contain the performance cost.
 | Layer | Against | How |
 | --- | --- | --- |
 | Internal encodings | Reading the tables directly | Non-linear 4-bit bijections plus linear mixing bijections (Chow) |
-| External encodings | Code lifting, known-plaintext | Root input and output encoded; the backend applies the matching encoding |
+| External encodings | Code lifting, known-plaintext | Root input and output encoded (a 64-bit linear G on bytes 0..7, the domain encoding E on 8..15). The runtime computes every root input, so the Model A envelope stays standard RFC 3394 (`docs/harden.md` §2) |
+| Domain off the image | Offline rebuild of E from the `.so` | The domain (E, app tag, MAC key) is delivered once by the backend, wrapped under the root, and is not stored in the `.so` (`docs/harden.md` §3) |
 | Masking | DCA | Intermediate values split into random shares, dummy rounds, operation order varied per run |
 | Redundancy | DFA | Duplicated computation of the last rounds; divergence contaminates the output |
-| Binary obfuscation | Static reverse engineering | Control-flow flattening and opaque predicates (O-LLVM fork), encrypted strings, stripped symbols |
+| Binary obfuscation | Static reverse engineering | Control-flow flattening, opaque predicates and split constants emitted at source level by the generator per code seed (stock NDK, no compiler fork; decided 2026-12-18, `docs/harden.md` §8), stripped symbols |
 | Self-check on load | Patching the `.so` | HMAC-SHA-256 over code and read-only data plus KATs for each algorithm; the expected MAC is written into the linked `.so` by a post-link step of the Gradle plugin (it cannot exist before linking) |
 | Diversified constants | Fault injection and patching of checks; cross-app signatures | Seed-derived result codes and enums with high Hamming distance; seed-derived symbol names (§6) |
 | Anti-instrumentation | Frida, debugger | Detection of `ptrace` and of trampolines in the library's functions |
-| `bindToDevice` | Library copied to another device | External encoding combined with an Android Keystore key |
+| `bindToDevice` | Library copied to another device | `DEVICE` export scope: blobs padded and MACed under a per-install secret held by an Android Keystore key (`docs/harden.md` §4) |
 
 **Silent failure.** When the self-check or the anti-DFA check detects something, Hades does not
 throw a `TamperDetectedException` (that would show the attacker where the check is). Instead it
@@ -398,8 +408,9 @@ Hades (§1, non-goals).
   every version (not another app's). The alternatives (an upgrade path carrying old decoders;
   re-provisioning after each update) were rejected. See `docs/key-domain.md` §1.
 - **APK size.** Hundreds of KB per static key; set a limit on embedded keys.
-- **Obfuscation maintenance.** An O-LLVM fork has to track the NDK; weigh the cost of maintaining
-  that in a solo project.
+- **Obfuscation maintenance — resolved (2026-12-18): no compiler fork.** The generator emits
+  obfuscated C per code seed for the critical routines, built with the stock NDK
+  (`docs/harden.md` §8). Generic whole-binary transforms are given up in exchange.
 
 ---
 

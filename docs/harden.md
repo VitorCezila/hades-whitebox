@@ -1,0 +1,350 @@
+# Harden — Phase 5 plan (external encodings, domain off the image, bindToDevice, countermeasures)
+
+_Status: plan for review. Last updated: 2026-12-18._
+
+This is the specification for Phase 5 of the roadmap (`design.md` §10). Phase 5 is done when
+**each countermeasure has a before/after attack number**. Each sub-step listed in `PROGRESS.md`
+implements one section here and closes with the oracle in §11. If code and this document disagree,
+one of them is a bug. If this document and `design.md` disagree, `design.md` wins.
+
+**No security claim is made here.** Every countermeasure below is a hypothesis about raising the
+cost of an attack. The attack suite decides, by a number, whether it did (`CLAUDE.md` §1). A
+countermeasure whose "after" number doesn't move is recorded as such. It is not argued away.
+
+**Adversarial separation.** This document describes countermeasure internals. It is **never** given
+to the `wbc-attacker` agent, and no prompt to that agent quotes it (`attacks.md` §1 decision 1). The
+agent works from the public interface, the compiled library and its own previous reports. It may
+read this document only *after* a break, to explain the break.
+
+---
+
+## 0. What Phase 4 says must change
+
+From `docs/attack-report.md` (CI runs cited there):
+
+| Phase 4 result | Consequence for Phase 5 |
+| --- | --- |
+| 4.3/4.4: BGE and DCA take 8/16 root key bytes from the clear A half (bytes 0..7) in about 7 s | An external encoding on the A half (§2) |
+| 4.5: the masked core resisted 31 captured traces, which is acquisition-bound and not a cost | A real DCA baseline before the masking changes (§5) |
+| 4.6: `E` rebuilt offline from the untouched `.so` in 67.56 s; re-seal 0.004 s | E must not be derivable from the file (§3); lifted copies need device material (§4) |
+| 4.7: HDS1 forgery by recombining the CMAC shares (118 candidates, 1 observation per blob) | Verify hardening and obfuscation (§8) |
+| 4.4 DFA: 200/200 faults effective in the clear half, recovery bounded by E | Anti-DFA redundancy (§7), measured as the share of exploitable faults |
+
+## 1. Decisions this plan rests on
+
+User decisions, taken on 2026-12-18:
+
+1. **The material that isn't in the image comes from both the backend and the device.**
+   - The domain file HDSE (E, app tag, ê_mac) leaves the `.so`. The backend delivers it once,
+     wrapped under the white-box root (§3).
+   - `bindToDevice` adds the `DEVICE` export scope, bound to an Android Keystore key, against code
+     lifting (§4).
+2. **Binary obfuscation is generator source-level.** The generator emits per-code-seed obfuscated C
+   for the critical routines (§8) and builds with the stock NDK. There is no O-LLVM fork. This amends
+   `design.md` §8 and closes its §11 maintenance risk.
+3. **Anti-instrumentation is in Phase 5, as the last countermeasure step (§9).** It is measured
+   with a pinned Frida on the x86_64 emulator in CI.
+4. **Large DCA acquisitions run nightly and on manual dispatch.** Pull requests run a smoke budget
+   plus every control. The recorded numbers come from the nightly or dispatch run, which is cited
+   in the row.
+
+Technical decisions in this plan:
+
+5. **Before and after in the same CI run.** Each countermeasure PR builds a test-only control with
+   that one countermeasure switched off, only under `HADES_ATTACK_CONTROLS=ON` and never shipped.
+   This is the "before". The shipped Release sealed build is the "after". The Phase 4 number is
+   quoted as context, but the "before" is re-measured, because earlier Phase 5 steps change the
+   build.
+6. **A "not recovered" counts only when** the same attack recovered the key, or forged, from its
+   weakened control in the same run (`attacks.md` §7).
+7. **The external encoding G comes from the code seed.** In the product shape (`product.md` §2)
+   the root's encodings come from the keytool's table seed, so G moves with them.
+8. **Mixing bijections stay uniform in `GL(n,2)`** (`chow-math.md` §1). 4.3 showed that BGE strips
+   the internal encodings whatever the sub-block ranks are, so a rank condition has no measured
+   value. This closes the `PROGRESS.md` open question.
+9. **No Gradle DSL opt-outs in Phase 5.** Every protection is on, and the controls of decision 5
+   are test-only. The visible opt-outs of `design.md` §8 ("secure by default") come with the
+   product shape (Phase 6), each with its own attack-cost number.
+10. **Order.** 5.2 (baseline) → 5.3 (G) → 5.4 (domain) → 5.5 (device) → 5.6 (masking) → 5.7
+    (anti-DFA) → 5.8 (obfuscation and verify) → 5.9 (anti-instrumentation) → 5.10 (close).
+    Obfuscation comes after the routines it obfuscates exist. Anti-instrumentation is last
+    (decision 3).
+
+## 2. Root external encoding on the A half (5.3), root format v3
+
+Root v2 (`key-domain.md` §4) has the identity external encoding on bytes 0..7, which is the entry
+4.3 and 4.4 used. Root v3 computes
+
+```
+Root''(y) = Ĝ( InvCipher_K( Ĝ⁻¹(y) ) )      Ĝ = G on bytes 0..7,  E_{b−8} on byte b ∈ 8..15
+G(x)      = L · x                            L ∈ GL(64, 2),  x ∈ GF(2)^64 (bytes 0..7, bit 0 = LSB)
+```
+
+- **Sampling.** `L` is drawn from `DRBG(code_seed, "hades/root-ext/v1")` with the `chow-math.md` §6
+  procedure (uniform entries, invertibility by Gaussian elimination, redraw on singular). The same
+  matrix is used for input and output: KW feeds the output A back as the next input A, so they must
+  match.
+- **KW unwrap closes under G** (RFC 3394 §2.2.2). G is linear, so `G(A ⊕ t) = G(A) ⊕ L·t`. With A
+  held only as `G(A)`:
+  ```
+  Â ← G(C_0)                                   (runtime, once; C_0 is public ciphertext)
+  B ← Root''( (Â ⊕ L·t) ‖ Ê(R_i) )             = ( G(A'), Ê(R_i') )
+  final check: Â == G(A6A6A6A6A6A6A6A6)        (a constant; folded with the H check, single exit)
+  ```
+  The clear A is never formed. A is not secret (`key-domain.md` §4); G exists to deny BGE and DCA a
+  clear round-1 input and round-10 output. `L·t` and `G(C_0)` are computed in the runtime over
+  public values. L is in the image, which is the static-analyst limit of §3.
+- **The backend doesn't change.** The Model A envelope stays standard RFC 3394, because the root's
+  input is always computed by the runtime. `design.md` §8 "External encodings" is amended to say so.
+- **Folding.** G mixes all 8 bytes, so it can't be folded into the per-byte round-1 tables:
+  - an **input layer** of 8 tables `y_b → L⁻¹ slice` (8 → 64 bits, nibble-encoded output) plus a
+    nibble XOR tree into the round-1 input encodings of the A-half bytes;
+  - an **output layer** that takes the T10 outputs of bytes 0..7 into a 64-bit mix the same way.
+  The table layout, the encodings on the new wires and the size (an estimated +90 KB; measured, not
+  promised) are pinned in the step's `table-format.md` update. The version goes to `3`. v2 is
+  rejected by the v3 loader.
+- **Honest limit.** L and the layers are in the image. G removes the clear entry; it doesn't make
+  the root's key secret against an attacker who strips G as well. BGE-style attacks on the inner
+  rounds don't need the outer rounds at all (Billet et al. §4). The measurement says which route the
+  attacker takes.
+
+## 3. Domain off the image (5.4)
+
+4.6 rebuilt `HDSE = W ⊕ KDF(M ‖ D)` from public inputs. In 5.4 HDSE is no longer in the `.so`. The
+backend delivers it once, through the white-box root:
+
+```
+env_dom   = KW_root( H_dom ‖ Ê⁻¹(HDSE) )          plaintext 8 + 176 = 184 B, envelope 192 B
+unwrap    → Ê( H_dom ‖ Ê⁻¹(HDSE) ) = Ê(H_dom) ‖ HDSE      (root v3 output on the R half is Ê)
+```
+
+- **Ê⁻¹ is applied by the backend** to each 8-byte semiblock (E_{q mod 8}⁻¹ on byte q). The root's
+  folded E then writes the clear HDSE straight into the output buffer. In the image, E exists only
+  fused with K inside the root tables. The backend knows E because it holds the app's data seed
+  next to the root key.
+- **H_dom** = `'H' ‖ 0x01 ‖ 0x10 ‖ 0x00 ‖ 00 00 00 00`, where alg byte `0x10` means "domain". It is
+  never accepted as a key envelope, and a key envelope is never accepted as a domain. The check
+  decodes `Ê(H_dom)` **under the E just delivered** (`header_decode` with the new domain) and folds
+  it with the KW ICV and the HDSE magic/version into one decision with a single exit. No E-dependent
+  constant goes into the image.
+- **The seal keeps the entanglement** (`android.md` §1 decision 1, §5.3), with no HDSE in it:
+  ```
+  W          = KDF(K_I = M_exp ‖ D_exp, label = "hades/seal/v2", context = ∅, L = 8·176)
+  HDSE_used  = unwrap(env_dom)[8..183] ⊕ W ⊕ KDF(M ‖ D, "hades/seal/v2", ∅, 8·176)
+  ```
+  On an untouched `.so` the two KDF terms cancel. A patched segment or a failing KAT gives a garbage
+  HDSE, silently, as in Phase 3. W reveals nothing about HDSE. The `.data` slot keeps its size, so
+  the sealer, the marker and the refusals of `android.md` §5.3 are unchanged except for the label.
+- **API.**
+  - C: `HDS_Engine_Provision(HDS_Engine*, const uint8_t* env, size_t len)`.
+  - Kotlin: `Hades.provision(envelope: ByteArray)`. The envelope is root-wrapped, so it carries no
+    clear key material across the heap (`design.md` §6).
+  - Every other operation on an unprovisioned engine returns `HDS_ERR_NOT_PROVISIONED`, a new
+    diversified code, which Kotlin throws as a usage error. This is a usage state, not tamper
+    detection, so a distinct result gives away nothing (`CLAUDE.md` §2 applies to tampering).
+  - The app persists `env_dom` and passes it on every init. Re-provisioning replaces the domain.
+- **Backend.** `demo/backend domain` writes `env_dom`. The demo ships it next to `envelope.bin`.
+- **Self-test.** KAT 7 still runs the root over the self-test pair `(y, Root''(y))` (`android.md`
+  §5.2). E_st is unchanged.
+- **Honest limits.**
+  - `env_dom` is the same for every install of an app. Anyone who installs the app can fetch it.
+  - A debugger reads HDSE from the heap after provisioning (as `android.md` §5.4 already states).
+  - Whoever recovers the root key K gets E, by comparing the tables' R-half outputs with
+    `InvCipher_K`. **E now rests on the root and on running the app, not on the file.**
+  - Model B blobs built into the APK can be imported only after provisioning.
+  - Product shape: `product.md` §4.1's domain bundle carries HDSE today. Phase 6 adapts it to this
+    section (§12).
+
+## 4. `bindToDevice`: the `DEVICE` scope (5.5)
+
+`design.md` §5 defines `DEVICE` as "restarts, same app **and** same device". The threat is code
+lifting: copying the app's files and the library to another device.
+
+- **Device secret.**
+  - At the first init, the runtime draws `d_sec` (32 B) from its RNG.
+  - Kotlin encrypts it with a non-exportable Android Keystore AES-256-GCM key (alias per app;
+    StrongBox when present, otherwise TEE; which one is recorded in the test output) and stores
+    `iv ‖ c ‖ tag` in the app's private storage.
+  - On later inits, Kotlin decrypts it with the Keystore, passes it to native once, and zeroizes the
+    `ByteArray`.
+- **DEVICE blob.** This is HDS1 scope byte `0x03`, with a 16 B nonce after the reserved byte:
+  ```
+  pad   = KDF(d_sec, "hades/device-pad/v1",  context = nonce, L = 8·|ê|)
+  field = ê ⊕ pad
+  k_dev = KDF(d_sec, "hades/device-mac/v1", context = ∅,     L = 128)   (AES-128 CMAC key)
+  MAC   = CMAC_k_dev(magic ‖ app tag ‖ alg ‖ usage ‖ 0x03 ‖ 0 ‖ nonce ‖ field)
+  ```
+  - The exact layout (lengths 64/80 B) is pinned in the step and in `key-domain.md` §9.2.
+  - Import folds every check into one decision, as HDS1 already does.
+  - `k_dev` is converted to shares at derivation and is used only through the masked CMAC, as
+    k_sess is (`android.md` §6). The KDF itself is unmasked by design (row 3.2), so `d_sec` and
+    `k_dev` exist in the clear for the length of one derivation.
+- **Honest limits.**
+  - `d_sec` crosses the Kotlin heap once per init.
+  - On the original device, a root attacker can use the Keystore as an oracle anyway.
+  - `DEVICE` stops a **lifted** copy on another device. It does nothing against an attacker on the
+    original device.
+  - Without a Keystore (or with a software-only Keystore), `DEVICE` binds to nothing stronger than
+    the app's storage. The engine reports which backing it got, and it doesn't refuse.
+- **Kotlin API.** `hades.export(key, Scope.DEVICE)`; `import` accepts the scope.
+
+## 5. DCA acquisition baseline (5.2)
+
+4.5 captured 31 traces before its budget ran out, so the masked core has no "before".
+
+- **Harness plumbing** (main assistant, `attacks.md` §1 decision 1). A cheaper capture:
+  - restrict TracerGrind to the address range of the measured library and to the instruction
+    window of the IV-dependent J0 block;
+  - keep the tail-only parse of 4.5;
+  - report the cost per trace.
+  The goal is thousands of traces per nightly run. The pull-request run takes a smoke budget (≤ 50
+  traces) plus the zero-mask gate.
+- **Attack** (`wbc-attacker`): first- and second-order DCA on the shipped masked core, both halves
+  (bytes 0..15), with a traces-to-recover number or "not recovered within N", where N ≥ 5,000 is
+  fixed before the run.
+- **Gate:** the zero-mask control `libhades_sealed_th.so` recovers `wk_a1` with the new capture in
+  the same run.
+- This step changes no countermeasure. Its number is the "before" of 5.6.
+
+## 6. Masking hardening (5.6)
+
+The 4.5 hypothesis (`key-domain.md` §5.2): one mask pair per invocation leaves second-order and
+collision attacks open. Following `design.md` §8 ("dummy rounds, operation order varied per run"):
+
+- **Masks per round.** Fresh `(m_in, m_out)` and an S-box table recomputation per round, not per
+  invocation. The remask step restores the invariant before each S-box layer, as today.
+- **Shuffling.** The order in which the 16 state bytes go through SubBytes and AddRoundKey is a
+  random permutation per block (Fisher–Yates from the runtime RNG; Veyrat-Charvillon et al. 2012).
+- **Dummy rounds.** `D` dummy rounds on a random state are inserted at random positions per block.
+  `D` is pinned in the step from the latency cost (`design.md` §11) and recorded.
+- **Slot re-randomization** (`key-domain.md` §11). Each slot's resting ê is held as
+  `ê ⊕ A·ρ` with ρ re-drawn once per process, so the same key doesn't rest under the same bytes
+  across runs.
+  - Byte-wise affine E keeps this a linear correction in §5.1's conversion.
+  - The exact form is pinned in the step.
+- **The output is unchanged** under any mask, order or dummy placement, so every existing vector
+  holds.
+
+## 7. Anti-DFA redundancy (5.7)
+
+4.4's DFA patched table bytes and faulted the last rounds. Following `design.md` §8 ("duplicated
+computation of the last rounds; divergence contaminates the output"):
+
+- **Duplicate rounds 8–10** with a second, independently encoded table set: fresh internal
+  encodings from `DRBG(code_seed, "hades/root-dup/v1")`, entered from the round-7 output's
+  encodings. A static patch of one table copy then faults only one path. Size is an estimated +150 KB,
+  measured in the step.
+- **Contamination, branch-free:**
+  ```
+  δ   = R₁ ⊕ R₂                    (both outputs under the same Ĝ/Ê external encoding)
+  z   = OR-fold of all bits of δ   (0 or 1, no branch)
+  out = R₁ ⊕ ((0 − z) & r)         r fresh 128 bits from the RNG per call
+  ```
+  - A single fault gives a non-deterministic garbage output. It doesn't give a faulty output with a
+    usable differential, and it doesn't produce an error.
+  - In KW the A check then fails like any bad input (`INVALID_BLOB`). That is the ordinary result,
+    not a tamper signal (`CLAUDE.md` §2).
+- **Honest limit:** a fault injected identically into both copies, or after the fold, is not
+  detected. The metric says how much harder that is to find.
+
+## 8. Source-level obfuscation and verify hardening (5.8)
+
+Decision 2: no compiler fork. The generator already emits per-code-seed headers (`android.md` §3).
+It now also emits obfuscated C for the critical routines:
+
+- **Routines:**
+  - the domain unmask and provisioning (§3);
+  - the HDS1/`DEVICE` verify fold;
+  - ê → shares (`key-domain.md` §5.1);
+  - the anti-DFA fold (§7);
+  - the seal KDF call site.
+- **Transforms, all drawn from `DRBG(code_seed, "hades/obf/v1")`:**
+  - control-flow flattening into a dispatcher with seed-shuffled state numbers;
+  - opaque predicates built from invariants of runtime values;
+  - constants split into seed-drawn XOR pairs that are joined at their point of use;
+  - dead-but-plausible blocks.
+  The transforms are semantics-preserving. Every output is checked by the existing suites under the
+  three example code seeds.
+- **Verify hardening (4.7).** The verify computes `n` decoy share pairs next to the real `(t0, t1)`
+  in seed-placed buffers. They are drawn per import so that their XOR is also constant across
+  imports of the same blob, which is the property the 4.7 pairing relied on. `n` is pinned in the
+  step.
+- **Honest limit:** a debugger that follows the data into the final OR still forges
+  (`key-domain.md` §9.2). After 5.4, `k_mac` is no longer derivable from the file, so forging needs
+  the live app.
+
+## 9. Anti-instrumentation (5.9)
+
+- **Debugger:** `TracerPid` from `/proc/self/status`, read by raw `openat`/`read` syscalls (no libc
+  wrapper to hook), at init and on each operation.
+- **Hooks:** a checksum of the first bytes of each critical function (§8's list plus the public
+  entry points), recomputed on each operation and compared, by fold not branch, with values fixed
+  at the seal. Frida's inline hooks rewrite those prologues after init, which is outside M
+  (`android.md` §5.4).
+- **Response.** Detections are folded into one word that contaminates the remask randomness (§6)
+  and the anti-DFA `r` term (§7). A detection gives silent, non-deterministic garbage, and nothing
+  throws (`design.md` §8).
+- **Honest limit:** a hook placed past the checks, or a patched check that is then re-sealed (4.6),
+  still works. This raises cost; it doesn't decide anything.
+
+## 10. Phase 5 close (5.10)
+
+- Re-run every Phase 4 attack (BGE, DCA, DFA on the root; DCA on the masked core; E rebuild and
+  re-seal; HDS1 forgery) on the hardened default build, plus 5.5's lifting and 5.9's Frida hook.
+- Rewrite `docs/attack-report.md` with **before / after** columns per layer.
+- Update `PROGRESS.md`. Amend `design.md` where a step changed it.
+
+## 11. Oracles per sub-step
+
+Each sub-step is one PR. Each closes with its correctness oracle green in CI, a negative control
+that proves the check can fail, and, for a countermeasure, the before/after attack number of
+decision 5. Commits carry `Vectors:` and `Attack: <attack> - <after> (before: <before>)` trailers
+(`docs/git-conventions.md`).
+
+| # | Sub-step | Correctness oracle | Negative control | Attack metric (before → after) | `vector-check` |
+| --- | --- | --- | --- | --- | --- |
+| 5.1 | This plan | — | — | — | no |
+| 5.2 | DCA acquisition baseline (harness + `wbc-attacker`) | The driver through the shipped library is unchanged (4.2 checks) | The zero-mask control recovers `wk_a1` with the new capture; a shuffled control doesn't | Masked core: traces-to-recover at order 1/2, both halves (Phase 4: acquisition-bound at 31) | no |
+| 5.3 | Root v3: G on the A half | C.1 (stages A/B/C × 3 seeds) and the chow-math §11 differential with Ĝ in the harness; RFC 3394 §4.1 + all CAVP KW_AD_128 through the runtime; Model A, sealed and plugin suites green | G = identity (test-only) reproduces root v2 byte for byte; v2 rejected by the v3 loader | BGE and DCA on the root (Phase 4: 8/16 bytes in ~7 s) | yes |
+| 5.4 | Domain off the image + `provision` | HDS1 fixtures import only after provisioning; Model A + GCM, sealed tests T1–T6, `HadesApiTest`, demo payload on the emulator | Wrong-root and bit-flipped `env_dom` → `INVALID_BLOB`, not provisioned; key envelope as domain and domain as key rejected; tampered `.so` silent | E rebuild offline (Phase 4: 67.56 s) | yes |
+| 5.5 | `DEVICE` scope | Host: DEVICE round-trip with an injected `d_sec`, every bit flip rejected; emulator: export → restart → import → GCM | Wrong `d_sec` (host) and a deleted Keystore alias (emulator, standing in for another device) → rejected with no slot | Offline decode of a lifted DEVICE blob (before: a PERSISTENT blob decodes with E) | yes |
+| 5.6 | Masking: per-round masks, shuffling, dummy rounds, slot re-randomization | Every masked-core suite (maes_kat, gcm, kwm, cmacm, hds1, session, BoringSSL differential) unchanged; same output under 2 RNG streams; leak scans 0 hits | Zero-mask/no-shuffle hook: DCA recovers; leak scan trips | Masked-core DCA (before: 5.2's number) | yes |
+| 5.7 | Anti-DFA redundancy | All root vectors (C.1, §11 differential, KW) unchanged | Contamination off (test-only): a patched fault passes through with a usable differential | Share of phoenixAES-exploitable faults (Phase 4: 200/200 effective in the clear half) | yes |
+| 5.8 | Source-level obfuscation + verify decoys | Whole runtime suite under code seeds s1..s3, sealed tests, plugin test | Unobfuscated build gives identical outputs; decoys off: forged as in 4.7 | HDS1 forgery candidates and queries per blob (Phase 4: 118 / 1 observation); static time-to-locate the domain unmask | yes |
+| 5.9 | Anti-instrumentation | `HadesApiTest` and `DemoPayloadTest` green on the emulator with no instrumentation | Detection off (test-only): the Frida hook reads its target and the op stays correct | Pinned `frida-server` hook (before: works; after: op output is garbage) | yes |
+| 5.10 | **Phase 5 close:** re-run all attacks, `attack-report.md` v2 | — | Each attack's control recovers in the same run | Every Phase 4 row, before and after | no |
+
+## 12. Not covered (explicit)
+
+- Physical side channels (power, EM) and build-environment compromise (`design.md` §2).
+- Licensing and binding to `applicationId` or to the signing certificate (`product.md` §10, Phase 6).
+- A wider-than-byte E. The masked core's affine conversion needs byte-wise E (`key-domain.md` §3).
+- Boolean masking above first order. It's added only if 5.6's numbers show the shuffled first-order
+  core falls cheaply.
+- ARM-native tracing beyond the x86_64 emulator.
+- The product shape: Phase 6 adapts `product.md` §4.1's domain bundle to §3 and re-runs the suite.
+- Gradle DSL opt-outs (decision 9).
+- Replacing the Chow root with a different construction (`design.md` §3). G and anti-DFA are
+  layers on top of it.
+
+## 13. References
+
+- S. Chow, P. Eisen, H. Johnson, P. C. van Oorschot. _White-Box Cryptography and an AES
+  Implementation_. SAC 2002 (external encodings, §4).
+- O. Billet, H. Gilbert, C. Ech-Chatbi. _Cryptanalysis of a White Box AES Implementation_. SAC 2004.
+- T. Lepoint, M. Rivain, Y. De Mulder, P. Roelse, B. Preneel. _Two Attacks on a White-Box AES
+  Implementation_. SAC 2013.
+- J. W. Bos, C. Hubain, W. Michiels, P. Teuwen. _Differential Computation Analysis_. CHES 2016.
+- G. Piret, J.-J. Quisquater. _A Differential Fault Attack Technique against SPN Structures_.
+  CHES 2003.
+- T. Messerges. _Securing the AES Finalists Against Power Analysis Attacks_. FSE 2000.
+- C. Herbst, E. Oswald, S. Mangard. _An AES Smart Card Implementation Resistant to Power Analysis
+  Attacks_. ACNS 2006.
+- M. Rivain, E. Prouff, J. Doget. _Higher-Order Masking and Shuffling for Software Implementations
+  of Block Ciphers_. CHES 2009.
+- N. Veyrat-Charvillon, M. Medwed, S. Kerckhof, F.-X. Standaert. _Shuffling against Side-Channel
+  Attacks: A Comprehensive Study with Cautionary Note_. ASIACRYPT 2012.
+- RFC 3394; NIST SP 800-38B; SP 800-108r1; Android Keystore system documentation
+  (developer.android.com, "Android Keystore system").
+- `docs/design.md` §5, §8, §11; `docs/attack-report.md`; `docs/attacks.md`; `docs/key-domain.md`
+  §3–§5, §9.2, §11; `docs/android.md` §5, §6; `docs/chow-math.md` §1, §6, §12; `docs/product.md`.
