@@ -533,7 +533,22 @@ def capture(driver, lib, unwrap_line, ivs, zero_rng, tools_dir, workdir, deadlin
             and os.path.exists(driver) and os.path.exists(valgrind) and os.path.exists(texttrace)):
         return None
     k = max(1, decrypts_per_proc)
-    batches = [ivs[b:b + k] for b in range(0, len(ivs), k)]
+    n = len(ivs)
+    if k == 1:
+        batches = [[iv] for iv in ivs]  # 4.5: one decrypt per process, whole-tail parse
+    else:
+        # Even batches of up to k decrypts. Never leave a tiny remainder batch: period detection
+        # needs a once-per-decrypt instruction to recur >= 3 times, so each batch must hold >= 3
+        # decrypts. Cap the process count at n // 3 to guarantee that.
+        nproc = max(1, (n + k - 1) // k)
+        nproc = min(nproc, max(1, n // 3))
+        base, rem = divmod(n, nproc)
+        batches = []
+        idx = 0
+        for p in range(nproc):
+            sz = base + (1 if p < rem else 0)
+            batches.append(ivs[idx:idx + sz])
+            idx += sz
     # The K J0 blocks are the last K*rpd records, but texttrace interleaves bulky [B] lines, so one
     # decrypt costs ~8 MB of text. Grow the parsed tail to hold all K decrypts (plus a head margin
     # for the period-detection window and the unwrap/J0 boundary), or the segmenter would abort with
