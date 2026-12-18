@@ -234,7 +234,7 @@ set(_mdca_common --driver $<TARGET_FILE:hades_driver> --masked-script ${_mscript
 # cost and traces-to-recover land in the report either way.
 set(HADES_MDCA_TARGET_TRACES "50" CACHE STRING "masked-core DCA shipped-target trace budget (5.2)")
 set(HADES_MDCA_CPU_S "1800" CACHE STRING "masked-core DCA target CPU/acquisition budget seconds (5.2)")
-set(HADES_MDCA_PER_PROC "100" CACHE STRING "masked-core DCA decrypts (J0 blocks) per traced process (5.2)")
+set(HADES_MDCA_PER_PROC "48" CACHE STRING "masked-core DCA decrypts (J0 blocks) per traced process (5.2)")
 # ctest wall timeout: acquisition (~1.5 s/trace, generous) + the CPU budget + a fixed margin.
 math(EXPR _mdca_timeout "${HADES_MDCA_TARGET_TRACES} * 2 + ${HADES_MDCA_CPU_S} + 600")
 

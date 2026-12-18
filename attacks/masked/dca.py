@@ -534,6 +534,14 @@ def capture(driver, lib, unwrap_line, ivs, zero_rng, tools_dir, workdir, deadlin
         return None
     k = max(1, decrypts_per_proc)
     batches = [ivs[b:b + k] for b in range(0, len(ivs), k)]
+    # The K J0 blocks are the last K*rpd records, but texttrace interleaves bulky [B] lines, so one
+    # decrypt costs ~8 MB of text. Grow the parsed tail to hold all K decrypts (plus a head margin
+    # for the period-detection window and the unwrap/J0 boundary), or the segmenter would abort with
+    # "too short". k == 1 keeps the caller's tail_bytes (the whole-tail 4.5 parse).
+    eff_tail = tail_bytes
+    if k > 1:
+        want = k * 8 * 1024 * 1024 + 64 * 1024 * 1024
+        eff_tail = want if tail_bytes == 0 else max(tail_bytes, want)
     dicts = []
     tstart = time.time()
     first_proc = True
@@ -581,7 +589,7 @@ def capture(driver, lib, unwrap_line, ivs, zero_rng, tools_dir, workdir, deadlin
             except OSError:
                 pass
             tpar = time.time()
-            tail = _read_tail(txtfile, tail_bytes)
+            tail = _read_tail(txtfile, eff_tail)
             # Keep only [M] lines (newest first), then split into the last len(batch) decrypt
             # segments in script order. Each is parsed exactly as a single-decrypt trace was in 4.5.
             mlines = [ln for ln in reversed(tail) if ln[:3] == "[M]"]
@@ -862,7 +870,7 @@ def main():
                          "the end); avoids scanning the full multi-GB dump. 0 = whole file")
     ap.add_argument("--filter", default=None,
                     help="TracerGrind --filter module (default: the library basename; \"\" disables)")
-    ap.add_argument("--decrypts-per-proc", type=int, default=100,
+    ap.add_argument("--decrypts-per-proc", type=int, default=48,
                     help="decrypts (J0 blocks) per traced process. The KW-256 unwrap is ~99.8%% of a "
                          "trace, so batching K decrypts amortises it K-fold (docs/harden.md section 5). "
                          "1 = the 4.5 one-decrypt-per-process behaviour")
