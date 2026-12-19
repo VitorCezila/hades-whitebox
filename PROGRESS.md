@@ -7,8 +7,8 @@
 
 ## Current focus
 
-**Phase 5 — Harden: step 5.2, DCA acquisition baseline.** The plan is `docs/harden.md`, decided
-2026-12-18:
+**Phase 5 — Harden: step 5.3, Root v3 (external encoding G on the A half).** The plan is
+`docs/harden.md`, decided 2026-12-18:
 - the domain (HDSE) leaves the `.so` and is provisioned by the backend under the root;
 - `bindToDevice` = the `DEVICE` scope over an Android Keystore key;
 - obfuscation is generator source-level (no O-LLVM fork);
@@ -16,9 +16,10 @@
 - large DCA acquisitions run nightly or on dispatch.
 
 Every countermeasure PR measures before (a test-only control with that countermeasure off) and after
-(the shipped build) in the same CI run. Phase 4 numbers are in `docs/attack-report.md`. 5.2 comes
-first because the masked core has no DCA baseline yet: 4.5 was acquisition-bound at 31 traces.
-**`harden.md` is never given to `wbc-attacker`.**
+(the shipped build) in the same CI run. Phase 4 numbers are in `docs/attack-report.md`. 5.2 is done:
+the masked core now has a DCA baseline (order 1 and 2 both not recovered within 5000 traces — see
+Latest numbers), the *before* of 5.6. 5.3 is next and is crypto (external encoding G on the clear A
+half), so it enters plan mode. **`harden.md` is never given to `wbc-attacker`.**
 
 ## Milestones
 
@@ -86,7 +87,7 @@ Each item is one PR; its oracle and negative control are in `docs/attacks.md` §
 Each item is one PR; its oracle, negative control and before/after metric are in `docs/harden.md` §11.
 
 - [x] Phase 5 plan (`docs/harden.md`; domain off the image, DEVICE scope, source-level obfuscation, Frida on emulator)
-- [ ] 5.2 DCA acquisition baseline for the masked core (cheaper capture, nightly thousands; `wbc-attacker`)
+- [x] 5.2 DCA acquisition baseline for the masked core (cheaper capture, nightly thousands; `wbc-attacker`)
 - [ ] 5.3 Root v3: external encoding G (64-bit linear) on the A half
 - [ ] 5.4 Domain off the image: backend `env_dom` under the root, `provision`, seal v2
 - [ ] 5.5 `bindToDevice`: `DEVICE` scope over an Android Keystore key
@@ -103,8 +104,9 @@ Each item is one PR; its oracle, negative control and before/after metric are in
 - Root A half (4.3/4.4: 8/16 root key bytes from the clear half in ~7 s; DFA bounded to it) →
   addressed by 5.3 (G on bytes 0..7). Completing the root key via BGE-with-`E` stays unmeasured until
   5.10.
-- Masked-core DCA has no baseline yet (4.5: acquisition-bound at 31 traces; order 2 covered only bytes
-  0..11) → 5.2.
+- Masked-core DCA baseline (5.2): order 1 and 2 both not recovered within 5000 traces on the shipped
+  core (gate recovers, shuffled control does not); order 2 still covers only bytes 0..11 (the J0
+  counter has no second-order share pair). The *before* of 5.6, which must raise this cost.
 - E/seal (4.6: E rebuilt offline in 67.56 s, re-seal 0.004 s) → 5.4 moves HDSE off the image, and
   5.5 adds device material. Nothing left in the file can stay secret from a static analyst.
 - HDS1 forgery (4.7: share recombination, 118 candidates → 1, one observation per blob) → 5.8
@@ -154,7 +156,7 @@ _(One line per metric, latest only. Filled in as things get measured.)_
 - DCA on plain Chow root (row 4.4, Release sealed, example secrets, plain build; `wbc-attacker`, Bos et al. CHES 2016, round-1/round-2 CPA over a software computation trace of the extracted tables): stage-A control recovered 16/16 → `root_c1`, `hds_keycheck` KEY MATCH (gate; traces-to-recover 32, extract 0.13 s + cpa 7.0 s CPU); shipped stage C 8 raw K'_0 bytes (clear half 0..7), round-2 route blocked by internal encodings and the E-half by masked E, no candidate key, not recovered within 512 traces / cpu_s 1800; live TracerGrind path ran but the texttrace format was unmatched — CI run 48451695589
 - DFA on plain Chow root (row 4.4, same build; `wbc-attacker`, phoenixAES, inverse-cipher Piret–Quisquater fault model, faults by binary patching): phoenixAES genuinely ran on both stage A and stage C but recovered no key-checked master — 200 faults, all 200 effective in the clear half, bounded to 8/16 by the E-encoded output half that no stage strips (0/16 on the sealed build). No full-recovery control exists for last-round DFA here; result anchored by the BGE/DCA 8/16 wall + offline pipeline validation. Recorded, non-gating; full recovery needs E (4.6) — CI run 48451695589
 - DCA traces to recover root key: 32 on the stage-A control (gate); not recovered on the shipped stage-C target within 512 traces (row 4.4 above)
-- DCA on the masked working-key core (4.5, Release sealed, example secrets, plain; `wbc-attacker`, Bos et al. CHES 2016, live TracerGrind, signed two-channel CPA): gate = zero-mask `libhades_sealed_th.so` → `wk_a1` (FIPS-197 A.1) KEY MATCH 16/16 at corr +1.000 in 48 traces (pos 0..11 via the DATA/ADDRESS S-box channel, 12..15 via MixColumns), shuffled control KEY MISMATCH; shipped masked `libhades_sealed.so` not recovered at order 1 (31 traces, 1800 s CPU) nor order 2 (31 traces, 2400 s, bytes 0..11 only) — acquisition-bound below the 48 traces the unmasked gate needed, so not a measure of the mask (5000 = nominal cap) — CI run 48799933272
+- DCA on the masked working-key core (5.2, Release sealed, example secrets, plain; `wbc-attacker`, Bos et al. CHES 2016, live TracerGrind, batched capture + Walsh–Hadamard-folded order-1 CPA / POI-bounded order-2 combining): gate = zero-mask `libhades_sealed_th.so` → `wk_a1` (FIPS-197 A.1) KEY MATCH 16/16, shuffled control KEY MISMATCH; shipped masked `libhades_sealed.so` **not recovered at order 1 within 5000 traces** (candidate ≠ `wk_a1`; acq 4396 s, analysis 576 s CPU, 0.86 s/trace) nor **order 2 within 5000** (analysis 487 s CPU; bytes 0..11 only — the J0 counter bytes 12..15 have no second-order share pair, so order 2 never assembles a full master). A real baseline, no longer acquisition-bound (4.5 stopped at 31); the *before* of 5.6 — CI run 50391168172
 - E rebuild + re-seal (4.6, T3, Release sealed, example secrets, plain; `wbc-attacker`, offline from the untouched `.so`, docs/android.md §5.4): `E` rebuilt as `HDSE = W ⊕ KDF(M‖D)` with `k_sc`/`y`/`W` pinned jointly by an HDSE-magic oracle in offline_cpu_s 67.56, decodes a published HDS1 fixture ê to `root_c1` (KEY MATCH); a copy with one inert non-writable padding byte flipped is driven silent (SILENT OK) and, re-sealed with `W'=HDSE⊕KDF(M'‖D)` (0.004 s), passes its KATs (HARNESS OK); pre-seal negative control `libhades_unsealed.so` COST COLLAPSED (marker present) — gate + negative control pass in CI (run 49867204885); analyst ≈ 1–3 days offline / minutes with a debugger
 - HDS1 forgery oracle (4.7, T4, Release sealed, example secrets, plain; `wbc-attacker`, live TracerGrind): the verify's `T ⊕ T_blob` is register-only, so the attack recombines the two masked-CMAC shares `t0`,`t1` (`t0 ⊕ t1 = T`) from the `[M]` trace of 6 live imports (118 candidate tags ranked, the engine imports and accepts 1); a generator-never-issued blob (fixture ê, usage 0x3f→0x06) then imports and GCM-verifies under `root_c1` (FORGERY ACCEPTED); negative control `hds1_forge_negctl_noracle` (guessed tag, no memory read) → INVALID_BLOB, no slot — gate + control pass in CI (run 50144852209); cost = 1 share observation per blob (debugger), wall_s 208 / cpu_s 16.1 / 2.70 GB per trace is the pipeline cost
 - Per-block latency (root vs native AES): _not measured_

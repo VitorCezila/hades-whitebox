@@ -5,7 +5,14 @@ Builds clear synthetic traces for the published example key k_A1 (FIPS-197 Appen
 same IVs as the gate: the round-1 S-box outputs and MixColumns outputs on the DATA channel, and the
 low byte of the S-box load address on the ADDRESS channel. The low byte of the table base is swept,
 because near 0x80 the address channel also gives +1.0 to the wrong guess k ^ 0x80. Every recovered
-key is judged by hds_keycheck. --no-tie-rule is the negative control: it must miss the key."""
+key is judged by hds_keycheck. --no-tie-rule is the negative control: it must miss the key.
+
+It also checks the ORDER-2 combining math (second_order_recover) on synthetic first-order
+Boolean-masked shares: for each varying position the masked S-box output value and its mask
+byte are emitted as two sample columns (plus noise columns), and the Hamming-weight
+centred-product distinguisher must rank all 12 varying key bytes. This is the tool-free
+oracle for the order-2 analysis, mirroring the order-1 base sweep; the live second-order
+outcome on the shipped library is measured by the ctests."""
 import argparse
 import os
 import random
@@ -36,6 +43,41 @@ def data_columns(inputs):
     return cols
 
 
+ORDER2_TRACES = 400       # a first-order mask needs more traces at order 2 than the clear sweep
+ORDER2_NOISE = 40         # extra random columns the POI/pair bounding must see past
+
+
+def order2_regression(seed=0x4D5CA):
+    """Synthetic first-order-masked order-2 recovery: emit (masked S-box output, mask) per varying
+    position plus noise columns, variance-sort as reduce_columns would, and require the combining
+    CPA to rank all 12 varying bytes. Returns (ok, got, corr_min) with got the correct-byte count."""
+    rng = random.Random(seed)
+    ivs = [bytes(rng.randrange(256) for _ in range(12)) for _ in range(ORDER2_TRACES)]
+    inputs = [dca.counter_block(iv) for iv in ivs]
+    cols = []
+    for p in dca.VARY_POS:
+        masks = [rng.randrange(256) for _ in range(ORDER2_TRACES)]
+        share1 = [dca.SBOX[inputs[t][p] ^ KEY[p]] ^ masks[t] for t in range(ORDER2_TRACES)]
+        cols.append(share1)
+        cols.append(masks[:])
+    for _ in range(ORDER2_NOISE):
+        cols.append([rng.randrange(256) for _ in range(ORDER2_TRACES)])
+    rng.shuffle(cols)
+    n = ORDER2_TRACES
+    scored = []
+    for c in cols:
+        if len(set(c)) < 2:
+            continue
+        m = sum(c) / n
+        scored.append((sum((v - m) ** 2 for v in c), c))
+    scored.sort(key=lambda x: x[0], reverse=True)
+    pool = [c for _, c in scored]
+    res = dca.second_order_recover(inputs, pool, max_pairs=80000, cap_poi=400)
+    got = sum(1 for p in dca.VARY_POS if res[p][0] == KEY[p])
+    corr_min = min(res[p][1] for p in dca.VARY_POS)
+    return got == len(dca.VARY_POS), got, corr_min
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--keycheck", required=True, help="hds_keycheck binary")
@@ -62,7 +104,16 @@ def main():
     if failed:
         print("SELFTEST FAILED: key missed at table base %s" % ", ".join(failed))
         return 1
-    print("SELFTEST OK: key recovered at all %d table bases" % len(BASES))
+    if not a.no_tie_rule:
+        ok2, got2, cmin2 = order2_regression()
+        print("order-2 combining: %d/%d varying bytes ranked (min abscorr %.3f)"
+              % (got2, len(dca.VARY_POS), cmin2))
+        if not ok2:
+            print("SELFTEST FAILED: order-2 combining missed %d varying byte(s)"
+                  % (len(dca.VARY_POS) - got2))
+            return 1
+    print("SELFTEST OK: key recovered at all %d table bases; order-2 combining ranked all "
+          "%d varying bytes" % (len(BASES), len(dca.VARY_POS)))
     return 0
 
 
