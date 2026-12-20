@@ -50,9 +50,14 @@ internal class SelfCheckMaterial private constructor(
         val SELFTEST_DOMAIN_PERSONALIZATION: ByteArray = "hades/selftest-domain/v1".toByteArray(Charsets.US_ASCII)
         val ROOT_KAT_PERSONALIZATION: ByteArray = "hades/selftest-root/v1".toByteArray(Charsets.US_ASCII)
 
-        fun fromCodeSeed(codeSeed: ByteArray): SelfCheckMaterial = SelfCheckMaterial(
+        /**
+         * [rootExt] overrides the code seed's G: the Phase 4/5 attack controls embed a G-off root
+         * (docs/harden.md §1 decision 5), so KAT 7 (Root''(y)) must use the same G or the self-check
+         * fails and the control library is non-functional. The shipped build passes null.
+         */
+        fun fromCodeSeed(codeSeed: ByteArray, rootExt: RootExt? = null): SelfCheckMaterial = SelfCheckMaterial(
             DomainEncoding.sample(codeSeed, SELFTEST_DOMAIN_PERSONALIZATION),
-            RootExt.fromCodeSeed(codeSeed),
+            rootExt ?: RootExt.fromCodeSeed(codeSeed),
             draw(codeSeed, KSC_PERSONALIZATION, 32),
             draw(codeSeed, MARKER_PERSONALIZATION, 32),
             draw(codeSeed, ROOT_KAT_PERSONALIZATION, 16),

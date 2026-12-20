@@ -1,28 +1,42 @@
-# Chow root table blob — format v2
+# Chow root table blob — format v3
 
-_Status: implemented by `generator/` (`TableBlob.kt`, `CEmitter.kt`) and `runtime/` (`hds_root.c`).
-Last updated: 2026-12-07._
+_Status: implemented by `generator/` (`TableBlob.kt`, `RootExt.kt`, `CEmitter.kt`) and `runtime/`
+(`hds_root.c`). Last updated: 2026-12-20 (v3: the root external encoding G of `docs/harden.md` §2)._
 
 This is the generator → runtime hand-off for the white-box AES-128 decryption root specified in
-`docs/chow-math.md`, with the domain encoding of `docs/key-domain.md` §4 folded in. The C runtime
-reads exactly this layout. If code and this document disagree, one of them is a bug.
+`docs/chow-math.md`, with the domain encoding of `docs/key-domain.md` §4 and the root external
+encoding of `docs/harden.md` §2 folded in. The C runtime reads exactly this layout. If code and
+this document disagree, one of them is a bug.
 
-**v2 semantics.** The root computes `Root'(y) = Ê(InvCipher_K(Ê⁻¹(y)))`, where `Ê` is the identity
-on bytes 0..7 and `E_{b−8}` (the HDSE file of the same app, below) on byte `b ∈ 8..15`. The
-generator takes the code seed (tables) and the data seed (E). `Ê⁻¹` is folded into the round-1
-TyiTables `j` with `src(j) ∈ 8..15` (`Tyi'_1[j][x] = Tyi_1[j][E_{src(j)−8}⁻¹(x)]`) and `Ê` into
-the final T-boxes `j ∈ 8..15` (`T10'[j][x] = E_{j−8}(T10[j][x])`). Every other table is the
-v1 table for the same (code seed, key), so v1 and v2 differ in exactly those 16 tables (checked
-by `RootV2Test`). **v1** (Phase 1, no Ê) is retired: the runtime rejects it, and the generator
-writes it only in tests.
+**v3 semantics.** The root computes `Root''(y) = Ĝ(InvCipher_K(Ĝ⁻¹(y)))`, where `Ĝ` is the external
+encoding `G = L·x` (`L ∈ GL(64,2)`, bytes 0..7 as a GF(2)⁶⁴ vector, bit 0 = LSB, byte 0 first) on
+bytes 0..7 and `E_{b−8}` (the HDSE file of the same app, below) on byte `b ∈ 8..15`. The generator
+takes the code seed (tables, G) and the data seed (E).
+
+- `E` folds per byte as in v2: `Ê⁻¹` into the round-1 TyiTables `j` with `src(j) ∈ 8..15`
+  (`Tyi'_1[j][x] = Tyi_1[j][E_{src(j)−8}⁻¹(x)]`) and `Ê` into the final T-boxes `j ∈ 8..15`
+  (`T10'[j][x] = E_{j−8}(T10[j][x])`).
+- `G` mixes all 8 A-half bytes, so it cannot fold per byte. It lives in two added layers (below):
+  an **input layer** that removes `G` before round 1, leaving the clear A under fresh round-1 input
+  encodings `D_in` (folded into the A-half round-1 TyiTables, `src(j) ∈ 0..7`), and an **output
+  layer** that takes the A-half T10 outputs (under fresh `D_out`, folded into those T10 tables) to
+  raw `G(pt_A)`.
+
+The nine-round body and T10 are otherwise the v2 tables for the same (code seed, key): a v3 blob's
+main-table body (its first `520,192` bytes) equals the v2 blob's except the A-half round-1
+TyiTables and A-half T10 (which carry `D_in`/`D_out`), and with `G` forced to the identity it
+equals them byte for byte (checked by `RootV3Test`). **v2** (Ê only, no G) and **v1** (Phase 1, no
+Ê) are retired: the runtime rejects both, and the generator writes them only in tests.
 
 ## Principles
 
-- The blob holds **only tables**. It carries no seed, no key, no round key and no hash. The key
-  exists only as folded into the tables (chow-math §10).
+- The blob holds **tables**, plus the forward matrix `L` of G (not a key: the A half is public,
+  `key-domain.md` §4; `L` serves the KW glue and the test harness). It carries no seed, no root key,
+  no round key and no hash. The key exists only as folded into the tables (chow-math §10).
 - All multi-byte integers are **little-endian**.
-- Size is fixed for v1: a 16-byte header plus a **520,192-byte** body, 520,208 B in total. This is
-  the packed size derived in chow-math §9 and measured by the generator tests.
+- Size is fixed for v3: a 16-byte header plus a **582,144-byte** body, 582,160 B in total — the
+  v1/v2 body of **520,192** B (chow-math §9) plus **61,952** B of root external-encoding layers
+  (below). All measured by the generator tests.
 - Generated blobs are build outputs. They are never committed (`.gitignore`: `*.hdsr`,
   `hades_root_blob.c`).
 
@@ -31,10 +45,10 @@ writes it only in tests.
 | Offset | Size | Field | Value |
 | --- | --- | --- | --- |
 | 0 | 4 | magic | ASCII `HDSR` |
-| 4 | 2 | version | `2` |
+| 4 | 2 | version | `3` |
 | 6 | 1 | stage | `3` (= C, full Chow) in anything the CLI emits. `1`/`2` (stages A/B, chow-math §11) exist only in tests |
 | 7 | 1 | reserved | `0` |
-| 8 | 4 | body_len | `520192` |
+| 8 | 4 | body_len | `582144` |
 | 12 | 4 | reserved | `0` |
 
 A reader must reject a blob with the wrong magic, version, length or non-zero reserved fields.
@@ -56,7 +70,40 @@ Each round is 57,344 B. After the nine rounds comes:
 | --- | --- | --- | --- |
 | T10 | `[j 0..15][x 0..255]` | u8 | 4,096 |
 
-`9 × 57,344 + 4,096 = 520,192`. The layout is the same in v1 and v2.
+`9 × 57,344 + 4,096 = 520,192`. This part is the same in v1, v2 and v3 (only the A-half round-1
+TyiTables and A-half T10 differ between versions, per the semantics above).
+
+### Root external-encoding layers (v3 only, `docs/harden.md` §2)
+
+After T10, a v3 blob appends `61,952` B, in this order:
+
+| Section | Layout (outer → inner) | Entry | Bytes |
+| --- | --- | --- | --- |
+| L | `[row 0..63]` | u64 | 512 |
+| GI | `[b 0..7][y 0..255]` | u64 | 16,384 |
+| input tree | `[node 0..6][nibble 0..15]`, 128 B per table | packed 4-bit | 14,336 |
+| GO | `[j 0..7][e 0..255]` | u64 | 16,384 |
+| output tree | `[node 0..6][nibble 0..15]`, 128 B per table | packed 4-bit | 14,336 |
+
+- **L** is the forward matrix of `G = L·x`: row `r` is a u64, bit `b` is column `b`, so
+  `y_r = parity(row_r & x)`. The runtime reads it for the KW glue (`G(C_0)`, `L·t`); the test
+  harness reads it to apply `Ĝ` (and inverts it test-side for `Ĝ⁻¹`).
+- **GI** (input slice tables): `GI[b][y] = D_in-nibble-encode( L⁻¹·(y << 8b) )`, a 64-bit value.
+  XORing the eight `GI[b][y_b]` over the input tree gives the clear A under `D_in`.
+- **GO** (output slice tables): `GO[j][e] = go-nibble-encode( L·(D_out⁻¹(e) << 8j) )`. XORing the
+  eight `GO[j][e_j]` over the output tree gives raw `G(pt_A)`.
+- **Trees** are 64-bit nibble-XOR trees of 7 nodes over 8 inputs: level 1 nodes 0..3 =
+  `(0,1)(2,3)(4,5)(6,7)`, level 2 nodes 4..5 = `(n0,n1)(n2,n3)`, node 6 = `(n4,n5)`. Each node is 16
+  nibble tables (one per nibble of the 64-bit wire), packed two 4-bit entries per byte as the round
+  XOR tables are. The input tree's node-6 output encoding is `D_in`; the output tree's node-6 output
+  encoding is the identity (raw `G(pt_A)`).
+
+**Draw order of `DRBG(code_seed, "hades/root-ext/v1")`** (normative; a distinct stream from
+`"hades/chow-root/v1"`, so the v2 main tables are untouched): `L` (64×64, rejection-sampled with its
+inverse as in chow-math §6); `gi_a[b]` for `b = 0..7` (16-nibble wire encodings); the 7 input-tree
+node output encodings in node order (node 6 = `D_in`); `D_out` (16 nibbles, byte `j` = nibbles
+`2j,2j+1`); `go_a[j]` for `j = 0..7`; the 6 non-final output-tree node encodings (node 6 is the
+identity, not drawn).
 
 ### Indexing (chow-math §8)
 
@@ -87,8 +134,8 @@ value = (blob_table[e >> 1] >> (4 * (e & 1))) & 0xF     // even e: low nibble, o
 `--emit-c <file.c>` writes the same bytes, header included, as
 
 ```c
-const uint8_t hades_root_blob[520208] = { 0x48, 0x44, 0x53, 0x52, ... };
-const size_t hades_root_blob_len = 520208;
+const uint8_t hades_root_blob[582160] = { 0x48, 0x44, 0x53, 0x52, ... };
+const size_t hades_root_blob_len = 582160;
 ```
 
 so the runtime can link the tables as read-only data, which the self-check on load covers in
@@ -98,7 +145,9 @@ Phase 3. Tests load `.hdsr` files instead, so the differential doesn't need a co
 
 Any change to the layout, the table semantics or the DRBG draw order (chow-math §10) that changes
 the bytes for a given (seed, key) bumps `version`. v1 → v2 folded the domain encoding onto bytes
-8..15 (`key-domain.md` §4). Phase 5 external encodings on bytes 0..7 will need a new version.
+8..15 (`key-domain.md` §4). v2 → v3 added the root external encoding G on bytes 0..7
+(`harden.md` §2): the two layers and the `L` matrix, and the A-half round-1/T10 tables now carry
+`D_in`/`D_out`.
 
 ---
 
