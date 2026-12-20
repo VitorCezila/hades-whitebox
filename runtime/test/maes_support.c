@@ -104,6 +104,23 @@ void root_v3_decrypt(const hds_root *root, const hds_domain *d, const uint8_t in
     maes_test_decode(d, y + 8, 8, out + 8); /* Ĝ⁻¹: E⁻¹ on bytes 8..15 */
 }
 
+void maes_root_g(const hds_root *root, const uint8_t in8[8], uint8_t out8[8]) {
+    uint64_t rows[64];
+    const uint8_t *g = root->body + HDS_ROOT_OFF_G;
+    int r;
+    for (r = 0; r < 64; r++) rows[r] = ld64(g + 8 * r);
+    st64(gmul(rows, ld64(in8)), out8);
+}
+
+void maes_root_ginv(const hds_root *root, const uint8_t in8[8], uint8_t out8[8]) {
+    uint64_t rows[64], inv[64];
+    const uint8_t *g = root->body + HDS_ROOT_OFF_G;
+    int r;
+    for (r = 0; r < 64; r++) rows[r] = ld64(g + 8 * r);
+    ginv(rows, inv);
+    st64(gmul(inv, ld64(in8)), out8);
+}
+
 static int nib(int ch) {
     if (ch >= '0' && ch <= '9') return ch - '0';
     if (ch >= 'a' && ch <= 'f') return ch - 'a' + 10;

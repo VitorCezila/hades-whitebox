@@ -34,6 +34,12 @@ void maes_test_decode(const hds_domain *d, const uint8_t *e, size_t n, uint8_t *
  */
 void root_v3_decrypt(const hds_root *root, const hds_domain *d, const uint8_t in[16], uint8_t out[16]);
 
+/* The root external encoding G = L·x on an 8-byte half (L read from [root]'s v3 blob), and its
+ * inverse G⁻¹ = L⁻¹·x (L inverted here). in8/out8 may alias. For harnesses that build Root''(y)
+ * expectations by hand (e.g. the sealed KAT 7). */
+void maes_root_g(const hds_root *root, const uint8_t in8[8], uint8_t out8[8]);
+void maes_root_ginv(const hds_root *root, const uint8_t in8[8], uint8_t out8[8]);
+
 /* Parses an even-length hex string into out (capacity cap). Returns the length, or -1. */
 int maes_hex(const char *s, uint8_t *out, size_t cap);
 

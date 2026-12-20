@@ -744,14 +744,20 @@ int main(int argc, char **argv) {
                 if (rsp_hex(PUBLISHED[k - 1], exp, sizeof exp, &m) != 0) return 2;
             } else {
                 aes_ref_ctx rk;
+                hds_root er;
                 uint8_t x[16];
+                if (hds_root_init(&er, hds_emb_root, HDS_ROOT_BLOB_LEN) != 0) {
+                    fail("T2: embedded root parse");
+                    return 2;
+                }
                 memcpy(y, hds_emb_root_kat_in, 16);
-                memcpy(x, y, 16);
-                maes_test_decode(&d1, y + 8, 8, x + 8); /* Ê⁻¹ on bytes 8..15 (E_0..E_7) */
+                maes_root_ginv(&er, y, x);               /* Ĝ⁻¹: G⁻¹ on bytes 0..7 (root v3 L) */
+                maes_test_decode(&d1, y + 8, 8, x + 8);   /* Ĝ⁻¹: Ê⁻¹ on bytes 8..15 (E_0..E_7) */
                 aes_ref_init(&rk, ROOT_KEY, 16);
                 aes_ref_decrypt_block(&rk, x, exp);
+                maes_root_g(&er, exp, exp);               /* Ĝ: G on bytes 0..7 */
                 memcpy(x, exp + 8, 8);
-                maes_test_encode(&d1, x, 8, exp + 8);  /* Ê on bytes 8..15 */
+                maes_test_encode(&d1, x, 8, exp + 8);     /* Ĝ: Ê on bytes 8..15 */
                 m = 16;
             }
             if (n != m || memcmp(got, exp, m) != 0) {

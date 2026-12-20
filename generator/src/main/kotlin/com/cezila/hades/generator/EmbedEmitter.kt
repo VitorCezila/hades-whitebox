@@ -4,7 +4,7 @@ package com.cezila.hades.generator
  * `hds_embedded_data.c`: everything the sealed library embeds (docs/android.md §4, §5), declared in
  * runtime/include/hds_embedded.h:
  *
- *   hds_emb_root            HDSR v2 stage C root (header included), .rodata, zero-copy
+ *   hds_emb_root            HDSR v3 stage C root (header included), .rodata, zero-copy
  *   hds_emb_selftest_domain E_st body (136 B), .rodata
  *   hds_emb_kat_e           ê_st of the KAT keys: AES-128 ‖ AES-256 ‖ KW KEK ‖ CMAC ‖ GCM (96 B), .rodata
  *   hds_emb_root_kat_in     y (16 B), .rodata

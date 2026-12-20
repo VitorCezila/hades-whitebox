@@ -6,7 +6,7 @@
  * shared library links it; the host static libraries (hades_runtime, hades_runtime_testhooks) do
  * not.
  *
- *   hds_emb_root            HDSR v2 stage C root, header included (.rodata, zero-copy)
+ *   hds_emb_root            HDSR v3 stage C root, header included (.rodata, zero-copy)
  *   hds_emb_selftest_domain the self-test encoding E_st, an HDSE E body (.rodata)
  *   hds_emb_kat_e           ê_st (under E_st, never the app's E) of the published KAT keys (.rodata)
  *   hds_emb_root_kat_in     y, the input of the root KAT (.rodata)
