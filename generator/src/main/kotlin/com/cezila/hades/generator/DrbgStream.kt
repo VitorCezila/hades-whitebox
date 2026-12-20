@@ -37,6 +37,29 @@ internal class DrbgStream(private val drbg: HmacDrbg) {
         if (n == 8) nextByte()
         else nextByte() or (nextByte() shl 8) or (nextByte() shl 16) or (nextByte() shl 24)
 
+    /**
+     * Uniform over GL(64, 2) by rejection: 8 bytes per row, row r is the little-endian u64 of its 8
+     * bytes (docs/harden.md §2, the 32-bit convention of chow-math §10 extended to 64 bits). Used for
+     * the root external encoding G.
+     */
+    fun invertibleMatrix64(): InvertiblePair64 {
+        while (true) {
+            val rows = LongArray(64) { readRow64() }
+            val m = Gf2Matrix64(rows)
+            val inv = m.inverse() ?: continue
+            return InvertiblePair64(m, inv)
+        }
+    }
+
+    private fun readRow64(): Long {
+        var row = 0L
+        for (k in 0 until 8) row = row or (nextByte().toLong() shl (8 * k))
+        return row
+    }
+
+    /** A 64-bit wire encoding: 16 nibble bijections for nibbles 0..15 (docs/harden.md §2). */
+    fun wideWireEncoding(): WideWire = WideWire(List(16) { nibbleBijection() })
+
     /** Fisher–Yates over {0..15}, i = 15 downTo 1, index by unbiased one-byte rejection. */
     fun nibbleBijection(): NibbleBijection {
         val p = IntArray(16) { it }

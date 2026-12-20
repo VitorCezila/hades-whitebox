@@ -7,8 +7,8 @@
 
 ## Current focus
 
-**Phase 5 — Harden: step 5.3, Root v3 (external encoding G on the A half).** The plan is
-`docs/harden.md`, decided 2026-12-18:
+**Phase 5 — Harden: step 5.4, Domain off the image (backend `env_dom` under the root, seal v2).**
+The plan is `docs/harden.md`, decided 2026-12-18:
 - the domain (HDSE) leaves the `.so` and is provisioned by the backend under the root;
 - `bindToDevice` = the `DEVICE` scope over an Android Keystore key;
 - obfuscation is generator source-level (no O-LLVM fork);
@@ -16,10 +16,10 @@
 - large DCA acquisitions run nightly or on dispatch.
 
 Every countermeasure PR measures before (a test-only control with that countermeasure off) and after
-(the shipped build) in the same CI run. Phase 4 numbers are in `docs/attack-report.md`. 5.2 is done:
-the masked core now has a DCA baseline (order 1 and 2 both not recovered within 5000 traces — see
-Latest numbers), the *before* of 5.6. 5.3 is next and is crypto (external encoding G on the clear A
-half), so it enters plan mode. **`harden.md` is never given to `wbc-attacker`.**
+(the shipped build) in the same CI run. Phase 4 + the 5.3 result are in `docs/attack-report.md`. 5.3
+is done: the root external encoding G on the A half took BGE from a verified 8/16 to 0/16 (see Latest
+numbers), with a `…_gid` G-off control as the *before*. 5.4 is next (domain off the image), also
+crypto, so it enters plan mode. **`harden.md` is never given to `wbc-attacker`.**
 
 ## Milestones
 
@@ -88,7 +88,7 @@ Each item is one PR; its oracle, negative control and before/after metric are in
 
 - [x] Phase 5 plan (`docs/harden.md`; domain off the image, DEVICE scope, source-level obfuscation, Frida on emulator)
 - [x] 5.2 DCA acquisition baseline for the masked core (cheaper capture, nightly thousands; `wbc-attacker`)
-- [ ] 5.3 Root v3: external encoding G (64-bit linear) on the A half
+- [x] 5.3 Root v3: external encoding G (64-bit linear) on the A half (BGE A-half 8/16 → 0/16)
 - [ ] 5.4 Domain off the image: backend `env_dom` under the root, `provision`, seal v2
 - [ ] 5.5 `bindToDevice`: `DEVICE` scope over an Android Keystore key
 - [ ] 5.6 Masking: per-round masks, shuffling, dummy rounds, slot re-randomization
@@ -101,9 +101,13 @@ Each item is one PR; its oracle, negative control and before/after metric are in
 
 - Phase 6 review items still open: `docs/product.md` §11 (bundle mask scope, asset loading, seal
   placeholder, keytool form). The NDK requirement goes away with the sealed AAR (decision 1).
-- Root A half (4.3/4.4: 8/16 root key bytes from the clear half in ~7 s; DFA bounded to it) →
-  addressed by 5.3 (G on bytes 0..7). Completing the root key via BGE-with-`E` stays unmeasured until
-  5.10.
+- Root A half: closed by 5.3. G (64-bit linear external encoding on bytes 0..7) takes BGE from a
+  verified 8/16 to 0/16; DCA/DFA unchanged (already non-recovering on stage C; the prior DCA "8/16"
+  was an unverified candidate count, corrected in `attack-report.md`). Completing the root key via
+  BGE-with-`E` stays unmeasured until 5.10. G resists BGE/DCA generic carving but is **lifted offline
+  by the 4.6 tail reconstruction** (`RootExt`, ~74 s): it raises A-half carving cost, it is not a
+  secret-key store. An external encoding whose material is outside the image (`bindToDevice` / backend
+  secret) is still needed to make G cost a reverse engineer anything — 5.10.
 - Masked-core DCA baseline (5.2): order 1 and 2 both not recovered within 5000 traces on the shipped
   core (gate recovers, shuffled control does not); order 2 still covers only bytes 0..11 (the J0
   counter has no second-order share pair). The *before* of 5.6, which must raise this cost.
@@ -116,8 +120,6 @@ Each item is one PR; its oracle, negative control and before/after metric are in
   from the backend).
 - JNI: one global mutex serializes every operation of every `Hades` instance (android.md §8, 3.7).
   Benchmark multi-threaded use in Phase 6; per-engine locking if it matters.
-- Mixing bijections: decided in `harden.md` §1 decision 8 — keep uniform GL(n,2). 4.3 showed BGE
-  strips the internal encodings whatever the sub-block rank. Remove this line when 5.3 lands.
 
 ## Latest numbers
 
@@ -152,16 +154,14 @@ _(One line per metric, latest only. Filled in as things get measured.)_
 - Kotlin API + JNI (row 3.7, x86_64 API 34 emulator, example root key): ApiShapeTest 5/5 (JVM reflection); HadesApiTest 11/11: Model A differential vs platform AES/GCM 200 keys both directions, CAVP gcmDecrypt128/256 IV96/Tag128 750/750 (FAIL → AEADBadTagException, files SHA-256-pinned), PERSISTENT round-trip, SESSION across 2 instances, KW wrap == RFC 3394, 256/256 envelope bit flips → InvalidBlob, usage/handle/arg/table-full/thread errors — pass in CI (run 48127400810); negative control caught (decrypt perturbed: 5/5 decrypt tests fail, 6/6 others pass)
 - Demo + backend (row 3.8, x86_64 API 34 emulator, example root key): DemoBackendTest 6/6 (JDK AES-KW == RFC 3394 §4.1/§4.6, envelope = KW(root, H ‖ k256), payload decrypts under the JDK); DemoPayloadTest 3/3: the shipped backend payload decrypts to the expected plaintext through `DemoPayload.open`, 856/856 bit flips of iv ‖ C ‖ T → AEADBadTagException, other-root envelope → InvalidBlob — pass in CI (run 48150320767); negative control caught (decrypt perturbed: plaintext test fails at [0], 2/2 rejection tests pass)
 - Attack harness (row 4.2, Release sealed host library, no sanitizer, example secrets, plain build): driver through the shipped library 180/180 output lines vs reference-made inputs (50 C.1 Model A envelopes + 1 bit-flipped, one case per IV96/Tag128 section of CAVP gcmDecrypt128/256: 50 cases, 22 FAIL → AUTH, 24 PASS with PT data, 28 encrypts verified by the reference GCM, bit flip → INVALID_BLOB, unknown handle → BAD_HANDLE); stage A and zero-RNG controls 180/180; unsealed image 0/51 unwraps; shipped library refuses the RNG hook; key check accepts C.1, rejects 130/130 (128-bit) and 257/257 (256-bit) altered candidates; report format 3/3 valid; tools build at pins (Valgrind 3.24.0 + TracerGrind, texttrace, Daredevil, JeanGrey), TracerGrind wraps the driver — pass in CI (run 48413534751); controls caught: corrupted output line reported, altered tool commit and altered Valgrind SHA-256 refused. Library 588,152 B
-- BGE on plain Chow root (row 4.3, Release sealed, example secrets, plain build; `wbc-attacker`, BGE + Lepoint et al. affine-equivalence, tables carved from the `.so`): stage-A control recovered 16/16 → `root_c1`, `hds_keycheck` KEY MATCH (gate; 0.23 s extract + 7.0 s CPU); shipped stage C 8/16 key bytes from the tables (state bytes 0..7, the clear A half), E-folded half 8..15 not linearized even with E carved from the HDSE, no candidate key, not recovered within cpu_s 1800 (0.25 s + 7.0 s) — CI run 48436900701
-- DCA on plain Chow root (row 4.4, Release sealed, example secrets, plain build; `wbc-attacker`, Bos et al. CHES 2016, round-1/round-2 CPA over a software computation trace of the extracted tables): stage-A control recovered 16/16 → `root_c1`, `hds_keycheck` KEY MATCH (gate; traces-to-recover 32, extract 0.13 s + cpa 7.0 s CPU); shipped stage C 8 raw K'_0 bytes (clear half 0..7), round-2 route blocked by internal encodings and the E-half by masked E, no candidate key, not recovered within 512 traces / cpu_s 1800; live TracerGrind path ran but the texttrace format was unmatched — CI run 48451695589
-- DFA on plain Chow root (row 4.4, same build; `wbc-attacker`, phoenixAES, inverse-cipher Piret–Quisquater fault model, faults by binary patching): phoenixAES genuinely ran on both stage A and stage C but recovered no key-checked master — 200 faults, all 200 effective in the clear half, bounded to 8/16 by the E-encoded output half that no stage strips (0/16 on the sealed build). No full-recovery control exists for last-round DFA here; result anchored by the BGE/DCA 8/16 wall + offline pipeline validation. Recorded, non-gating; full recovery needs E (4.6) — CI run 48451695589
-- DCA traces to recover root key: 32 on the stage-A control (gate); not recovered on the shipped stage-C target within 512 traces (row 4.4 above)
+- BGE on the Chow root — 5.3 before→after (Release sealed, example secrets, plain; `wbc-attacker`, BGE + Lepoint et al. affine-equivalence, tables carved from the `.so`): stage-A control still 16/16 → `root_c1` KEY MATCH (gate). Before = `libhades_sealed_gid.so` (G forced to identity): A-half **8/8** key bytes verified vs K10 (the v2 wall). After = shipped v3 (G on bytes 0..7): A-half **0/8** — the 8 affine-key candidates are all wrong; no master either way (E-half never completed). extract ~0.21 s + BGE ~5.1 s CPU — CI run 50682757307
+- DCA/DFA on the Chow root — unchanged by 5.3 at the verified level (`wbc-attacker`): DCA's only verified recovery is the stage-A round-2 gate (16/16, 32 traces); on stage C the round-1 CPA ranks 8 A-half candidates but 0 are correct (verified vs K10), on both the G-off control and v3. DFA (phoenixAES, 200 faults) recovers no master on either. The prior 4.4 "8/16" was that unverified candidate count — corrected in `attack-report.md` — CI run 50682757307
 - DCA on the masked working-key core (5.2, Release sealed, example secrets, plain; `wbc-attacker`, Bos et al. CHES 2016, live TracerGrind, batched capture + Walsh–Hadamard-folded order-1 CPA / POI-bounded order-2 combining): gate = zero-mask `libhades_sealed_th.so` → `wk_a1` (FIPS-197 A.1) KEY MATCH 16/16, shuffled control KEY MISMATCH; shipped masked `libhades_sealed.so` **not recovered at order 1 within 5000 traces** (candidate ≠ `wk_a1`; acq 4396 s, analysis 576 s CPU, 0.86 s/trace) nor **order 2 within 5000** (analysis 487 s CPU; bytes 0..11 only — the J0 counter bytes 12..15 have no second-order share pair, so order 2 never assembles a full master). A real baseline, no longer acquisition-bound (4.5 stopped at 31); the *before* of 5.6 — CI run 50391168172
-- E rebuild + re-seal (4.6, T3, Release sealed, example secrets, plain; `wbc-attacker`, offline from the untouched `.so`, docs/android.md §5.4): `E` rebuilt as `HDSE = W ⊕ KDF(M‖D)` with `k_sc`/`y`/`W` pinned jointly by an HDSE-magic oracle in offline_cpu_s 67.56, decodes a published HDS1 fixture ê to `root_c1` (KEY MATCH); a copy with one inert non-writable padding byte flipped is driven silent (SILENT OK) and, re-sealed with `W'=HDSE⊕KDF(M'‖D)` (0.004 s), passes its KATs (HARNESS OK); pre-seal negative control `libhades_unsealed.so` COST COLLAPSED (marker present) — gate + negative control pass in CI (run 49867204885); analyst ≈ 1–3 days offline / minutes with a debugger
+- E rebuild + re-seal (4.6, T3, Release sealed, example secrets, plain; `wbc-attacker`, offline from the untouched `.so`, docs/android.md §5.4): `E` rebuilt as `HDSE = W ⊕ KDF(M‖D)` with `k_sc`/`y`/`W` pinned jointly by an HDSE-magic oracle in offline_cpu_s ≈74 on the shipped v3 `.so` (out_7 = `Root''(y)` with G lifted from the 61,952-B blob tail — `RootExt`/`decrypt_full`; v2 was 67.56), decodes a published HDS1 fixture ê to `root_c1` (KEY MATCH); a copy with one inert non-writable padding byte flipped is driven silent (SILENT OK) and, re-sealed with `W'=HDSE⊕KDF(M'‖D)` (0.004 s), passes its KATs (HARNESS OK); pre-seal negative control `libhades_unsealed.so` COST COLLAPSED (marker present) — gate + negative control pass in CI (run 50682757307); analyst ≈ 1–3 days offline / minutes with a debugger
 - HDS1 forgery oracle (4.7, T4, Release sealed, example secrets, plain; `wbc-attacker`, live TracerGrind): the verify's `T ⊕ T_blob` is register-only, so the attack recombines the two masked-CMAC shares `t0`,`t1` (`t0 ⊕ t1 = T`) from the `[M]` trace of 6 live imports (118 candidate tags ranked, the engine imports and accepts 1); a generator-never-issued blob (fixture ê, usage 0x3f→0x06) then imports and GCM-verifies under `root_c1` (FORGERY ACCEPTED); negative control `hds1_forge_negctl_noracle` (guessed tag, no memory read) → INVALID_BLOB, no slot — gate + control pass in CI (run 50144852209); cost = 1 share observation per blob (debugger), wall_s 208 / cpu_s 16.1 / 2.70 GB per trace is the pipeline cost
 - Per-block latency (root vs native AES): _not measured_
-- C runtime root v2 (host, ASan/UBSan, Ê in the harness): C.1 (stages A/B/C × 3 seed pairs, 9,000 blocks) + chow-math §11 differential — 102 example keys over 3 seeds × 100 = 10,200 blocks vs reference AES and AESAVS DECRYPT 284/284 (150 table generations) — all pass in CI (run 47871343116); 8 negative controls caught (incl. v1 blob rejected, wrong data seed)
-- Root v1 → v2 regression (JVM): byte-identical except exactly the 8 folded Tyi_1 and 8 T10 tables, stages A/B/C × 3 seed pairs — pass in CI (run 47871343116)
-- Chow root blob (v2): 520,208 B (16 B header + 520,192 B tables, XOR packed), unchanged by folding E; ~32 ms to generate on JVM (local)
+- C runtime root v3 (host, ASan/UBSan, Ĝ in the harness: G on bytes 0..7 + Ê on 8..15): C.1 (stages A/B/C × 3 seed pairs) + chow-math §11 differential (102 example keys × 100 blocks over 3 seeds + AESAVS DECRYPT 284/284) through the Ĝ harness; v1 and v2 blobs rejected by the v3 loader — all pass in CI (run 50648284117, plain + 3 code seeds); negative controls caught (incl. v2 blob rejected, flipped input-layer entry, wrong data seed)
+- Root v3 overlay (JVM): with G forced to the identity the v3 blob's main tables are byte-identical to the v2 blob's (RootV3Test.gIdentityControlIsAPureOverlayOverV2); sampled L invertible for every example seed — pass in CI (run 50648284117)
+- Chow root blob (v3): 582,160 B (16 B header + 582,144 B body = 520,192 B tables + 61,952 B external-encoding layers: L, input layer, output layer); v2 was 520,208 B
 - Plugin (row 3.6, TestKit fixture app, AGP 9.1.1, NDK 28.2): debug `exampleSecrets()` (3 ABIs) + release with random secrets outside the project (2 ARM ABIs): exports == {JNI_OnLoad}, no `HDS_`/`hds_` bytes in the shipped .so or symbol in its unstripped twin, W recomputed over the shipped file found once with the marker gone, no key / seeds / clear HDSE / HDSR-HDSE file in the APK or build log, two release builds differ (bytes + constants), two pinned-seed builds identical, 4 refusals — 4/4 pass in CI (run 48127400810, after 3.7 dropped `--no-gc-sections` and added the perturbDecrypt refusal); negative control caught (symbol map disabled: 52 plain names in arm64-v8a and x86_64)
 - Table size in APK: libhades.so (root 520 KB + runtime + JNI, `--gc-sections`) = 576,656 B arm64-v8a, 565,976–566,024 B armeabi-v7a, 586,112 B x86_64 (stored uncompressed); fixture APK 3,267,458 B release / 4,192,822 B debug (run 48127400810)

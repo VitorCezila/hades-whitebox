@@ -679,6 +679,32 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
               --out $<TARGET_FILE:hades_sealed_stagea>
       COMMENT "Hades: sealing libhades_sealed_stagea.so (attack control)"
       VERBATIM)
+
+    # hades_sealed_gid is hades_sealed with the root external encoding G forced to the identity
+    # (docs/harden.md §1 decision 5): the "before" of 5.3, so BGE/DCA can measure the A half with G
+    # off. The embedded root and the self-check KAT 7 both use identity G (`--test-ext g-identity`),
+    # so the sealed control still loads and runs.
+    set(_emb_gid_c ${_sealed_dir}/gid/hds_embedded_data.c)
+    add_custom_command(OUTPUT ${_emb_gid_c}
+      COMMAND ${CMAKE_COMMAND} -E make_directory ${_sealed_dir}/gid
+      COMMAND ${HADES_GENERATOR} embed ${_secret_args} --test-ext g-identity --out ${_emb_gid_c}
+      DEPENDS ${_sealed_in}/root_key.hex ${_sealed_in}/data_seed.bin ${_cs_dir}/code_seed.bin
+      COMMENT "Hades: embedded G-off root (attack control, example secrets)"
+      VERBATIM)
+    add_custom_target(hades_embedded_data_gid DEPENDS ${_emb_gid_c})
+    add_library(hades_sealed_gid SHARED ${_runtime_sources} src/hds_selfcheck.c src/hds_engine_embedded.c ${_emb_gid_c})
+    add_dependencies(hades_sealed_gid hades_embedded_data_gid)
+    target_include_directories(hades_sealed_gid PRIVATE include)
+    target_compile_definitions(hades_sealed_gid PRIVATE HADES_EMBEDDED HADES_EXPORT_API)
+    set_target_properties(hades_sealed_gid PROPERTIES C_VISIBILITY_PRESET hidden POSITION_INDEPENDENT_CODE ON
+                                                      LIBRARY_OUTPUT_DIRECTORY ${_sealed_dir})
+    target_link_options(hades_sealed_gid PRIVATE -Wl,-z,text -s)
+    target_link_libraries(hades_sealed_gid PRIVATE Threads::Threads)
+    add_custom_command(TARGET hades_sealed_gid POST_BUILD
+      COMMAND ${HADES_GENERATOR} seal ${_secret_args} --so $<TARGET_FILE:hades_sealed_gid>
+              --out $<TARGET_FILE:hades_sealed_gid>
+      COMMENT "Hades: sealing libhades_sealed_gid.so (attack control)"
+      VERBATIM)
   endif()
 
   add_custom_command(TARGET hades_sealed POST_BUILD

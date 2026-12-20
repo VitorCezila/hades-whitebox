@@ -4,7 +4,7 @@ package com.cezila.hades.generator
  * `hds_embedded_data.c`: everything the sealed library embeds (docs/android.md §4, §5), declared in
  * runtime/include/hds_embedded.h:
  *
- *   hds_emb_root            HDSR v2 stage C root (header included), .rodata, zero-copy
+ *   hds_emb_root            HDSR v3 stage C root (header included), .rodata, zero-copy
  *   hds_emb_selftest_domain E_st body (136 B), .rodata
  *   hds_emb_kat_e           ê_st of the KAT keys: AES-128 ‖ AES-256 ‖ KW KEK ‖ CMAC ‖ GCM (96 B), .rodata
  *   hds_emb_root_kat_in     y (16 B), .rodata
@@ -22,17 +22,27 @@ internal object EmbedEmitter {
      * caller wipes its inputs; every intermediate here is wiped.
      *
      * [stage] is a TEST-ONLY switch for the Phase 4 attack controls (docs/attacks.md §4: the
-     * stage A control library, no internal encodings). Every stage computes the same function, so
-     * the self-check and the seal are unchanged. The build plugin never passes it.
+     * stage A control library, no internal encodings). [ext] is the Phase 5 attack control
+     * (docs/harden.md §1 decision 5): [ExtMode.G_IDENTITY] embeds a G-off root (the "before" of
+     * 5.3), with the self-check's KAT 7 using the same identity G so the sealed control still loads.
+     * Both compute a well-defined function, so the seal is unchanged. The build plugin never passes
+     * either.
      */
-    fun emitFor(rootKey: ByteArray, codeSeed: ByteArray, dataSeed: ByteArray, stage: Stage = Stage.C): String {
+    fun emitFor(
+        rootKey: ByteArray,
+        codeSeed: ByteArray,
+        dataSeed: ByteArray,
+        stage: Stage = Stage.C,
+        ext: ExtMode = ExtMode.G,
+    ): String {
         val data = DataDomain.sample(dataSeed)
         val blob = try {
-            TableBlob.write(ChowGenerator.generate(rootKey, codeSeed, data.e, stage))
+            TableBlob.write(ChowGenerator.generate(rootKey, codeSeed, data.e, stage, ext = ext))
         } finally {
             data.wipe()
         }
-        val material = SelfCheckMaterial.fromCodeSeed(codeSeed)
+        val rootExt = if (ext == ExtMode.G_IDENTITY) RootExt.identity() else RootExt.fromCodeSeed(codeSeed)
+        val material = SelfCheckMaterial.fromCodeSeed(codeSeed, rootExt)
         try {
             return emit(blob, material, stage)
         } finally {
@@ -41,7 +51,7 @@ internal object EmbedEmitter {
     }
 
     fun emit(rootBlob: ByteArray, material: SelfCheckMaterial, stage: Stage = Stage.C): String {
-        require(rootBlob.size == TableBlob.HEADER_LEN + TableBlob.BODY_LEN && rootBlob[6].toInt() == stage.code) {
+        require(rootBlob.size == TableBlob.HEADER_LEN + TableBlob.BODY_V3_LEN && rootBlob[6].toInt() == stage.code) {
             "the embedded root must be a stage ${stage.name} blob"
         }
         val sb = StringBuilder(rootBlob.size * 6 + 4096)

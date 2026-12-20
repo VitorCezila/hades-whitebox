@@ -58,7 +58,17 @@ MC = [[0x02, 0x03, 0x01, 0x01], [0x01, 0x02, 0x03, 0x01],
 # InvShiftRows source map: src(r+4c) = r + 4*((c-r) mod 4) (docs/chow-math.md 2)
 SRC = [0, 13, 10, 7, 4, 1, 14, 11, 8, 5, 2, 15, 12, 9, 6, 3]
 
-HDSR_BODY_LEN = 520192
+# The Chow round tables + T10 occupy a fixed prefix; their offsets (r*57344, T10 at
+# 516096) are the same in every blob version carved so far. v2 bodies are exactly that
+# prefix (520192 bytes). v3 (root external encoding on the "A half", the feat/runtime-
+# root-v3-ext-g build) KEEPS that prefix unchanged -- rounds 1..8 are byte-for-byte
+# identical between the shipped lib and its G-identity control -- and APPENDS a 61952-byte
+# tail (the external-encoding layer) after it. The per-column round evaluator reads only
+# the prefix, so it is version-agnostic; the tail is exposed separately for analysis.
+HDSR_PREFIX_LEN = 520192          # rounds 0..8 (9*57344) + T10 (4096); the evaluated region
+HDSR_V2_BODY_LEN = 520192
+HDSR_V3_BODY_LEN = 582144
+HDSR_BODY_LEN = HDSR_PREFIX_LEN   # back-compat alias (the evaluated prefix length)
 STAGE_A, STAGE_B, STAGE_C = 1, 2, 3
 
 
@@ -66,8 +76,25 @@ def _nib(w, n):
     return (w >> (4 * n)) & 0xF
 
 
+# version -> full body length of a valid HDSR blob.
+HDSR_BODY_LEN_BY_VER = {2: HDSR_V2_BODY_LEN, 3: HDSR_V3_BODY_LEN}
+
+# v3 external-encoding tail layout (docs/table-format.md "Root external-encoding
+# layers"), the 61,952 B that follow the evaluated prefix. Offsets are into the tail.
+EXT_L_OFF = 0                 # L: 64 rows, u64 each                          (512)
+EXT_GI_OFF = 512              # GI[b 0..7][y 0..255], u64                   (16384)
+EXT_ITREE_OFF = 512 + 16384   # input tree: [node 0..6][nibble 0..15], 128 B (14336)
+EXT_GO_OFF = 512 + 16384 + 14336             # GO[j 0..7][e 0..255], u64    (16384)
+EXT_OTREE_OFF = 512 + 16384 + 14336 + 16384  # output tree, same shape      (14336)
+EXT_TAIL_LEN = EXT_OTREE_OFF + 14336  # == 61952 == HDSR_V3_BODY_LEN - HDSR_PREFIX_LEN
+
+
 def carve_hdsr(data):
-    """Locate the HDSR blob by magic, validate the header, return (body, stage)."""
+    """Locate the HDSR blob by magic, validate the header, return (prefix, stage).
+
+    Accepts v2 and v3. The returned `prefix` is always the evaluated region
+    (HDSR_PREFIX_LEN bytes: rounds 0..8 + T10); on v3 the 61952-byte external-encoding
+    tail that follows it is dropped from the Root (reachable via carve_hdsr_full)."""
     i = data.find(b"HDSR")
     while i != -1:
         if i + 16 <= len(data):
@@ -76,21 +103,44 @@ def carve_hdsr(data):
             body_len, = struct.unpack_from("<I", data, i + 8)
             resv1 = data[i + 7]
             resv2, = struct.unpack_from("<I", data, i + 12)
-            if (ver == 2 and body_len == HDSR_BODY_LEN and resv1 == 0 and resv2 == 0
+            want = HDSR_BODY_LEN_BY_VER.get(ver)
+            if (want is not None and body_len == want and resv1 == 0 and resv2 == 0
                     and stage in (STAGE_A, STAGE_B, STAGE_C)
                     and i + 16 + body_len <= len(data)):
-                return data[i + 16:i + 16 + body_len], stage
+                return data[i + 16:i + 16 + HDSR_PREFIX_LEN], stage
         i = data.find(b"HDSR", i + 1)
-    raise ValueError("no valid HDSR v2 blob found in input")
+    raise ValueError("no valid HDSR (v2/v3) blob found in input")
+
+
+def carve_hdsr_full(data):
+    """Like carve_hdsr but returns (full_body, stage, ver): the full blob body including
+    the v3 external-encoding tail. Used to analyse the tail, not to evaluate rounds."""
+    i = data.find(b"HDSR")
+    while i != -1:
+        if i + 16 <= len(data):
+            ver, = struct.unpack_from("<H", data, i + 4)
+            stage = data[i + 6]
+            body_len, = struct.unpack_from("<I", data, i + 8)
+            resv1 = data[i + 7]
+            resv2, = struct.unpack_from("<I", data, i + 12)
+            want = HDSR_BODY_LEN_BY_VER.get(ver)
+            if (want is not None and body_len == want and resv1 == 0 and resv2 == 0
+                    and stage in (STAGE_A, STAGE_B, STAGE_C)
+                    and i + 16 + body_len <= len(data)):
+                return data[i + 16:i + 16 + body_len], stage, ver
+        i = data.find(b"HDSR", i + 1)
+    raise ValueError("no valid HDSR (v2/v3) blob found in input")
 
 
 class Root:
     """Parsed Chow table set + per-column round evaluator (docs/table-format.md 8)."""
 
     def __init__(self, body):
-        if len(body) != HDSR_BODY_LEN:
+        # Accept either the evaluated prefix or a full v2/v3 body; only the prefix is read.
+        if len(body) < HDSR_PREFIX_LEN:
             raise ValueError("bad body length")
-        self.body = body
+        self.body = body[:HDSR_PREFIX_LEN]
+        self.ext = None   # RootExt (v3 external encoding G); None on v1/v2
 
     @staticmethod
     def _rbase(r):
@@ -145,6 +195,108 @@ class Root:
                     ns[k + 4 * c] = y[k]
             s = ns
         return bytes(self.t10(j, s[SRC[j]]) for j in range(16))
+
+    def decrypt_full(self, inp):
+        """Full Root''(inp) for a v3 blob with the external encoding G attached
+        (`self.ext`): the A-half (bytes 0..7) carries G = L.x, present on both the
+        input and the output. Falls back to decrypt_raw when no ext is attached
+        (v1/v2). Mirrors the runtime data flow docs/table-format.md describes:
+          - input layer : y[0..7] -> D_in(L^-1 . y_A), fed as round-1 state bytes 0..7
+            (the B-half state bytes 8..15 stay y[8..15], the E-encoded input);
+          - nine Tyi rounds + T10 over the carved prefix as usual;
+          - output layer: the A-half T10 outputs (D_out(pt_A)) -> raw L.pt_A = G(pt_A).
+        Validated offline against FIPS-197 C.1 (Ghat-encoded ct in -> Ghat-encoded pt
+        out, strips back to the exact plaintext)."""
+        if self.ext is None:
+            return self.decrypt_raw(inp)
+        s = [0] * 16
+        a = self.ext.input_layer(inp[0:8])
+        for i in range(8):
+            s[i] = a[i]
+        for i in range(8, 16):
+            s[i] = inp[i]
+        for r in range(9):
+            ns = [0] * 16
+            for c in range(4):
+                y = self.eval_column(r, c, [s[SRC[rr + 4 * c]] for rr in range(4)])
+                for k in range(4):
+                    ns[k + 4 * c] = y[k]
+            s = ns
+        t10 = [self.t10(j, s[SRC[j]]) for j in range(16)]
+        a_out = self.ext.output_layer(t10[0:8])
+        return bytes(a_out) + bytes(t10[8:16])
+
+
+class RootExt:
+    """v3 root external-encoding tail (docs/table-format.md "Root external-encoding
+    layers"): the forward matrix L of G = L.x, the GI/GO 64-bit slice tables and the
+    two 7-node nibble-XOR trees that apply G on the A-half (state bytes 0..7). Parsed
+    straight from the carved tail -- no runtime/generator source. Exposes the two
+    layers Root.decrypt_full composes:
+      input_layer(y[0..7])  -> 8 bytes = D_in(L^-1 . y_A), the round-1 A-half state;
+      output_layer(a[0..7]) -> 8 bytes = raw L.pt_A = G(pt_A), the A-half root output.
+    Each tree is 7 nodes over 8 u64 leaves: nodes 0..3 = (0,1)(2,3)(4,5)(6,7),
+    4..5 = (n0,n1)(n2,n3), 6 = (n4,n5); each node is 16 packed-4-bit nibble-XOR tables.
+    The leaf/node nibble encodings cancel through the tree (input-tree node 6 emits
+    D_in, output-tree node 6 emits raw), so emulating the trees needs no extra keys."""
+
+    def __init__(self, tail):
+        if len(tail) < EXT_TAIL_LEN:
+            raise ValueError("v3 external-encoding tail too short: %d" % len(tail))
+        self.tail = tail
+        self.L = [struct.unpack_from("<Q", tail, EXT_L_OFF + 8 * r)[0] for r in range(64)]
+
+    def _gi(self, b, y):
+        return struct.unpack_from("<Q", self.tail, EXT_GI_OFF + (b * 256 + y) * 8)[0]
+
+    def _go(self, j, e):
+        return struct.unpack_from("<Q", self.tail, EXT_GO_OFF + (j * 256 + e) * 8)[0]
+
+    def _node(self, base, node, left, right):
+        """One tree node: 16 independent packed-4-bit nibble XORs over two u64 wires."""
+        t, res = self.tail, 0
+        nb = base + node * 2048
+        for n in range(16):
+            e = (((left >> (4 * n)) & 0xF) << 4) | ((right >> (4 * n)) & 0xF)
+            res |= ((t[nb + n * 128 + (e >> 1)] >> (4 * (e & 1))) & 0xF) << (4 * n)
+        return res
+
+    def _tree(self, base, leaves):
+        n0 = self._node(base, 0, leaves[0], leaves[1])
+        n1 = self._node(base, 1, leaves[2], leaves[3])
+        n2 = self._node(base, 2, leaves[4], leaves[5])
+        n3 = self._node(base, 3, leaves[6], leaves[7])
+        return self._node(base, 6, self._node(base, 4, n0, n1), self._node(base, 5, n2, n3))
+
+    def input_layer(self, y8):
+        v = self._tree(EXT_ITREE_OFF, [self._gi(b, y8[b]) for b in range(8)])
+        return [(v >> (8 * i)) & 0xFF for i in range(8)]
+
+    def output_layer(self, a8):
+        v = self._tree(EXT_OTREE_OFF, [self._go(j, a8[j]) for j in range(8)])
+        return [(v >> (8 * i)) & 0xFF for i in range(8)]
+
+    def apply_L(self, x8):
+        """G on a clear A-half (8 bytes, byte 0 first / bit 0 = LSB): y = L.x."""
+        x = 0
+        for i in range(8):
+            x |= x8[i] << (8 * i)
+        y = 0
+        for r in range(64):
+            if bin(self.L[r] & x).count("1") & 1:
+                y |= 1 << r
+        return bytes((y >> (8 * i)) & 0xFF for i in range(8))
+
+
+def carve_root(data):
+    """Carve the HDSR blob and build a Root with the v3 external-encoding tail
+    attached (ext=None on v1/v2). Returns (Root, stage, ver). Use Root.decrypt_full
+    for the G-aware root output Root''(y)."""
+    full, stage, ver = carve_hdsr_full(data)
+    root = Root(full)
+    if ver == 3:
+        root.ext = RootExt(full[HDSR_PREFIX_LEN:])
+    return root, stage, ver
 
 
 class Domain:

@@ -2,7 +2,8 @@
 
 _Status: Phase 4 complete. Steps 4.3 (BGE), 4.4 (DCA, DFA) on the root, 4.5 (DCA on the masked
 working-key core), 4.6 (E rebuild + re-seal, T3) and 4.7 (HDS1 forgery oracle, T4) measured.
-Rewritten per release, not appended (`docs/attacks.md` §5)._
+Phase 5 in progress: 5.3 (root external encoding G on the A half) measured in §5. Rewritten per
+release, not appended (`docs/attacks.md` §5)._
 
 This report gives the measured cost of each attack on each layer of Hades. **It makes no security
 claim.** A recovered key is a measured break. A key that isn't recovered is a measured cost ("not
@@ -32,7 +33,7 @@ attack recovered the key from its weakened control (`docs/attacks.md` §7).
 | Target | Attack | Config | Control recovered? | Result | Cost | Budget | CI run | Commit |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | T1 root | BGE | plain | yes: stage A 16/16, `root_c1` KEY MATCH (7.0 s CPU) | **partial**: 8/16 key bytes (state bytes 0..7), no candidate key; not recovered | extract 0.25 s + BGE 7.0 s CPU | cpu_s 1800 | [48436900701](https://github.com/VitorCezila/hades-whitebox/actions/runs/48436900701) | `98a5ce8` |
-| T1 root | DCA | plain | yes: stage A 16/16, `root_c1` KEY MATCH, 32 traces (7.0 s CPU) | **partial**: 8/16 bytes (clear half 0..7), no master; not recovered | gate 32 traces; stage C 512 traces, 7.0 s CPU | traces 512 / cpu_s 1800 | [48451695589](https://github.com/VitorCezila/hades-whitebox/actions/runs/48451695589) | `58e8f52` |
+| T1 root | DCA | plain | yes: stage A 16/16, `root_c1` KEY MATCH, 32 traces (7.0 s CPU) | **not recovered** on stage C: the round-1 CPA ranks 8 A-half candidates but 0 are correct (verified vs K10 in §5); real recovery is only the stage-A round-2 gate | gate 32 traces; stage C 512 traces, 9.5 s CPU | traces 512 / cpu_s 1800 | [48451695589](https://github.com/VitorCezila/hades-whitebox/actions/runs/48451695589) | `58e8f52` |
 | T1 root | DFA | plain | no control recovers (E-bound, see note) | not recovered: phoenixAES ran, 200 faults all effective in the clear half, bounded to 8/16 by E | ~1 s solve + 0.13 s extract | faults 200 / cpu_s 1800 | [48451695589](https://github.com/VitorCezila/hades-whitebox/actions/runs/48451695589) | `58e8f52` |
 | T2 masked core | DCA, first order | plain | yes: zero-mask `libhades_sealed_th.so`, `wk_a1` KEY MATCH 16/16, 48 traces (pos 0..11 via address/data S-box channel, 12..15 via MixColumns) | **not recovered**: masked `libhades_sealed.so`, no candidate; acquisition-bound (31 traces, fewer than the 48 the unmasked gate used), so this does not measure the mask | gate 48 traces (acq 1728 s + 161 s CPU); target 31 traces, 115 s CPU | traces 5000 / cpu_s 1800 | [48799933272](https://github.com/VitorCezila/hades-whitebox/actions/runs/48799933272) | `b838623` |
 | T2 masked core | DCA, higher order | plain | (order-1 gate above) | **not recovered**: masked `libhades_sealed.so`, order-2 centred-product on bytes 0..11 only, no candidate; acquisition-bound, as above | 31 traces, 244 s CPU | traces 5000 / cpu_s 2400 | [48799933272](https://github.com/VitorCezila/hades-whitebox/actions/runs/48799933272) | `b838623` |
@@ -49,11 +50,14 @@ tables alone. Carving E from the embedded HDSE did not linearize that half withi
 this target (a limit of that route, not of E); step 4.6 confirms E itself is rebuildable offline.
 That is a measured partial break, not evidence of strength.
 
-Where it gave way (4.4, `attacks/root/README.md`): **DCA** reaches the same 8/16 wall as BGE but
-confirms the pipeline on the control: on stage A its round-2 route is E-free, so all 16 bytes rank
-first in 32 traces and the master is key-checked (the gate); on the shipped stage-C target the
-round-2 route needs identity internal encodings and the E-half needs E, so it stops at 8 raw bytes,
-no master. **DFA** is strictly weaker here and has *no* full-recovery control: a last-round attack
+Where it gave way (4.4, `attacks/root/README.md`): **DCA** confirms the pipeline on the control but
+does **not** reach BGE's verified 8/16 on stage C. On stage A its round-2 route is E-free, so all 16
+bytes rank first in 32 traces and the master is key-checked (the gate). On the shipped stage-C target
+the round-1 offline CPA correlates against internally-encoded Tyi output bytes: it still ranks 8
+A-half candidates (the `raw_half` diagnostic), but those candidates are **wrong** — verified against
+the true K10 in §5, 0/8 are correct. (The earlier reading of this row as "8/16 bytes, clear half"
+was that unverified `raw_half` count, now corrected; DCA's only verified recovery is the stage-A
+gate.) **DFA** is strictly weaker here and has *no* full-recovery control: a last-round attack
 reads the output, and the E-encoded half (bytes 8..15) is never stripped by any stage, so phoenixAES
 — which genuinely ran (200 faults, all effective in the clear half) — only ever sees 8 clear output
 bytes and cannot complete a round key (0/16 on both stage A and stage C). Its "not recovered" is
@@ -128,7 +132,7 @@ Phase 5 may harden it (obfuscate the compare, bind the MAC to material not in th
 
 | Question (`PROGRESS.md`) | Answer |
 | --- | --- |
-| Root A half: how much the clear A exposes to BGE on round 1 | BGE and DCA both pull 8 of the 16 root key bytes from the clear half (bytes 0..7) in ~7 s; the E-folded half held, so no master (the remaining 64 bits are a 2^64 search, outside budget). DCA's gate shows the clear half even yields the full key when internal encodings are identity (stage A, 32 traces). DFA is bounded to the same clear half (0/16 on the sealed build) — it cannot even reach 8/16 because, unlike BGE/DCA, it reads only the output and needs E to read bytes 8..15. The clear A half is the common entry; the E half rested on `E` alone, and 4.6 shows `E` is liftable offline (completing the root key via BGE-with-E is a Phase-5-relevant note, not run here) |
+| Root A half: how much the clear A exposes to BGE on round 1 | On the v2 root, **BGE** pulled 8 of the 16 key bytes from the clear half (bytes 0..7), verified against K10 in ~7 s (the E-folded half held, so no master; the remaining 64 bits are a 2^64 search). **DCA** did *not* verify-recover those 8 (its round-1 CPA ranked 8 wrong candidates on stage C; 0 correct — see §2 note); its only verified recovery is the stage-A gate (16/16, 32 traces). DFA was bounded to 0/16 on the sealed build. **Step 5.3 (§5) closes BGE's clear-half route**: the 64-bit linear external encoding G on bytes 0..7 takes BGE from a verified 8/16 to **0/16**. The E-folded half still rests on `E` (liftable offline, 4.6); completing the root key via BGE-with-E stays a Phase-5 note, not run here |
 | Mixing bijections: full-rank 4×4 sub-blocks in MB | Not settled by 4.3: BGE strips the internal encodings whatever the sub-block ranks. Open for Phase 5 |
 | Masked working-key core: does the first-order mask hold against DCA | 4.5: first-order DCA breaks the zero-mask control (16/16, 48 traces) but does not recover the shipped masked core at first or second order from the 31 traces captured. Not settled: the gate's 48 is its capture cap (`--cap-traces 48`), not a minimum, so the masked core resisting 31 traces is at most a weak indication the mask helps, not a cost. Phase 5 needs thousands of traces before it has a baseline |
 | Seal: E rebuild offline and the re-seal cost | 4.6: `E` is rebuilt offline from the untouched sealed `.so` in 67.56 s (`HDSE = W ⊕ KDF(M‖D)`, with `k_sc`/`y`/`W` pinned jointly by the HDSE-magic oracle) and decodes a fixture ê to `root_c1`; a code-patched copy re-seals (one HMAC + KDF, 0.004 s) and passes its KATs while patched-not-resealed is silent. Confirmed as predicted (`android.md` §5.4). Phase 5 needs seal/encoding material that is not in the image |
@@ -142,3 +146,55 @@ Out of scope, so not measured here (`CLAUDE.md` §8, `docs/attacks.md` §8):
 - **Compromise of the build environment**: the seeds and the root key are on the developer's machine.
 - **Physical side channels** (power, EM).
 - **On-device tracing** (ARM emulation, Frida): Phase 5.
+
+## 5. Phase 5 — hardening (in progress)
+
+Measured on the same config as §1 unless noted. Each Phase-5 row names the "before" control it is
+compared against and the number that moved; a countermeasure counts only if the attack still breaks
+the control in the same run.
+
+### 5.3 Root external encoding on the A half (G)
+
+The step adds a 64-bit linear external encoding G on root bytes 0..7 (blob format v3). The "before"
+is `libhades_sealed_gid.so`, a test-only control built from the same sources with G forced to the
+identity (`generator embed --test-ext g-identity`, `HADES_ATTACK_CONTROLS=ON`); the "after" is the
+shipped `libhades_sealed.so`.
+
+| Attack | Metric (verified vs true K10 / `hds_keycheck`) | Before (`…_gid`, G off) | After (v3 shipped) | Cost |
+| --- | --- | --- | --- | --- |
+| BGE | A-half key bytes recovered, verified | **8/8** (bytes 0..7 exact) | **0/8** | extract ~0.21 s + BGE ~5.1 s CPU |
+| BGE | full master | not recovered (E-half never completed, as in v2) | not recovered | — |
+| DCA (round-1 offline route) | A-half bytes verified | 0/8 (ranks 8 wrong candidates) | 0/8 | ~9.5 s CPU, 512 traces |
+| DCA (stage-A round-2 gate) | master | 16/16 KEY MATCH, 32 traces | 16/16 KEY MATCH, 32 traces | gate; G does not touch this route |
+| DFA (phoenixAES) | master | not recovered (200 faults) | not recovered | ~1.3 s solve |
+
+Tooling re-validated the same run on the stage-A control (BGE and DCA both 16/16, `root_c1` KEY
+MATCH), so the "after" zeros are a measured block, not a broken harness.
+
+Where it gave way / held: **G held.** With G off (the control) BGE pulls bytes 0..7 exactly,
+reproducing the 4.3 wall; with G on, the stripped round-0 per-byte oracle becomes
+`InvS(G⁻¹(x) ⊕ k)` with an unknown per-byte secret bijection, so key and encoding are inseparable
+from the tables and BGE's 8 candidates are all wrong (**8/16 → 0/16**, verified). The internal
+encodings still fall to BGE phase 1 and the E-folded half (bytes 8..15) still holds against the
+tables alone — both unchanged by G. DCA and DFA are unchanged at the verified-recovery level (both
+were already non-recovering on stage C; the stage-A gate G does not touch).
+
+Is G liftable from the image? Not by BGE/DCA's generic round-0 carving — the v3 body grew
+`520192 → 582144`; the evaluated round prefix (rounds 1..8, T10) is byte-identical to the control,
+and a new 61,952-byte tail carries G with near-uniform entropy and no carveable permutation/affine
+tables, so the suite's phase-1 linearization sees only `InvS(G⁻¹(x) ⊕ k)`. But a **4.6-style offline
+reconstruction of the tail format does lift G** (measured, not hypothetical): the tail is parsed by
+its published layout (`docs/table-format.md`: `L`, the `GI`/`GO` slice tables, the two nibble-XOR
+trees), the matrices are read straight from the read-only blob bytes, and `Root''(y)` is recomputed
+byte-for-byte — exactly what 4.6 needs to derive `D`. Updated `attacks/root/hades_tables.py`
+(`RootExt` + `Root.decrypt_full`) does this, and `domain_seal_rebuild_target` reconstructs the HDSE
+and decodes a fixture ê to `root_c1` in **≈74 s CPU** on the shipped v3 `.so` (v2 was 67.56 s; G adds
+~6 s). So G raises the cost of the A-half BGE/DCA carving, but — as with every other in-image layer —
+it is **not** secret from a static analyst who reverses the loader: it is reconstructable offline, not
+a secret-key store. Making it cost anything to a reverse engineer needs material outside the image
+(`bindToDevice` or a backend secret), per §4's 4.6 finding.
+
+Honesty note on the metric: `attacks/root/bge.py` emits an affine-key *candidate* for every A-half
+position whether or not it is correct (the `tables_only_bytes` diagnostic, and on v3 it is still 8);
+only a full 16/16 verified by `hds_keycheck` is a break. The candidate count is **not** a recovery.
+The §2 BGE/DCA rows and the comment wording were corrected accordingly.

@@ -7,7 +7,7 @@
 
 #include "hds_root.h"
 
-uint8_t *read_blob(const char *dir, const char *name) {
+uint8_t *read_sized_blob(const char *dir, const char *name, size_t len) {
     char path[4096];
     FILE *f;
     uint8_t *buf;
@@ -18,19 +18,23 @@ uint8_t *read_blob(const char *dir, const char *name) {
         printf("cannot open %s\n", path);
         return NULL;
     }
-    buf = malloc(HDS_ROOT_BLOB_LEN + 1);
+    buf = malloc(len + 1);
     if (buf == NULL) {
         fclose(f);
         return NULL;
     }
-    n = fread(buf, 1, HDS_ROOT_BLOB_LEN + 1, f);
+    n = fread(buf, 1, len + 1, f);
     fclose(f);
-    if (n != HDS_ROOT_BLOB_LEN) {
-        printf("%s: expected %u bytes, read %zu\n", path, (unsigned)HDS_ROOT_BLOB_LEN, n);
+    if (n != len) {
+        printf("%s: expected %zu bytes, read %zu\n", path, len, n);
         free(buf);
         return NULL;
     }
     return buf;
+}
+
+uint8_t *read_blob(const char *dir, const char *name) {
+    return read_sized_blob(dir, name, HDS_ROOT_BLOB_LEN);
 }
 
 uint64_t splitmix64(uint64_t *x) {

@@ -46,13 +46,79 @@ void maes_test_decode(const hds_domain *d, const uint8_t *e, size_t n, uint8_t *
     for (j = 0; j < n; j++) k[j] = mul8(d->a_inv[j % 8], (uint8_t)(e[j] ^ d->c[j % 8]));
 }
 
-void root_v2_decrypt(const hds_root *root, const hds_domain *d, const uint8_t in[16], uint8_t out[16]) {
+/* ---- Root external encoding G = L·x (docs/harden.md §2), TEST-ONLY. L is read from the v3 blob;
+ * the harness applies G on the way in and computes L⁻¹ here to apply G⁻¹ on the way out. ---- */
+
+static uint64_t ld64(const uint8_t *p) {
+    uint64_t v = 0;
+    int k;
+    for (k = 0; k < 8; k++) v |= (uint64_t)p[k] << (8 * k);
+    return v;
+}
+
+static void st64(uint64_t v, uint8_t *p) {
+    int k;
+    for (k = 0; k < 8; k++) p[k] = (uint8_t)(v >> (8 * k));
+}
+
+static uint64_t gmul(const uint64_t rows[64], uint64_t x) {
+    uint64_t y = 0;
+    int r;
+    for (r = 0; r < 64; r++) {
+        uint64_t t = rows[r] & x;
+        t ^= t >> 32; t ^= t >> 16; t ^= t >> 8; t ^= t >> 4; t ^= t >> 2; t ^= t >> 1;
+        y |= (t & 1u) << r;
+    }
+    return y;
+}
+
+/* Gauss–Jordan over GF(2); inv must be non-singular (it always is for a sampled L). */
+static void ginv(const uint64_t rows[64], uint64_t inv[64]) {
+    uint64_t a[64];
+    int col, r;
+    for (r = 0; r < 64; r++) { a[r] = rows[r]; inv[r] = (uint64_t)1 << r; }
+    for (col = 0; col < 64; col++) {
+        uint64_t bit = (uint64_t)1 << col;
+        int pivot = -1;
+        for (r = col; r < 64; r++) if (a[r] & bit) { pivot = r; break; }
+        if (pivot < 0) return; /* singular: never happens for a sampled L */
+        if (pivot != col) {
+            uint64_t ta = a[pivot]; a[pivot] = a[col]; a[col] = ta;
+            uint64_t ti = inv[pivot]; inv[pivot] = inv[col]; inv[col] = ti;
+        }
+        for (r = 0; r < 64; r++) if (r != col && (a[r] & bit)) { a[r] ^= a[col]; inv[r] ^= inv[col]; }
+    }
+}
+
+void root_v3_decrypt(const hds_root *root, const hds_domain *d, const uint8_t in[16], uint8_t out[16]) {
+    uint64_t rows[64], inv[64];
     uint8_t y[16];
-    memcpy(y, in, 8);
-    maes_test_encode(d, in + 8, 8, y + 8);
+    int r;
+    const uint8_t *g = root->body + HDS_ROOT_OFF_G;
+    for (r = 0; r < 64; r++) rows[r] = ld64(g + 8 * r);
+    ginv(rows, inv);
+    st64(gmul(rows, ld64(in)), y); /* Ĝ: G on bytes 0..7 */
+    maes_test_encode(d, in + 8, 8, y + 8); /* Ĝ: E on bytes 8..15 */
     hds_root_decrypt_block(root, y, y);
-    memcpy(out, y, 8);
-    maes_test_decode(d, y + 8, 8, out + 8);
+    st64(gmul(inv, ld64(y)), out); /* Ĝ⁻¹: G⁻¹ on bytes 0..7 */
+    maes_test_decode(d, y + 8, 8, out + 8); /* Ĝ⁻¹: E⁻¹ on bytes 8..15 */
+}
+
+void maes_root_g(const hds_root *root, const uint8_t in8[8], uint8_t out8[8]) {
+    uint64_t rows[64];
+    const uint8_t *g = root->body + HDS_ROOT_OFF_G;
+    int r;
+    for (r = 0; r < 64; r++) rows[r] = ld64(g + 8 * r);
+    st64(gmul(rows, ld64(in8)), out8);
+}
+
+void maes_root_ginv(const hds_root *root, const uint8_t in8[8], uint8_t out8[8]) {
+    uint64_t rows[64], inv[64];
+    const uint8_t *g = root->body + HDS_ROOT_OFF_G;
+    int r;
+    for (r = 0; r < 64; r++) rows[r] = ld64(g + 8 * r);
+    ginv(rows, inv);
+    st64(gmul(inv, ld64(in8)), out8);
 }
 
 static int nib(int ch) {

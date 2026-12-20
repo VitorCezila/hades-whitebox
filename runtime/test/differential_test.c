@@ -12,7 +12,7 @@
  *
  * Blobs and the manifest come from `./gradlew :generator:exportTestBlobs` (diff/ subdirectory).
  * Every root is format v2 (docs/key-domain.md §4) with the E of the manifest's data seed
- * (../domain/d{n}.hdse); the harness applies Ê in and the TEST-ONLY Ê⁻¹ out (root_v2_decrypt).
+ * (../domain/d{n}.hdse); the harness applies Ê in and the TEST-ONLY Ê⁻¹ out (root_v3_decrypt).
  * Every key in it is a PUBLISHED AESAVS key or drawn from a public-seed test DRBG — never a real
  * key. No key byte is printed.
  *
@@ -140,7 +140,7 @@ static int differential(const hds_root *root, const hds_domain *dom, const uint8
     for (b = 0; b < BLOCKS_PER_KEY; b++) {
         uint8_t ct[16], wb[16], exp[16];
         splitmix_block(&state, ct);
-        root_v2_decrypt(root, dom, ct, wb);
+        root_v3_decrypt(root, dom, ct, wb);
         aes_ref_decrypt_block(&ref, ct, exp);
         for (i = 0; i < 16; i++) {
             if (wb[i] != exp[i]) {
@@ -271,7 +271,7 @@ static int run_rsp(const char *blob_dir, const char *vec_dir, const char *name, 
                 printf("FAIL: %s DECRYPT COUNT=%ld: no blob for this key\n", name, count);
                 continue;
             }
-            root_v2_decrypt(&root, &domains[e->dseed - 1], ct, wb);
+            root_v3_decrypt(&root, &domains[e->dseed - 1], ct, wb);
             free(blob);
             if (aes_ref_init(&ref, key, 16) != 0) {
                 printf("FAIL: %s DECRYPT COUNT=%ld: reference setup\n", name, count);

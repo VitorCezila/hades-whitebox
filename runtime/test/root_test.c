@@ -9,7 +9,7 @@
  *
  * Every root is format v2: Root'(y) = Ê(InvCipher_K(Ê⁻¹(y))) (docs/key-domain.md §4). Blob
  * c1_stage*_seed{n} carries the E of example data seed n (domain/d{n}.hdse); the harness applies
- * Ê on the way in and the TEST-ONLY Ê⁻¹ on the way out (root_v2_decrypt, maes_support.c), so the
+ * Ê on the way in and the TEST-ONLY Ê⁻¹ on the way out (root_v3_decrypt, maes_support.c), so the
  * oracles compare plain FIPS-197 / reference values (key-domain §10 row 2.4).
  *
  * Negative controls (each must make its check fail, proving the check can fail):
@@ -55,7 +55,7 @@ static void fail(const char *what) {
 static int check_c1(const hds_root *root, const hds_domain *dom, const char *label) {
     uint8_t out[16], inplace[16];
     int i;
-    root_v2_decrypt(root, dom, C1_CT, out);
+    root_v3_decrypt(root, dom, C1_CT, out);
     for (i = 0; i < 16; i++) {
         if (out[i] != C1_PT[i]) {
             printf("%s: C.1 first diverging byte: index %d (expected %02x, actual %02x)\n", label, i,
@@ -64,7 +64,7 @@ static int check_c1(const hds_root *root, const hds_domain *dom, const char *lab
         }
     }
     memcpy(inplace, C1_CT, 16);
-    root_v2_decrypt(root, dom, inplace, inplace);
+    root_v3_decrypt(root, dom, inplace, inplace);
     if (memcmp(inplace, C1_PT, 16) != 0) {
         printf("%s: in-place decryption differs\n", label);
         return 0;
@@ -87,7 +87,7 @@ static int differential(const hds_root *root, const hds_domain *dom, const uint8
     for (b = 0; b < DIFF_BLOCKS; b++) {
         uint8_t ct[16], wb[16], exp[16];
         splitmix_block(&state, ct);
-        root_v2_decrypt(root, dom, ct, wb);
+        root_v3_decrypt(root, dom, ct, wb);
         aes_ref_decrypt_block(&ref, ct, exp);
         for (i = 0; i < 16; i++) {
             if (wb[i] != exp[i]) {
@@ -146,11 +146,16 @@ static void test_embedded(const char *dir) {
     free(file);
 }
 
-/* N1: flip bit 0 of round-1 TyiTable entry (j = 0, x = ct[src(0)] = ct[0]). */
+/*
+ * N1: flip one bit of the input-layer GI[0] entry the C.1 block reads. In v3 the harness feeds
+ * G(C1_CT), so the input layer reads GI[b] at byte b of G(C1_CT); flipping that entry corrupts the
+ * recovered A half and breaks C.1 (docs/harden.md §2).
+ */
 static void negative_flipped_tyi(const char *dir) {
     hds_root root;
     uint8_t *blob = read_blob(dir, "c1_stageC_seed1.hdsr");
-    size_t off = HDS_ROOT_HEADER_LEN + 4u * (0u * 256u + C1_CT[0]);
+    uint8_t gct[8];
+    size_t off;
     if (blob == NULL) {
         fail("N1: cannot load blob");
         return;
@@ -159,11 +164,13 @@ static void negative_flipped_tyi(const char *dir) {
         !check_c1(&root, &domains[0], "N1 unfaulted")) {
         fail("N1: unfaulted blob must pass");
     } else {
-        blob[off] ^= 0x01; /* C1_CT[0] is root byte 0: clear, outside Ê */
+        hds_root_apply_g(&root, C1_CT, gct); /* G(C1_CT): the input-layer read indices */
+        off = HDS_ROOT_HEADER_LEN + HDS_ROOT_OFF_GI + 8u * (256u * 0u + gct[0]);
+        blob[off] ^= 0x01;
         if (check_c1(&root, &domains[0], "N1 faulted")) {
-            fail("N1: flipped TyiTable bit was NOT detected");
+            fail("N1: flipped input-layer bit was NOT detected");
         } else {
-            printf("ok: N1 flipped TyiTable bit is detected\n");
+            printf("ok: N1 flipped input-layer GI bit is detected\n");
         }
     }
     free(blob);
@@ -177,7 +184,7 @@ static void negative_header(const char *dir) {
         const char *what;
     } cases[] = {
         {0, 'X', "magic"},          {4, 0, "version 0"},         {4, 1, "version 1"},
-        {4, 3, "version 3"},
+        {4, 2, "version 2"},
         {5, 1, "version high byte"}, {6, 0, "stage 0"},           {6, 4, "stage 4"},
         {7, 1, "reserved byte"},    {8, 0x01, "body_len"},       {11, 0x01, "body_len high"},
         {12, 1, "reserved word"},   {15, 0x80, "reserved word high"},
@@ -237,7 +244,7 @@ static void negative_wrong_ref_key(const char *dir) {
 /* N4: a genuine format v1 blob (the same C.1 / seed 1 root without Ê) must be rejected. */
 static void negative_v1_blob(const char *dir) {
     hds_root root;
-    uint8_t *blob = read_blob(dir, "c1_v1_stageC_seed1.hdsr");
+    uint8_t *blob = read_sized_blob(dir, "c1_v1_stageC_seed1.hdsr", HDS_ROOT_HEADER_LEN + HDS_ROOT_BODY_V12_LEN);
     if (blob == NULL) {
         fail("N4: cannot load c1_v1_stageC_seed1.hdsr");
         return;
@@ -245,9 +252,30 @@ static void negative_v1_blob(const char *dir) {
     if (blob[4] != 1u || blob[5] != 0u) {
         fail("N4: fixture is not a v1 blob");
     } else if (hds_root_init(&root, blob, HDS_ROOT_BLOB_LEN) != -1 || root.body != NULL) {
-        fail("N4: v1 blob was accepted by the v2 loader");
+        fail("N4: v1 blob was accepted by the v3 loader");
     } else {
-        printf("ok: N4 v1 blob rejected by the v2 loader\n");
+        printf("ok: N4 v1 blob rejected by the v3 loader\n");
+    }
+    free(blob);
+}
+
+/*
+ * N6 (docs/harden.md §11 row 5.3): a genuine format v2 blob (the same C.1 / seed 1 root with Ê but
+ * no external encoding G) must be rejected by the v3 loader.
+ */
+static void negative_v2_blob(const char *dir) {
+    hds_root root;
+    uint8_t *blob = read_sized_blob(dir, "c1_v2_stageC_seed1.hdsr", HDS_ROOT_HEADER_LEN + HDS_ROOT_BODY_V12_LEN);
+    if (blob == NULL) {
+        fail("N6: cannot load c1_v2_stageC_seed1.hdsr");
+        return;
+    }
+    if (blob[4] != 2u || blob[5] != 0u) {
+        fail("N6: fixture is not a v2 blob");
+    } else if (hds_root_init(&root, blob, HDS_ROOT_BLOB_LEN) != -1 || root.body != NULL) {
+        fail("N6: v2 blob was accepted by the v3 loader");
+    } else {
+        printf("ok: N6 v2 blob rejected by the v3 loader\n");
     }
     free(blob);
 }
@@ -287,6 +315,7 @@ int main(int argc, char **argv) {
     negative_header(argv[1]);
     negative_wrong_ref_key(argv[1]);
     negative_v1_blob(argv[1]);
+    negative_v2_blob(argv[1]);
     negative_wrong_domain(argv[1]);
     if (failures) {
         printf("%d check(s) FAILED\n", failures);

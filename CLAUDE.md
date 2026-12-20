@@ -266,11 +266,12 @@ ctest --test-dir build/runtime --output-on-failure --verbose
 
 # attack suite (security; docs/attacks.md, report in docs/attack-report.md). Linux only; CI job `attacks`.
 # The measured build is Release (no sanitizer), sealed, example secrets; the controls (stage A tables,
-# hooks lib with the zero-mask RNG, pre-seal image) are built only with HADES_ATTACK_CONTROLS=ON.
+# G-off root = the 5.3 "before", hooks lib with the zero-mask RNG, pre-seal image) are built only with
+# HADES_ATTACK_CONTROLS=ON.
 ./gradlew :generator:exportTestBlobs :generator:installDist
 cmake -S runtime -B build/runtime-rel -DCMAKE_BUILD_TYPE=Release -DHADES_ATTACK_CONTROLS=ON \
   -DHADES_TEST_BLOB_DIR=$PWD/generator/build/test-blobs -DHADES_GENERATOR=$PWD/generator/build/install/generator/bin/generator
-cmake --build build/runtime-rel --target hades_sealed hades_sealed_th hades_sealed_stagea
+cmake --build build/runtime-rel --target hades_sealed hades_sealed_th hades_sealed_stagea hades_sealed_gid
 cmake -S attacks -B build/attacks -DHADES_ATTACK_LIB_DIR=$PWD/build/runtime-rel/sealed \
   -DHADES_TEST_BLOB_DIR=$PWD/generator/build/test-blobs
 cmake --build build/attacks

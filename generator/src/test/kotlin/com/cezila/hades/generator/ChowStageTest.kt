@@ -48,13 +48,17 @@ class ChowStageTest {
 
     // ---- Negative controls: each must make the check fail, proving the check can fail. ----
 
-    /** Control 1: flip one bit of the round-1 TyiTable entry the C.1 block reads (j = 0, x = ct[src(0)]). */
+    /**
+     * Control 1: flip one bit of the round-1 TyiTable entry the C.1 block reads (j = 0, src(0) = 0,
+     * the A half). In v3 the input layer removes G before round 1, so the clear A byte is ct[0]
+     * (the harness feeds G(ct)); it reaches Tyi[0] under the round-1 input encoding D_in.
+     */
     @Test
     fun negativeControlFlippedTyiBitIsDetected() {
         val e = DomainEncoding.sample(ExampleDataSeeds.EXAMPLE_DATA_SEED_1)
         val blob = TableBlob.write(ChowGenerator.generate(key, ExampleSeeds.EXAMPLE_SEED_1, e))
         assertEquals(pt, HarnessRoot(ChowEvaluator.fromBlob(blob), e).decrypt(ct).toHex()) // unfaulted passes
-        val x = ct[Aes.src(0)].toInt() and 0xff // src(0) = 0 < 8: the raw ciphertext byte
+        val x = RootExt.fromCodeSeed(ExampleSeeds.EXAMPLE_SEED_1).dIn.encodeByte(0, ct[0].toInt() and 0xff)
         val off = TableBlob.HEADER_LEN + (0 * 256 + x) * 4
         blob[off] = (blob[off].toInt() xor 0x01).toByte()
         assertNotEquals(pt, HarnessRoot(ChowEvaluator.fromBlob(blob), e).decrypt(ct).toHex())

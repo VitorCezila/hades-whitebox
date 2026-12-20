@@ -6,7 +6,7 @@ import kotlin.system.exitProcess
 private const val USAGE = """usage: generator --key-file <file> --seed-file <file> --data-seed-file <file> --out <blob>
                  [--emit-c <file.c>] [--emit-domain <file.hdse>]
        generator embed --key-file <file> --seed-file <file> --data-seed-file <file> --out <file.c>
-                 [--test-stage A|B|C]
+                 [--test-stage A|B|C] [--test-ext g|g-identity]
        generator seal  --key-file <file> --seed-file <file> --data-seed-file <file> --so <in.so> --out <out.so>
                  [--test-dump-md <file>]
   --key-file        16-byte AES-128 root key as 32 hex characters (whitespace ignored)
@@ -19,7 +19,9 @@ private const val USAGE = """usage: generator --key-file <file> --seed-file <fil
   --so              seal: the linked, stripped library holding the seal placeholder (docs/android.md §5.3)
   --test-dump-md    seal, TEST BUILDS ONLY: also write M_exp ‖ D_exp as hex (the build plugin never passes it)
   --test-stage      embed, ATTACK CONTROLS ONLY: embed a stage A or B root instead of C (docs/attacks.md §4;
-                    same function, weaker encodings; the build plugin never passes it)"""
+                    same function, weaker encodings; the build plugin never passes it)
+  --test-ext        embed, ATTACK CONTROLS ONLY: g-identity embeds a G-off root (the 5.3 "before",
+                    docs/harden.md §1 decision 5; self-check KAT 7 matches). Default g. Never on a real build"""
 
 /**
  * Generator CLI (stage C, except `embed --test-stage` for the Phase 4 attack controls). It never
@@ -84,7 +86,7 @@ private fun legacy(args: Array<String>) {
 
 /** docs/android.md §4: the root, E_st, the KAT ê_st, y, k_sc and the seal placeholder as C source. */
 private fun embed(args: Array<String>) {
-    val opts = parseArgs(args, setOf("--key-file", "--seed-file", "--data-seed-file", "--out", "--test-stage"))
+    val opts = parseArgs(args, setOf("--key-file", "--seed-file", "--data-seed-file", "--out", "--test-stage", "--test-ext"))
         ?: fail(USAGE)
     val out = opts["--out"] ?: fail(USAGE)
     val stage = when (opts["--test-stage"]) {
@@ -93,9 +95,14 @@ private fun embed(args: Array<String>) {
         "B" -> Stage.B
         else -> fail("--test-stage: expected A, B or C")
     }
+    val ext = when (opts["--test-ext"]) {
+        null, "g" -> ExtMode.G
+        "g-identity" -> ExtMode.G_IDENTITY
+        else -> fail("--test-ext: expected g or g-identity")
+    }
     val s = readSecrets(opts)
     val src = try {
-        EmbedEmitter.emitFor(s.key, s.seed, s.dataSeed, stage)
+        EmbedEmitter.emitFor(s.key, s.seed, s.dataSeed, stage, ext)
     } finally {
         s.wipe()
     }

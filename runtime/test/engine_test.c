@@ -518,7 +518,7 @@ static void test_usage(const char *diff_dir, const entry *keys) {
 
 static void test_args(const char *dir, const char *diff_dir, const entry *keys) {
     uint8_t *root = read_blob(diff_dir, keys[0].file), *stage_a = read_blob(dir, "c1_stageA_seed1.hdsr"),
-            *v1 = read_blob(dir, "c1_v1_stageC_seed1.hdsr");
+            *v1 = read_sized_blob(dir, "c1_v1_stageC_seed1.hdsr", HDS_ROOT_HEADER_LEN + HDS_ROOT_BODY_V12_LEN);
     uint8_t dom_bad[HDS_DOMAIN_FILE_LEN], c[32] = {0};
     const uint8_t *dom = domain_raw[keys[0].dseed - 1];
     HDS_Engine *eng = (HDS_Engine *)&eng; /* non-NULL sentinel: Init must clear it */

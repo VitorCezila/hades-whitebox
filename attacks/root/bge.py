@@ -14,22 +14,29 @@ Method (one line per phase; full write-up in README.md):
            of  sum_r IMC[k][r] . InvS(enc_r^-1(x_r) ^ key_r).
   Recover  For a round whose per-byte input encodings are AFFINE, the S-box-
            stripped function t -> f(InvSbox[t] ^ key) is GF(2)-affine for exactly
-           one key byte -> that key byte. Round 1 inputs are affine (identity on
-           state bytes 0..7, the domain encoding E on 8..15). Stage-A internal
-           encodings are the identity, so round 2 is affine too (no E).
+           one key byte -> that key byte. Round 1 inputs are affine for state bytes
+           0..7 ONLY when they carry no external encoding; the domain encoding E on
+           8..15 is a partial external encoding (below). Stage-A internal encodings
+           are the identity, so round 2 is affine too (no E).
   Key      Peel one full round key, invert the AES-128 key schedule to the master.
 
 Layer that gives way / that holds:
-  - Identity external encoding on root bytes 0..7  ->  the 8 key bytes behind it
-    fall from round 1 with tables only (pure BGE), no E.
+  - NO external encoding on root bytes 0..7  ->  the 8 key bytes behind them fall
+    from round 1 with tables only (pure BGE), no E. BGE always emits an affine-key
+    CANDIDATE for those positions, but the candidate equals the key only in this
+    case; the tables alone cannot tell whether an external encoding is present, so
+    the candidate count is not a verified recovery.
+  - A linear external encoding on bytes 0..7 makes the stripped round-0 oracle
+    inseparable from the key (the candidate is wrong): BGE's clear-half route then
+    recovers 0 of those bytes even though it still emits 8 candidates.
   - The domain encoding E folded onto bytes 8..15 acts as a partial external
     encoding: its per-byte constant is an observational gauge BGE cannot pin from
-    the tables, so the other 8 bytes need E, carved from the binary's embedded
-    HDSE blob (the T3 surface). On the shipped stage-C target this carve does not
-    (yet) linearize that half: the measured result is 8/16 (the identity-encoded
-    bytes 0..7), no candidate master key. Stage A, with identity internal
-    encodings, is the full 16/16 break and is the CI gate. The authoritative
-    numbers are whatever the attack ctests report in CI, never this comment.
+    the tables, so those 8 bytes need E, carved from the binary's embedded HDSE
+    blob (the T3 surface); on the shipped stage-C target this carve does not (yet)
+    linearize that half. Only a full 16/16 verified via hds_keycheck is a break:
+    Stage A (identity internal encodings) is that break and is the CI gate. The
+    authoritative numbers are whatever the attack ctests report in CI, never this
+    comment.
 """
 import argparse
 import os
@@ -213,8 +220,11 @@ def run_bge(path):
         tables_only = ident
         got = sum(b is not None for b in k10)
         master = _invert_schedule(k10, 10) if got == 16 else None
-        note_bits.append("stage %s: round 1 gives %d/16 key bytes from tables alone "
-                         "(the identity-encoded half, state bytes 0..7)"
+        note_bits.append("stage %s: round 1 gives %d/16 affine-key CANDIDATES for state "
+                         "bytes 0..7 from the tables alone -- they equal the key only when "
+                         "those bytes carry no external encoding, which the tables alone "
+                         "cannot confirm; verified recovery is the hds_keycheck master "
+                         "result below"
                          % ("C" if stage == STAGE_C else "B", ident))
         if dom is not None and got > ident:
             note_bits.append("domain encoding E carved from the binary (HDSE) resolved "
@@ -258,7 +268,7 @@ def main():
     cpu = round(time.process_time() - cpu0, 3)
 
     cand = res["master"]
-    print("[bge] stage=%s extract=%.3fs bge=%.3fs cpu=%.3fs tables-only bytes=%d"
+    print("[bge] stage=%s extract=%.3fs bge=%.3fs cpu=%.3fs tables-only candidates=%d"
           % ({1: "A", 2: "B", 3: "C"}.get(res["stage"], "?"),
              res["extract_s"], res["bge_wall_s"], cpu, res["tables_only_bytes"]))
     print("[bge] note:", res["note"])

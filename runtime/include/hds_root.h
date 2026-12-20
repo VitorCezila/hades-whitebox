@@ -2,10 +2,13 @@
  * hds_root.h — the white-box AES-128 decryption root (Chow, equivalent inverse cipher).
  *
  * Internal runtime API, not part of the public HDS_ surface (docs/design.md §6). It evaluates
- * Root'(y) = Ê(InvCipher_K(Ê⁻¹(y))) over the tables of a blob in format v2 (docs/table-format.md),
- * following the pipeline of docs/chow-math.md §8: input and output bytes 0..7 are clear, bytes
- * 8..15 are under the domain encoding E (docs/key-domain.md §4), folded into the round-1 and final
- * tables. The key never appears here: it exists only as folded into the tables.
+ * Root''(y) = Ĝ(InvCipher_K(Ĝ⁻¹(y))) over the tables of a blob in format v3 (docs/table-format.md),
+ * following the pipeline of docs/chow-math.md §8 with the root external-encoding layers of
+ * docs/harden.md §2 around it: bytes 0..7 of the input and output are under G = L·x (the input
+ * layer removes it before round 1, the output layer re-applies it after T10), bytes 8..15 are under
+ * the domain encoding E (docs/key-domain.md §4), folded into the round-1 and final tables. The key
+ * never appears here: it exists only as folded into the tables. L is not secret (the A half is
+ * public); it is serialized so the KW glue can compute G(C_0) and L·t over public values.
  *
  * Zero-copy: hds_root points into the caller's blob, which must outlive it. This lets the blob
  * live in read-only data (the --emit-c array), where the Phase 3 self-check covers it.
@@ -25,9 +28,24 @@ extern "C" {
 
 #define HDS_ROOT_BLOCK 16
 #define HDS_ROOT_HEADER_LEN 16u
-#define HDS_ROOT_BODY_LEN 520192u
-#define HDS_ROOT_BLOB_LEN (HDS_ROOT_HEADER_LEN + HDS_ROOT_BODY_LEN) /* 520,208 */
-#define HDS_ROOT_VERSION 2u /* v1 (no Ê, Phase 1) is rejected */
+
+/* v1/v2 body (docs/chow-math.md §9): nine rounds + T10, packed XOR tables. */
+#define HDS_ROOT_BODY_V12_LEN 520192u
+
+/* Root external-encoding layers, appended in v3 (docs/harden.md §2). Offsets are within the body. */
+#define HDS_ROOT_G_MATRIX_LEN (64u * 8u)         /* L, 64 rows × u64 = 512 */
+#define HDS_ROOT_G_SLICE_LEN (8u * 256u * 8u)    /* GI or GO: 8 tables × 256 × u64 = 16,384 */
+#define HDS_ROOT_G_TREE_NODE_LEN (16u * 128u)    /* one 64-bit XOR node = 16 nibble tables = 2,048 */
+#define HDS_ROOT_G_TREE_LEN (7u * HDS_ROOT_G_TREE_NODE_LEN) /* 14,336 */
+#define HDS_ROOT_OFF_G HDS_ROOT_BODY_V12_LEN
+#define HDS_ROOT_OFF_GI (HDS_ROOT_OFF_G + HDS_ROOT_G_MATRIX_LEN)
+#define HDS_ROOT_OFF_INTREE (HDS_ROOT_OFF_GI + HDS_ROOT_G_SLICE_LEN)
+#define HDS_ROOT_OFF_GO (HDS_ROOT_OFF_INTREE + HDS_ROOT_G_TREE_LEN)
+#define HDS_ROOT_OFF_OUTTREE (HDS_ROOT_OFF_GO + HDS_ROOT_G_SLICE_LEN)
+
+#define HDS_ROOT_BODY_LEN (HDS_ROOT_OFF_OUTTREE + HDS_ROOT_G_TREE_LEN) /* 582,144 */
+#define HDS_ROOT_BLOB_LEN (HDS_ROOT_HEADER_LEN + HDS_ROOT_BODY_LEN)    /* 582,160 */
+#define HDS_ROOT_VERSION 3u /* v1 (no Ê) and v2 (Ê only, no G) are rejected */
 
 /* Blob stage codes (docs/table-format.md). Only stage C ships; A/B exist for tests. */
 #define HDS_ROOT_STAGE_A 1
@@ -55,9 +73,17 @@ int hds_root_init(hds_root *root, const uint8_t *blob, size_t len);
  */
 void hds_root_bind_unchecked(hds_root *root, const uint8_t *body);
 
-/* One block through Root' (bytes 8..15 of `in` and `out` under Ê). `in` and `out` may alias. */
+/* One block through Root'' (bytes 0..7 under G, bytes 8..15 under Ê). `in` and `out` may alias. */
 void hds_root_decrypt_block(const hds_root *root, const uint8_t in[HDS_ROOT_BLOCK],
                             uint8_t out[HDS_ROOT_BLOCK]);
+
+/*
+ * Applies the external encoding G = L·x to an 8-byte value: out8 = L · in8, with in8/out8 the A
+ * half as a GF(2)^64 vector (bit 0 = LSB, byte 0 first). L is read from the blob's v3 section. The
+ * KW glue uses this to form G(C_0) and L·t over public values (docs/harden.md §2). `in8`/`out8` may
+ * alias. Reads nothing key-dependent.
+ */
+void hds_root_apply_g(const hds_root *root, const uint8_t in8[8], uint8_t out8[8]);
 
 #ifdef __cplusplus
 }

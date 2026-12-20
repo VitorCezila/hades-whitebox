@@ -62,8 +62,10 @@ fun main(args: Array<String>) {
             }
         }
     }
-    // v1 (test-only generator path): the runtime's v2 loader must reject it (key-domain §10 row 2.4).
+    // v1 / v2 (test-only generator paths): the runtime's v3 loader must reject both (v1 has no Ê;
+    // v2 has Ê but no external encoding G — harden.md §11 row 5.3).
     File(dir, "c1_v1_stageC_seed1.hdsr").writeBytes(TableBlob.write(ChowGenerator.generate(key, ExampleSeeds.ALL[0], null, Stage.C)))
+    File(dir, "c1_v2_stageC_seed1.hdsr").writeBytes(TableBlob.write(ChowGenerator.generate(key, ExampleSeeds.ALL[0], domainFor(0), Stage.C, ext = ExtMode.NONE)))
     println("wrote C.1 example-key test blobs to ${dir.path}")
     exportDifferentialSet(File(dir, "diff"), File(args[1]))
     exportKwSet(File(dir, "kw"), File(args[1]))

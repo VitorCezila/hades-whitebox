@@ -114,6 +114,10 @@ it.
     (`--test-rng zero`) only works with the hooks library; the shipped library doesn't export the hook.
   - Stage A control: `generator embed --test-stage A`, used only under `HADES_ATTACK_CONTROLS=ON`.
     The build plugin never passes it, and the default embed refuses a stage A blob.
+  - G-off control (Phase 5, 5.3): `generator embed --test-ext g-identity` builds
+    `libhades_sealed_gid.so`, the shipped library with the root external encoding G forced to the
+    identity — the "before" for BGE/DCA on the root A half (`harden.md` §1 decision 5, §11 row 5.3).
+    Also `HADES_ATTACK_CONTROLS=ON` only; the build plugin never passes it.
   - Tool pins: `attacks/tools/pins.env`. Tracer's Valgrind patches stop at 3.15.0, whose configure
     rejects the runners' glibc. `build-tools.sh` applies the same three edits as
     `valgrind-3.15.0.diff` to Valgrind 3.24.0, whose tarball is pinned by SHA-256.
