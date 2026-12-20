@@ -179,13 +179,20 @@ encodings still fall to BGE phase 1 and the E-folded half (bytes 8..15) still ho
 tables alone — both unchanged by G. DCA and DFA are unchanged at the verified-recovery level (both
 were already non-recovering on stage C; the stage-A gate G does not touch).
 
-Is G liftable from the image? Not by the suite's carving. The v3 body grew `520192 → 582144`; the
-evaluated round prefix (rounds 1..8, T10) is byte-identical to the control, and a new 61,952-byte
-tail carries G with near-uniform entropy and no carveable permutation/affine tables. This is "not
-liftable by these methods," **not** "impossible": a 4.6-style offline reconstruction of the tail
-format was not attempted, and — as with every other layer — nothing in the shipped file is secret
-from a static analyst who reverses the loader. G raises the cost of the A-half carving; it is not a
-secret-key store.
+Is G liftable from the image? Not by BGE/DCA's generic round-0 carving — the v3 body grew
+`520192 → 582144`; the evaluated round prefix (rounds 1..8, T10) is byte-identical to the control,
+and a new 61,952-byte tail carries G with near-uniform entropy and no carveable permutation/affine
+tables, so the suite's phase-1 linearization sees only `InvS(G⁻¹(x) ⊕ k)`. But a **4.6-style offline
+reconstruction of the tail format does lift G** (measured, not hypothetical): the tail is parsed by
+its published layout (`docs/table-format.md`: `L`, the `GI`/`GO` slice tables, the two nibble-XOR
+trees), the matrices are read straight from the read-only blob bytes, and `Root''(y)` is recomputed
+byte-for-byte — exactly what 4.6 needs to derive `D`. Updated `attacks/root/hades_tables.py`
+(`RootExt` + `Root.decrypt_full`) does this, and `domain_seal_rebuild_target` reconstructs the HDSE
+and decodes a fixture ê to `root_c1` in **≈74 s CPU** on the shipped v3 `.so` (v2 was 67.56 s; G adds
+~6 s). So G raises the cost of the A-half BGE/DCA carving, but — as with every other in-image layer —
+it is **not** secret from a static analyst who reverses the loader: it is reconstructable offline, not
+a secret-key store. Making it cost anything to a reverse engineer needs material outside the image
+(`bindToDevice` or a backend secret), per §4's 4.6 finding.
 
 Honesty note on the metric: `attacks/root/bge.py` emits an affine-key *candidate* for every A-half
 position whether or not it is correct (the `tables_only_bytes` diagnostic, and on v3 it is still 8);
