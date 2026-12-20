@@ -24,7 +24,7 @@ class RootV2Test {
             for ((i, codeSeed) in ExampleSeeds.ALL.withIndex()) {
                 val e = DomainEncoding.sample(ExampleDataSeeds.ALL[i])
                 val v1 = ChowGenerator.generate(key, codeSeed, null, stage)
-                val v2 = ChowGenerator.generate(key, codeSeed, e, stage)
+                val v2 = ChowGenerator.generate(key, codeSeed, e, stage, ext = ExtMode.NONE)
                 val label = "stage $stage, seed pair #${i + 1}"
                 assertEquals(1, v1.version)
                 assertEquals(2, v2.version)
@@ -74,7 +74,7 @@ class RootV2Test {
     fun rawV2RootMapsEncodedCiphertextToEncodedPlaintext() {
         for ((i, codeSeed) in ExampleSeeds.ALL.withIndex()) {
             val e = DomainEncoding.sample(ExampleDataSeeds.ALL[i])
-            val eval = ChowEvaluator.fromBlob(TableBlob.write(ChowGenerator.generate(key, codeSeed, e)))
+            val eval = ChowEvaluator.fromBlob(TableBlob.write(ChowGenerator.generate(key, codeSeed, e, ext = ExtMode.NONE)))
             val out = eval.decrypt(e.encodeRootBlock(ct))
             assertEquals(pt.substring(0, 16), out.copyOfRange(0, 8).toHex()) // A half: clear
             assertEquals(e.encode(hex(pt).copyOfRange(8, 16)).toHex(), out.copyOfRange(8, 16).toHex()) // R half: Ê
@@ -87,7 +87,7 @@ class RootV2Test {
     fun stageAV2RoundStatesMatchC1ImCol() {
         for (codeSeed in ExampleSeeds.ALL) {
             val states = ArrayList<ByteArray>()
-            assertEquals(pt, whitebox(key, codeSeed, Stage.A).decrypt(ct, states).toHex())
+            assertEquals(pt, whitebox(key, codeSeed, Stage.A, ext = ExtMode.NONE).decrypt(ct, states).toHex())
             for (i in 1..9) assertEquals("state after round $i", Fips197Vectors.C1_EQINV_IM_COL[i - 1], states[i - 1].toHex())
         }
     }
@@ -99,7 +99,7 @@ class RootV2Test {
     fun negativeControlWrongDataSeedIsDetected() {
         val e1 = DomainEncoding.sample(ExampleDataSeeds.EXAMPLE_DATA_SEED_1)
         val e2 = DomainEncoding.sample(ExampleDataSeeds.EXAMPLE_DATA_SEED_2)
-        val eval = ChowEvaluator.fromBlob(TableBlob.write(ChowGenerator.generate(key, ExampleSeeds.EXAMPLE_SEED_1, e1)))
+        val eval = ChowEvaluator.fromBlob(TableBlob.write(ChowGenerator.generate(key, ExampleSeeds.EXAMPLE_SEED_1, e1, ext = ExtMode.NONE)))
         assertEquals(pt, HarnessRoot(eval, e1).decrypt(ct).toHex())
         assertNotEquals(pt, HarnessRoot(eval, e2).decrypt(ct).toHex())
     }

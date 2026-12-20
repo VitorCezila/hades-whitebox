@@ -27,6 +27,8 @@ import javax.crypto.spec.SecretKeySpec
  */
 internal class SelfCheckMaterial private constructor(
     val eSt: DomainEncoding,
+    /** The root external encoding G of the code seed (docs/harden.md §2): KAT 7 runs Root'' with it. */
+    val rootExt: RootExt,
     private val kSc: ByteArray,
     private val marker: ByteArray,
     private val y: ByteArray,
@@ -50,6 +52,7 @@ internal class SelfCheckMaterial private constructor(
 
         fun fromCodeSeed(codeSeed: ByteArray): SelfCheckMaterial = SelfCheckMaterial(
             DomainEncoding.sample(codeSeed, SELFTEST_DOMAIN_PERSONALIZATION),
+            RootExt.fromCodeSeed(codeSeed),
             draw(codeSeed, KSC_PERSONALIZATION, 32),
             draw(codeSeed, MARKER_PERSONALIZATION, 32),
             draw(codeSeed, ROOT_KAT_PERSONALIZATION, 16),
@@ -121,7 +124,7 @@ internal object SelfCheck {
             updateAAD(hex(GCM_AAD))
             doFinal(hex(GCM_PT))
         }
-        out += rootPrime(rootKey, appE, m.rootKatInput())
+        out += rootPrime(rootKey, appE, m.rootExt, m.rootKatInput())
         check(out.sumOf { it.size } == D_INPUT_LEN)
         return out
     }
@@ -136,20 +139,35 @@ internal object SelfCheck {
     }
 
     /**
-     * key-domain §4: Root'(y) = Ê(InvCipher_K(Ê⁻¹(y))), Ê = identity on bytes 0..7 and E_{b−8} on
-     * byte b ∈ 8..15. By formula, with the JDK's AES: independent of the tables.
+     * harden.md §2: Root''(y) = Ĝ(InvCipher_K(Ĝ⁻¹(y))), Ĝ = G (= L·x) on bytes 0..7 and E_{b−8} on
+     * byte b ∈ 8..15. By formula, with the JDK's AES: independent of the tables. The C runtime KAT 7
+     * runs the folded layers and must produce the same 16 bytes.
      */
-    fun rootPrime(rootKey: ByteArray, appE: DomainEncoding, y: ByteArray): ByteArray {
+    fun rootPrime(rootKey: ByteArray, appE: DomainEncoding, g: RootExt, y: ByteArray): ByteArray {
         require(y.size == 16)
         val x = y.copyOf()
-        appE.decode(y.copyOfRange(8, 16)).copyInto(x, 8)
+        unpackLE64(g.lInv.mul(packLE64(y, 0)), x, 0) // Ĝ⁻¹: G⁻¹ on 0..7
+        appE.decode(y.copyOfRange(8, 16)).copyInto(x, 8) // Ĝ⁻¹: E⁻¹ on 8..15
         val p = Cipher.getInstance("AES/ECB/NoPadding").run {
             init(Cipher.DECRYPT_MODE, SecretKeySpec(rootKey, "AES"))
             doFinal(x)
         }
-        appE.encode(p.copyOfRange(8, 16)).copyInto(p, 8)
+        val out = p.copyOf()
+        unpackLE64(g.l.mul(packLE64(p, 0)), out, 0) // Ĝ: G on 0..7
+        appE.encode(p.copyOfRange(8, 16)).copyInto(out, 8) // Ĝ: E on 8..15
         x.fill(0)
-        return p
+        return out
+    }
+
+    private fun packLE64(b: ByteArray, off: Int): Long {
+        var x = 0L
+        for (k in 0 until 8) x = x or ((b[off + k].toLong() and 0xff) shl (8 * k))
+        return x
+    }
+
+    /** Writes the 64-bit [x] as 8 little-endian bytes into [b] at [off]. */
+    private fun unpackLE64(x: Long, b: ByteArray, off: Int) {
+        for (k in 0 until 8) b[off + k] = ((x ushr (8 * k)) and 0xff).toByte()
     }
 
     /** The seal mask: KDF(K_I = M ‖ D, "hades/seal/v1", ∅, 8·176) (android.md §5.3). */

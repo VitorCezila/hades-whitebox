@@ -41,7 +41,7 @@ internal object EmbedEmitter {
     }
 
     fun emit(rootBlob: ByteArray, material: SelfCheckMaterial, stage: Stage = Stage.C): String {
-        require(rootBlob.size == TableBlob.HEADER_LEN + TableBlob.BODY_LEN && rootBlob[6].toInt() == stage.code) {
+        require(rootBlob.size == TableBlob.HEADER_LEN + TableBlob.BODY_V3_LEN && rootBlob[6].toInt() == stage.code) {
             "the embedded root must be a stage ${stage.name} blob"
         }
         val sb = StringBuilder(rootBlob.size * 6 + 4096)
