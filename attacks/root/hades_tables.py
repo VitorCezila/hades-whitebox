@@ -58,7 +58,17 @@ MC = [[0x02, 0x03, 0x01, 0x01], [0x01, 0x02, 0x03, 0x01],
 # InvShiftRows source map: src(r+4c) = r + 4*((c-r) mod 4) (docs/chow-math.md 2)
 SRC = [0, 13, 10, 7, 4, 1, 14, 11, 8, 5, 2, 15, 12, 9, 6, 3]
 
-HDSR_BODY_LEN = 520192
+# The Chow round tables + T10 occupy a fixed prefix; their offsets (r*57344, T10 at
+# 516096) are the same in every blob version carved so far. v2 bodies are exactly that
+# prefix (520192 bytes). v3 (root external encoding on the "A half", the feat/runtime-
+# root-v3-ext-g build) KEEPS that prefix unchanged -- rounds 1..8 are byte-for-byte
+# identical between the shipped lib and its G-identity control -- and APPENDS a 61952-byte
+# tail (the external-encoding layer) after it. The per-column round evaluator reads only
+# the prefix, so it is version-agnostic; the tail is exposed separately for analysis.
+HDSR_PREFIX_LEN = 520192          # rounds 0..8 (9*57344) + T10 (4096); the evaluated region
+HDSR_V2_BODY_LEN = 520192
+HDSR_V3_BODY_LEN = 582144
+HDSR_BODY_LEN = HDSR_PREFIX_LEN   # back-compat alias (the evaluated prefix length)
 STAGE_A, STAGE_B, STAGE_C = 1, 2, 3
 
 
@@ -66,8 +76,16 @@ def _nib(w, n):
     return (w >> (4 * n)) & 0xF
 
 
+# version -> full body length of a valid HDSR blob.
+HDSR_BODY_LEN_BY_VER = {2: HDSR_V2_BODY_LEN, 3: HDSR_V3_BODY_LEN}
+
+
 def carve_hdsr(data):
-    """Locate the HDSR blob by magic, validate the header, return (body, stage)."""
+    """Locate the HDSR blob by magic, validate the header, return (prefix, stage).
+
+    Accepts v2 and v3. The returned `prefix` is always the evaluated region
+    (HDSR_PREFIX_LEN bytes: rounds 0..8 + T10); on v3 the 61952-byte external-encoding
+    tail that follows it is dropped from the Root (reachable via carve_hdsr_full)."""
     i = data.find(b"HDSR")
     while i != -1:
         if i + 16 <= len(data):
@@ -76,21 +94,43 @@ def carve_hdsr(data):
             body_len, = struct.unpack_from("<I", data, i + 8)
             resv1 = data[i + 7]
             resv2, = struct.unpack_from("<I", data, i + 12)
-            if (ver == 2 and body_len == HDSR_BODY_LEN and resv1 == 0 and resv2 == 0
+            want = HDSR_BODY_LEN_BY_VER.get(ver)
+            if (want is not None and body_len == want and resv1 == 0 and resv2 == 0
                     and stage in (STAGE_A, STAGE_B, STAGE_C)
                     and i + 16 + body_len <= len(data)):
-                return data[i + 16:i + 16 + body_len], stage
+                return data[i + 16:i + 16 + HDSR_PREFIX_LEN], stage
         i = data.find(b"HDSR", i + 1)
-    raise ValueError("no valid HDSR v2 blob found in input")
+    raise ValueError("no valid HDSR (v2/v3) blob found in input")
+
+
+def carve_hdsr_full(data):
+    """Like carve_hdsr but returns (full_body, stage, ver): the full blob body including
+    the v3 external-encoding tail. Used to analyse the tail, not to evaluate rounds."""
+    i = data.find(b"HDSR")
+    while i != -1:
+        if i + 16 <= len(data):
+            ver, = struct.unpack_from("<H", data, i + 4)
+            stage = data[i + 6]
+            body_len, = struct.unpack_from("<I", data, i + 8)
+            resv1 = data[i + 7]
+            resv2, = struct.unpack_from("<I", data, i + 12)
+            want = HDSR_BODY_LEN_BY_VER.get(ver)
+            if (want is not None and body_len == want and resv1 == 0 and resv2 == 0
+                    and stage in (STAGE_A, STAGE_B, STAGE_C)
+                    and i + 16 + body_len <= len(data)):
+                return data[i + 16:i + 16 + body_len], stage, ver
+        i = data.find(b"HDSR", i + 1)
+    raise ValueError("no valid HDSR (v2/v3) blob found in input")
 
 
 class Root:
     """Parsed Chow table set + per-column round evaluator (docs/table-format.md 8)."""
 
     def __init__(self, body):
-        if len(body) != HDSR_BODY_LEN:
+        # Accept either the evaluated prefix or a full v2/v3 body; only the prefix is read.
+        if len(body) < HDSR_PREFIX_LEN:
             raise ValueError("bad body length")
-        self.body = body
+        self.body = body[:HDSR_PREFIX_LEN]
 
     @staticmethod
     def _rbase(r):
