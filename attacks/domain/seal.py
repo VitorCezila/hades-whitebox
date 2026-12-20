@@ -16,8 +16,11 @@ Two checked results (never self-reported):
         D    = SHA-256(out_1 || ... || out_7) over the KAT outputs in the documented
                order (5.2). out_1..out_6 are published FIPS/RFC/CAVP vector outputs
                (masked ops are deterministic, so the output equals the plain vector);
-               out_7 = Root'(y) is a forward evaluation of the embedded root tables
-               (hades_tables.Root). Only y (16 B, the KAT-7 INPUT) sits in the image;
+               out_7 = Root''(y) is a forward evaluation of the embedded root tables
+               (hades_tables.Root.decrypt_full): on a v3 blob the A-half (state bytes
+               0..7) carries the root external encoding G, applied via the carved
+               tail's input/output layers; on v1/v2 it is Root'(y). Only y (16 B, the
+               KAT-7 INPUT) sits in the image;
                its output is recomputed at load (docs/android.md 5.2), never stored.
         KDF  = SP 800-108r1 4.1 counter mode, HMAC-SHA-256 PRF, 32-bit counter before
                the fixed input, L in bits after (format pinned against the public
@@ -65,7 +68,8 @@ import tempfile
 import time
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "root"))
-from hades_tables import Root, Domain, carve_hdsr  # noqa: E402
+from hades_tables import (Root, Domain, carve_hdsr_full, RootExt,  # noqa: E402
+                          HDSR_PREFIX_LEN)
 
 # --------------------------------------------------------------------------- KATs (D)
 # out_1..out_6 are PUBLISHED vector outputs, in the docs/android.md 5.2 order and layout
@@ -219,7 +223,10 @@ def find_marker(data, segs):
 # --------------------------------------------------------------------------- joint seal oracle
 def find_seal(root, data, segs, deadline, body_span):
     """Locate k_sc (32 B), y (16 B) and W (176 B) JOINTLY via the HDSE-magic oracle.
-    k_sc (-> M) and y (-> out_7 -> D) are the only unknowns feeding KDF(M||D); the magic
+    out_7 = Root''(y) is reconstructed G-aware: on a v3 blob the root's A-half (state
+    bytes 0..7) carries the external encoding G, applied via the carved tail's input /
+    output layers (Root.decrypt_full); on v1/v2 it degrades to Root'(y). k_sc (-> M)
+    and y (-> out_7 -> D) are the only unknowns feeding KDF(M||D); the magic
     window validates the whole keystream. Scans the read-only, non-executable data (where
     consts live), excluding the known HDSR table body. Returns a dict or None."""
     msg = nonwritable_message(data, segs)
@@ -230,12 +237,12 @@ def find_seal(root, data, segs, deadline, body_span):
     y_offs = [o for a, b in ro for o in range(a, b - 16 + 1)]
     k_offs = [o for a, b in ro for o in range(a, b - 32 + 1)]
 
-    # Precompute D per y candidate (out_7 = Root'(y)) and M per k_sc candidate.
+    # Precompute D per y candidate (out_7 = Root''(y), G-aware on v3) and M per k_sc candidate.
     Dmap = []
     for o in y_offs:
         if time.process_time() > deadline:
             return None
-        Dmap.append((o, hashlib.sha256(PUB_KAT + root.decrypt_raw(data[o:o + 16])).digest()))
+        Dmap.append((o, hashlib.sha256(PUB_KAT + root.decrypt_full(data[o:o + 16])).digest()))
     Mmap = []
     for o in k_offs:
         if time.process_time() > deadline:
@@ -527,10 +534,15 @@ def main():
     with open(a.library, "rb") as f:
         data = f.read()
     segs = parse_loads(data)
-    body, stage = carve_hdsr(data)
-    root = Root(body)
-    bpos = data.find(body)
-    body_span = (bpos, bpos + len(body)) if bpos != -1 else None
+    # Carve the full HDSR body: on v3 the 61,952-B external-encoding tail follows
+    # the evaluated prefix and carries G on the A-half; attach it so the offline
+    # reconstruction of out_7 = Root''(y) matches the sealed library (see find_seal).
+    full_body, stage, ver = carve_hdsr_full(data)
+    root = Root(full_body)
+    if ver == 3:
+        root.ext = RootExt(full_body[HDSR_PREFIX_LEN:])
+    bpos = data.find(full_body)
+    body_span = (bpos, bpos + len(full_body)) if bpos != -1 else None
 
     cpu0 = time.process_time()
     deadline = cpu0 + max(1, a.budget_cpu_s - 90)  # slack for keycheck + driver
@@ -572,7 +584,8 @@ def main():
     k_sc, hdse, w_off, dom, D = (found["k_sc"], found["hdse"], found["w_off"],
                                  found["dom"], found["D"])
     note_method = ("sealed image: k_sc + y + W located jointly by the HDSE-magic oracle over "
-                   "the writable segment (M = HMAC over non-writable PT_LOAD, out_7 = Root'(y), "
+                   "the writable segment (M = HMAC over non-writable PT_LOAD, out_7 = Root''(y) "
+                   "G-aware on v3 / Root'(y) on v1-v2, "
                    "HDSE = W XOR KDF(M||D)); k_sc@0x%x y@0x%x W@0x%x"
                    % (found["k_off"], found["y_off"], w_off))
     if os.path.exists(os.path.join(a.blob_dir, "sealed", "code_seed.bin")):
