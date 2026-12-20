@@ -27,11 +27,12 @@ void maes_test_encode(const hds_domain *d, const uint8_t *k, size_t n, uint8_t *
 void maes_test_decode(const hds_domain *d, const uint8_t *e, size_t n, uint8_t *k);
 
 /*
- * Test-only harness around a root v2 (docs/key-domain.md §10 row 2.4, "Ê applied in the
- * harness"): out = Ê⁻¹(Root'(Ê(in))), which is plain InvCipher_K(in) when `d` is the E the root
- * was generated with. Ê is identity on bytes 0..7 and E_{b−8} on b ∈ 8..15. in/out may alias.
+ * Test-only harness around a root v3 (docs/harden.md §2, "Ĝ applied in the harness"): out =
+ * Ĝ⁻¹(Root''(Ĝ(in))), which is plain InvCipher_K(in) when `d` is the E and L is the matrix the root
+ * was generated with. Ĝ = G (= L·x, L read from the blob and inverted here) on bytes 0..7 and
+ * E_{b−8} on b ∈ 8..15. in/out may alias.
  */
-void root_v2_decrypt(const hds_root *root, const hds_domain *d, const uint8_t in[16], uint8_t out[16]);
+void root_v3_decrypt(const hds_root *root, const hds_domain *d, const uint8_t in[16], uint8_t out[16]);
 
 /* Parses an even-length hex string into out (capacity cap). Returns the length, or -1. */
 int maes_hex(const char *s, uint8_t *out, size_t cap);
