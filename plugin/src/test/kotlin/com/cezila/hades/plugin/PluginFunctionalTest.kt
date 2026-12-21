@@ -1,6 +1,7 @@
 package com.cezila.hades.plugin
 
 import com.cezila.hades.generator.DataDomain
+import com.cezila.hades.generator.EnvDom
 import com.cezila.hades.generator.Sealer
 import com.cezila.hades.generator.SelfCheck
 import com.cezila.hades.generator.SelfCheckMaterial
@@ -79,6 +80,9 @@ class PluginFunctionalTest {
         // releaseBuilds scans for a random root key.
         checkApkHolds(apk, secrets = listOf(DataDomain.sample(ExampleSecrets.dataSeed()).write() to "clear HDSE",
             codeSeed to "code seed", ExampleSecrets.dataSeed() to "example data seed"))
+        // exampleSecrets() ships the public domain envelope as an asset so the app can provision.
+        assertArrayEquals("APK ships env_dom.bin for exampleSecrets()",
+            EnvDom.envDom(ExampleSecrets.rootKey(), ExampleSecrets.dataSeed()), apkEntry(apk, "assets/env_dom.bin"))
         println("HADES-SIZE variant=debug apk=${apk.length()}")
 
         val again = gradle(p, "assembleDebug", "-Phades.testOnly.unstrippedCopy=true")
@@ -243,7 +247,12 @@ class PluginFunctionalTest {
         ZipFile(apk).use { z ->
             for (e in z.entries()) {
                 val n = e.name.lowercase()
-                assertFalse("APK entry $n", n.endsWith(".hdsr") || n.endsWith(".hdse") || n.endsWith(".hex") || n.endsWith(".bin") || n.endsWith(".seed"))
+                // assets/env_dom.bin is the PUBLIC domain envelope (docs/harden.md §3), shipped under
+                // exampleSecrets() so the app can provision; it is not a secret file. It is still
+                // checked below for HDSE/HDSR magic and for any secret's bytes.
+                val publicAsset = n == "assets/env_dom.bin"
+                assertFalse("APK entry $n", !publicAsset && (n.endsWith(".hdsr") || n.endsWith(".hdse") ||
+                    n.endsWith(".hex") || n.endsWith(".bin") || n.endsWith(".seed")))
                 val bytes = z.getInputStream(e).use { it.readBytes() }
                 if (!n.endsWith(".so")) {
                     for (magic in listOf("HDSR", "HDSE")) {

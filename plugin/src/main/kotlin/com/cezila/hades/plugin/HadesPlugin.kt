@@ -62,10 +62,14 @@ class HadesPlugin : Plugin<Project> {
                 t.cmakeVersion.set(ext.cmakeVersion)
                 t.workDir.set(project.layout.buildDirectory.dir("hades/${variant.name}"))
                 t.outputDir.set(project.layout.buildDirectory.dir("generated/hades/${variant.name}/jniLibs"))
+                t.envDomDir.set(project.layout.buildDirectory.dir("generated/hades/${variant.name}/assets"))
             }
             val jniLibs = variant.sources.jniLibs
                 ?: throw GradleException("Hades: variant ${variant.name} has no jniLibs source set")
             jniLibs.addGeneratedSourceDirectory(task, HadesBuildTask::outputDir)
+            // env_dom.bin as an app asset (present only under exampleSecrets(); see HadesBuildTask).
+            variant.sources.assets
+                ?.addGeneratedSourceDirectory(task, HadesBuildTask::envDomDir)
         }
     }
 }

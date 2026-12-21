@@ -115,6 +115,8 @@ class HadesApiTest {
     fun sessionAcrossTwoInstances() {
         Hades.init(context).use { a ->
             Hades.init(context).use { b ->
+                provision(a)
+                provision(b)
                 val k = bytes(32)
                 val blob = a.unwrap(envelope(ALG_AES256, USAGE_DECRYPT or USAGE_EXPORT, k)).use { a.export(it, Scope.SESSION) }
                 b.import(blob).use { assertPlatformCiphertextDecrypts(b, it, k) }
@@ -137,6 +139,22 @@ class HadesApiTest {
             // A blob made outside Hades under the same KEK imports too.
             val k2 = bytes(32)
             h.unwrap(aesKw(kekBytes, header(ALG_AES256, USAGE_DECRYPT) + k2), kek).use { assertPlatformCiphertextDecrypts(h, it, k2) }
+        }
+    }
+
+    @Test
+    fun provisioningGate() {
+        Hades.init(context).use { h ->
+            // Before provision, every key operation is a usage error (docs/harden.md §3).
+            expect<HadesException.Usage> { h.unwrap(envelope(ALG_AES128, USAGE_DECRYPT, bytes(16))) }
+            val env = context.assets.open("env_dom.bin").use { it.readBytes() }
+            // A bit-flipped domain envelope is rejected and leaves the engine unprovisioned.
+            val bad = env.copyOf().also { it[env.size / 2] = (it[env.size / 2].toInt() xor 1).toByte() }
+            expect<HadesException.InvalidBlob> { h.provision(bad) }
+            expect<HadesException.Usage> { h.unwrap(envelope(ALG_AES128, USAGE_DECRYPT, bytes(16))) }
+            // The real envelope provisions; the gate opens.
+            provision(h)
+            h.unwrap(envelope(ALG_AES128, USAGE_DECRYPT, bytes(16))).close()
         }
     }
 
@@ -177,6 +195,7 @@ class HadesApiTest {
     fun handlesAreChecked() {
         Hades.init(context).use { a ->
             Hades.init(context).use { b ->
+                provision(a)
                 val key = a.unwrap(envelope(ALG_AES128, USAGE_ENCRYPT, bytes(16)))
                 expect<HadesException.BadHandle> { b.encrypt(key, ByteArray(0), bytes(1)) }
                 assertEquals("KeyHandle(closed=false)", key.toString())
@@ -212,6 +231,7 @@ class HadesApiTest {
     @Test
     fun wrongThreadAndClosedInstanceThrow() {
         val h = Hades.init(context)
+        provision(h)
         val key = h.unwrap(envelope(ALG_AES128, USAGE_ENCRYPT, bytes(16)))
         var onEncrypt: Throwable? = null
         var onClose: Throwable? = null
@@ -240,7 +260,13 @@ class HadesApiTest {
         assertArrayEquals(pt, h.decrypt(key, AesGcm(iv, aad), platformGcm(Cipher.ENCRYPT_MODE, k, iv, aad, pt)))
     }
 
-    private inline fun withHades(block: (Hades) -> Unit) = Hades.init(context).use(block)
+    /** Binds the protected domain from the plugin-shipped env_dom asset (docs/harden.md §3). */
+    private fun provision(h: Hades) = h.provision(context.assets.open("env_dom.bin").use { it.readBytes() })
+
+    private inline fun withHades(block: (Hades) -> Unit) = Hades.init(context).use { h ->
+        provision(h)
+        block(h)
+    }
 
     private inline fun <reified T : Throwable> expect(block: () -> Unit) {
         try {
