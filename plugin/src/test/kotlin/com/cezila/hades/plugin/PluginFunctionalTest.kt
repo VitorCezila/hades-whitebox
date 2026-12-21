@@ -27,8 +27,8 @@ import java.util.zip.ZipFile
  *
  *  - debug, exampleSecrets(): per ABI, `llvm-nm -D --defined-only` == {JNI_OnLoad}; no `HDS_`/`hds_`
  *    bytes in the shipped .so; the unstripped twin has no `HDS_`/`hds_` symbol at all; the .so in the
- *    APK carries W = HDSE ⊕ KDF(M_exp ‖ D_exp) for M_exp recomputed over THIS file (seal checked
- *    end to end) and no marker; no secret or HDSR/HDSE file in the APK; a rebuild is up to date
+ *    APK carries W = KDF(M_exp ‖ D_exp) (seal v2, a pure mask) for M_exp recomputed over THIS file
+ *    (seal checked end to end) and no marker; no secret or HDSR/HDSE file in the APK; a rebuild is up to date
  *    (the debug code seed persists); the .so and APK sizes are printed (HADES-SIZE lines);
  *  - release, secret files outside the project: two builds give different .so bytes and constants;
  *    two builds with a pinned codeSeedFile give identical bytes; no code seed, embedded data or CMake
@@ -216,8 +216,9 @@ class PluginFunctionalTest {
     }
 
     /**
-     * The seal, end to end on the shipped file: W = HDSE ⊕ KDF(M_exp ‖ D_exp) with M_exp recomputed
-     * over these bytes occurs exactly once, and the marker is gone.
+     * The seal, end to end on the shipped file: W = KDF(M_exp ‖ D_exp) (seal v2, a pure mask with no
+     * HDSE — docs/harden.md §3) with M_exp recomputed over these bytes occurs exactly once, and the
+     * marker is gone. The domain itself is no longer in the file; it is provisioned at runtime.
      */
     private fun checkSeal(abi: String, so: ByteArray, key: ByteArray, codeSeed: ByteArray, dataSeed: ByteArray) {
         val material = SelfCheckMaterial.fromCodeSeed(codeSeed)
@@ -225,9 +226,7 @@ class PluginFunctionalTest {
         val kSc = material.kSc()
         val m = Sealer.mExp(so, kSc)
         val d = SelfCheck.dExp(key, data.e, material)
-        val mask = SelfCheck.sealMask(m, d)
-        val hdse = data.write()
-        val w = ByteArray(SelfCheck.SEAL_LEN) { (hdse[it].toInt() xor mask[it].toInt()).toByte() }
+        val w = SelfCheck.sealMask(m, d)
         val at = indexOf(so, w)
         assertTrue("$abi: W for M_exp over the shipped file not found", at >= 0)
         assertEquals("$abi: W found more than once", -1, indexOf(so, w, at + 1))
