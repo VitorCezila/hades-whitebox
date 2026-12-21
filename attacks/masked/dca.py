@@ -518,14 +518,31 @@ def _detect_period(ins, window=120000, min_occ=3, min_gap=256, tol=50):
     return best if autocorr(best) > 0.5 else None
 
 
-def _periodic_reps(ins, p):
-    """How many whole periods of length p the reversed instruction stream repeats from its start
-    (the end of the trace): 1 + the length of the run where ins[i] == ins[i + p], over p."""
+def _periodic_reps(ins, p, o=0):
+    """How many whole periods of length p the reversed instruction stream repeats from offset o
+    (0 = the end of the trace): 1 + the length of the run where ins[i] == ins[i + p], over p."""
     n = len(ins) - p
-    i = 0
+    i = o
     while i < n and ins[i] == ins[i + p]:
         i += 1
-    return 1 + i // p
+    return 1 + (i - o) // p
+
+
+def _periodic_start(ins, p, k):
+    """(offset, periods) of the longest run of period p starting within the first 2p records of the
+    reversed stream; stops looking once a run covers k periods."""
+    best = (0, _periodic_reps(ins, p))
+    if best[1] >= k:
+        return best
+    for o in range(1, min(2 * p, len(ins) - p)):
+        if ins[o] != ins[o + p]:
+            continue
+        r = _periodic_reps(ins, p, o)
+        if r > best[1]:
+            best = (o, r)
+            if r >= k:
+                break
+    return best
 
 
 def _segment_reversed(mlines, k):
@@ -545,18 +562,18 @@ def _segment_reversed(mlines, k):
     rpd = _detect_period(ins)
     if not rpd:
         return []
-    # The detected period can be a sub-period of the decrypt: when two AES blocks of one decrypt
-    # (GCM's H and E(J0)) leave identical instruction sequences, the stream is exactly periodic at
-    # half the decrypt, and cutting there pairs traces with the wrong IVs. The decrypts all run
-    # the same sequence, so the periodic run from the end covers about k decrypts (plus whatever of
-    # the unwrap happens to match): if it holds m >= 2 whole sub-periods per decrypt, the block
-    # period is m times the detected one.
-    reps = _periodic_reps(ins, rpd)
+    # The periodic run need not start at the last record: library code that runs after the final
+    # decrypt (and only there) sits in front of it in the reversed stream. Find the offset o where
+    # the longest run starts, and cut the segments from there.
+    o, reps = _periodic_start(ins, rpd, k)
+    # The detected period can also be a sub-period of the decrypt (two identical AES blocks per
+    # decrypt): if the run holds m >= 2 periods per decrypt, the block period is m times it.
     m = reps // k
-    print("[dca] period %d records, periodic run %d periods for %d decrypts -> %d per decrypt"
-          % (rpd, reps, k, max(m, 1)), file=sys.stderr)
+    print("[dca] period %d records, run of %d periods from offset %d for %d decrypts -> %d per decrypt"
+          % (rpd, reps, o, k, max(m, 1)), file=sys.stderr)
     if m >= 2:
         rpd *= m
+    mlines = mlines[o:]
     if len(mlines) < k * rpd:
         return []
     segs = [mlines[j * rpd:(j + 1) * rpd] for j in range(k)]
