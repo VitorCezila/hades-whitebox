@@ -48,11 +48,12 @@ typedef uint32_t HDS_Result;
 #define HDS_MODE_COUNT 1
 
 /* Scope constants: compared exactly (HDS_Key_Export). HDS1 wire bytes: PERSISTENT 0x01,
- * SESSION 0x02 (android.md §6). */
+ * SESSION 0x02 (android.md §6), DEVICE 0x03 (harden.md §4, step 5.5). */
 #define HDS_SCOPE_PERSISTENT ((uint32_t)0x233859E6u)
 #define HDS_SCOPE_SESSION    ((uint32_t)0xC5E7A21Bu)
-#define HDS_SCOPE_ALL {HDS_SCOPE_PERSISTENT, HDS_SCOPE_SESSION}
-#define HDS_SCOPE_COUNT 2
+#define HDS_SCOPE_DEVICE     ((uint32_t)0x17208331u)
+#define HDS_SCOPE_ALL {HDS_SCOPE_PERSISTENT, HDS_SCOPE_SESSION, HDS_SCOPE_DEVICE}
+#define HDS_SCOPE_COUNT 3
 #endif /* HADES_GENERATED_CONSTS */
 
 #ifdef __cplusplus

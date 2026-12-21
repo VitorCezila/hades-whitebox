@@ -15,7 +15,7 @@ import java.lang.reflect.Modifier
 class ApiShapeTest {
     private val publicTypes: List<Class<*>> = listOf(
         Hades::class.java, KeyHandle::class.java, AesGcm::class.java, AesGcmSealed::class.java,
-        Scope::class.java, HadesException::class.java,
+        Scope::class.java, HadesException::class.java, DeviceBinding::class.java, DeviceBacking::class.java,
     ) + HadesException::class.java.declaredClasses
 
     /** The only public methods that may return a ByteArray: wrapped blobs, data, IVs. */
@@ -54,14 +54,17 @@ class ApiShapeTest {
         // Identity semantics only.
         assertEquals(Any::class.java, c.getMethod("equals", Any::class.java).declaringClass)
         assertEquals(Any::class.java, c.getMethod("hashCode").declaringClass)
-        // Hades holds no bytes either.
+        // Hades holds no bytes either, nor does a DeviceBinding (no device secret on the heap).
         assertTrue(Hades::class.java.declaredFields.none { it.type == ByteArray::class.java })
+        assertTrue(DeviceBinding::class.java.declaredFields.none { it.type == ByteArray::class.java })
+        assertTrue(DeviceBinding::class.java.declaredMethods.none { it.returnType == ByteArray::class.java })
     }
 
     @Test
     fun notSerializableOrParcelable() {
         val parcelable = Class.forName("android.os.Parcelable")
-        for (c in listOf(Hades::class.java, KeyHandle::class.java, AesGcm::class.java, AesGcmSealed::class.java)) {
+        for (c in listOf(Hades::class.java, KeyHandle::class.java, AesGcm::class.java, AesGcmSealed::class.java,
+                         DeviceBinding::class.java)) {
             assertFalse("${c.simpleName} is Serializable", java.io.Serializable::class.java.isAssignableFrom(c))
             assertFalse("${c.simpleName} is Parcelable", parcelable.isAssignableFrom(c))
         }

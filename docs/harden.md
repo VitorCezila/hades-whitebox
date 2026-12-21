@@ -187,6 +187,39 @@ lifting: copying the app's files and the library to another device.
   - Without a Keystore (or with a software-only Keystore), `DEVICE` binds to nothing stronger than
     the app's storage. The engine reports which backing it got, and it doesn't refuse.
 - **Kotlin API.** `hades.export(key, Scope.DEVICE)`; `import` accepts the scope.
+- **Amended in step 5.5 (2026-12-21).**
+  - **API (user decisions).**
+    - `hades.bindToDevice(): DeviceBinding(backing, fresh)` is explicit and is called after
+      `provision()`. Before the bind, a DEVICE export throws `Usage`.
+    - When the sealed `d_sec` can't be opened (alias missing or invalidated, bad tag, file
+      missing), a new secret is drawn and `fresh = true` is reported. Old DEVICE blobs then fail
+      with `InvalidBlob`. Nothing is thrown as tamper.
+    - Keystore details:
+      - alias `hades.device.v1`, AES-256-GCM, no user authentication;
+      - StrongBox when `FEATURE_STRONGBOX_KEYSTORE` is present, otherwise TEE/software;
+      - the backing is taken from `KeyInfo`;
+      - the sealed form (`iv ‖ c ‖ tag`, AAD `"hades/device-seal/v1"`) lives in
+        `noBackupFilesDir/hades/device.bin`.
+  - **C API.**
+    - `HDS_Engine_NewDeviceSecret(engine, out, 32)` draws `d_sec`, binds it, and returns it once
+      for the Keystore seal.
+    - `HDS_Engine_BindDevice(engine, d_sec, 32)` binds an unsealed one.
+    - Both need a provisioned engine. Re-provisioning unbinds, because E changes.
+    - `HDS_SCOPE_DEVICE` is a new diversified scope constant.
+  - **Engine state.**
+    - The engine keeps `E(d_sec)` and `E(k_dev)`, made from shares (`hds_domain_from_shares`).
+      `k_dev` is used only through the masked CMAC.
+    - Each pad recombines `d_sec` from shares for one KDF call. The KDF is unmasked by design.
+  - **Import.**
+    - The public scope byte selects the layout, since 64 B is DEVICE-128 or HDS1-256
+      (`key-domain.md` §9.2).
+    - On an **unbound** engine, a DEVICE blob is `INVALID_BLOB`, not `USAGE`. A scope-byte bit
+      flip `0x01`/`0x02` → `0x03` must fail like any other flip.
+    - ê is unpadded only after the single folded decision.
+  - **Emulator.**
+    - A new `Hades` instance stands in for a restart.
+    - Deleting the Keystore alias stands in for another device.
+    - `device.bin` is checked for presence and length only: the test never sees `d_sec`.
 
 ## 5. DCA acquisition baseline (5.2)
 

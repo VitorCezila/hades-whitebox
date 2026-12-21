@@ -19,6 +19,9 @@ import javax.crypto.AEADBadTagException
  * with the backend's `env_dom` once, right after [init], before any key operation. Until then every
  * operation throws [HadesException.Usage].
  *
+ * **Device binding.** [Scope.DEVICE] blobs need [bindToDevice], called after [provision]
+ * (docs/harden.md §4). Provisioning again unbinds.
+ *
  * **Errors.** Usage and input errors throw [HadesException]; a GCM tag mismatch throws
  * `AEADBadTagException`. A failed self-check never throws: the library then fails every operation
  * the way it fails a bad input (docs/android.md §5).
@@ -29,6 +32,8 @@ import javax.crypto.AEADBadTagException
 class Hades private constructor(private val engine: Int) : AutoCloseable {
     private val ownerThread: Thread = Thread.currentThread()
     private var closed = false
+    private var appContext: Context? = null
+    private var deviceBound = false
 
     companion object {
         private val loaded: Unit by lazy { System.loadLibrary("hades") }
@@ -39,9 +44,9 @@ class Hades private constructor(private val engine: Int) : AutoCloseable {
          * and [HadesException.Internal] on allocation failure.
          */
         @JvmStatic
-        fun init(@Suppress("UNUSED_PARAMETER") context: Context): Hades {
+        fun init(context: Context): Hades {
             loaded
-            return Hades(HadesNative.init())
+            return Hades(HadesNative.init()).also { it.appContext = context.applicationContext }
         }
     }
 
@@ -54,19 +59,59 @@ class Hades private constructor(private val engine: Int) : AutoCloseable {
      * input (silent failure, docs/android.md §5).
      */
     fun provision(envDom: ByteArray) {
-        HadesNative.provision(live(), envDom)
+        val e = live()
+        deviceBound = false // a (new) domain unbinds the device secret on the native side too
+        HadesNative.provision(e, envDom)
+    }
+
+    /**
+     * `bindToDevice` (docs/harden.md §4): binds this instance to the install's device secret, which
+     * is kept sealed under a non-exportable Android Keystore key (StrongBox when the device has one).
+     * It enables [Scope.DEVICE] export and import. Call it after [provision], on the owning thread.
+     *
+     * The first call of an install draws a new secret. So does any call that finds the sealed secret
+     * unusable (its Keystore key deleted or invalidated, or files copied from another device);
+     * [DeviceBinding.fresh] is then true, and every earlier `DEVICE` blob no longer imports. It
+     * throws [HadesException.Usage] before [provision] and [HadesException.Internal] on a Keystore or
+     * storage failure.
+     *
+     * Honest limits: the secret crosses the Kotlin heap once per call (wiped right after), and on
+     * the original device an attacker with code execution can use the Keystore like the app does.
+     * `DEVICE` stops a lifted copy, not an attacker on this device.
+     */
+    fun bindToDevice(): DeviceBinding {
+        val e = live()
+        val ctx = checkNotNull(appContext) { "Hades instance has no context" }
+        deviceBound = false
+        val binding = DeviceSecretStore.bind(ctx, e)
+        deviceBound = true
+        return binding
     }
 
     /** Model A: [blob] = AES-KW(root key, H ‖ k) from the backend (32 or 48 bytes). */
     fun unwrap(blob: ByteArray): KeyHandle = handle(HadesNative.unwrap(live(), blob))
 
-    /** Model B / re-import: an HDS1 blob of this app (PERSISTENT) or of this process (SESSION). */
+    /**
+     * Model B / re-import: an HDS1 blob of this app (PERSISTENT), of this process (SESSION) or of
+     * this install (DEVICE, after [bindToDevice]; before it, a DEVICE blob is [HadesException.InvalidBlob]).
+     */
     fun import(blob: ByteArray): KeyHandle = handle(HadesNative.importBlob(live(), blob))
 
-    /** HDS1 blob of [key], which must carry the EXPORT usage. It holds the key encoded, never clear. */
+    /**
+     * HDS1 blob of [key], which must carry the EXPORT usage. It holds the key encoded, never clear
+     * ([Scope.DEVICE]: also padded under the device secret; needs [bindToDevice]).
+     */
     fun export(key: KeyHandle, scope: Scope): ByteArray {
         val e = live()
-        return HadesNative.export(e, key.refFor(this), if (scope == Scope.PERSISTENT) 0 else 1)
+        val ordinal = when (scope) {
+            Scope.PERSISTENT -> 0
+            Scope.SESSION -> 1
+            Scope.DEVICE -> {
+                if (!deviceBound) throw HadesException.Usage("not bound to the device: call bindToDevice")
+                2
+            }
+        }
+        return HadesNative.export(e, key.refFor(this), ordinal)
     }
 
     /** RFC 3394 AES-KW of `H ‖ k` under [wrappingKey] (WRAP usage); [key] needs EXPORT. */

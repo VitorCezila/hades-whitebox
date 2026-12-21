@@ -489,6 +489,30 @@ if(NOT WIN32)
     FAIL_REGULAR_EXPRESSION "AddressSanitizer|UndefinedBehaviorSanitizer|runtime error:")
 endif()
 
+# --- DEVICE export scope (docs/harden.md §4, §11 row 5.5) ---
+
+# D1 reference differential over every HDS1 fixture (reference KDF + CMAC build / open DEVICE
+# blobs; GCM == reference under the published key); D2 cross-engine round-trip; D3 every bit flip;
+# D4 another d_sec / data seed / unbound engine / k_mac fallback / relabelled scope / bad lengths; D5 gates; D6 leak
+# scan of the engine struct (clear d_sec, k_dev, resident keys) with an encoded-value probe check.
+add_executable(device_test test/device_test.c test/maes_support.c test/test_support.c)
+target_include_directories(device_test PRIVATE ${_ref_dir}/test)
+target_link_libraries(device_test PRIVATE hades_runtime_testhooks hades_test_aes_ref)
+add_test(NAME device_test COMMAND device_test ${HADES_TEST_BLOB_DIR})
+set_tests_properties(device_test PROPERTIES
+  FAIL_REGULAR_EXPRESSION "AddressSanitizer|UndefinedBehaviorSanitizer|runtime error:")
+
+# Negative controls (row 5.5): with the MAC compare skipped, a blob under another device secret
+# is accepted; with the pad switched off, exported DEVICE fields equal the slot key.
+add_test(NAME device_detects_wrong_dsec COMMAND device_test ${HADES_TEST_BLOB_DIR} --skip-mac-check)
+set_tests_properties(device_detects_wrong_dsec PROPERTIES
+  PASS_REGULAR_EXPRESSION "wrong d_sec accepted: [1-9][0-9]*"
+  FAIL_REGULAR_EXPRESSION "AddressSanitizer|UndefinedBehaviorSanitizer|runtime error:")
+add_test(NAME device_detects_skipped_pad COMMAND device_test ${HADES_TEST_BLOB_DIR} --skip-pad)
+set_tests_properties(device_detects_skipped_pad PROPERTIES
+  PASS_REGULAR_EXPRESSION "exported fields equal to the slot key: [1-9][0-9]*"
+  FAIL_REGULAR_EXPRESSION "AddressSanitizer|UndefinedBehaviorSanitizer|runtime error:")
+
 # --- SHA-256 / HMAC-SHA-256 / SP 800-108 KDF for the self-check (docs/android.md §5, §10 row 3.2) ---
 
 # The same vector runners as reference/test/sha_kat.c (FIPS 180-4, CAVP SHA256*/HMAC/KDFCTR,

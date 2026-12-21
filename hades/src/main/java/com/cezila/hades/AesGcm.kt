@@ -1,13 +1,15 @@
 package com.cezila.hades
 
 /**
- * Export scope of an HDS1 blob ([Hades.export], docs/design.md §5, docs/android.md §6).
+ * Export scope of an HDS1 blob ([Hades.export], docs/design.md §5, docs/android.md §6,
+ * docs/harden.md §4).
  *
  * [PERSISTENT] blobs are bound to this app's data seed and survive restarts. [SESSION] blobs are
- * accepted only by the process that made them. Both carry the key under the domain encoding, never
- * in the clear.
+ * accepted only by the process that made them. [DEVICE] blobs are also padded and MACed under this
+ * install's device secret, held by an Android Keystore key ([Hades.bindToDevice]): a copy lifted to
+ * another device does not import. All carry the key under the domain encoding, never in the clear.
  */
-enum class Scope { PERSISTENT, SESSION }
+enum class Scope { PERSISTENT, SESSION, DEVICE }
 
 /**
  * AES-GCM decryption parameters: a 96-bit [iv] and optional additional authenticated data. The

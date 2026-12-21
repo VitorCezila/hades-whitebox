@@ -207,8 +207,46 @@ static jint n_import(JNIEnv *env, jclass cls, jint eref, jbyteArray blob) {
     return load_blob(env, eref, blob, 1);
 }
 
+/* bindToDevice, first install (docs/harden.md §4): draws d_sec in the runtime, binds the engine and
+ * returns d_sec ONCE so Kotlin can seal it under its Android Keystore key and wipe the array. */
+static jbyteArray n_new_device_secret(JNIEnv *env, jclass cls, jint eref) {
+    uint8_t d[HDS_DEVICE_SECRET_LEN];
+    HDS_Engine *e;
+    HDS_Result r;
+    jbyteArray res = NULL;
+    (void)cls;
+    pthread_mutex_lock(&engines_lock);
+    e = engine_of(eref);
+    r = e == NULL ? HDS_ERR_BAD_HANDLE : HDS_Engine_NewDeviceSecret(e, d, sizeof d);
+    pthread_mutex_unlock(&engines_lock);
+    if (r == HDS_OK) {
+        res = copy_out(env, d, sizeof d);
+    } else {
+        throw_result(env, r);
+    }
+    jni_wipe(d, sizeof d);
+    return res;
+}
+
+/* bindToDevice, later inits: d_sec unsealed by the Keystore on the Kotlin side. */
+static void n_bind_device(JNIEnv *env, jclass cls, jint eref, jbyteArray secret) {
+    uint8_t *b = NULL;
+    size_t n = 0;
+    HDS_Engine *e;
+    HDS_Result r = copy_in(env, secret, &b, &n);
+    (void)cls;
+    if (r == HDS_OK) {
+        pthread_mutex_lock(&engines_lock);
+        e = engine_of(eref);
+        r = e == NULL ? HDS_ERR_BAD_HANDLE : HDS_Engine_BindDevice(e, b, n);
+        pthread_mutex_unlock(&engines_lock);
+    }
+    jni_free(b, n);
+    throw_result(env, r);
+}
+
 static jbyteArray n_export(JNIEnv *env, jclass cls, jint eref, jint key, jint scope) {
-    uint8_t out[HDS_HDS1_LEN_256];
+    uint8_t out[HDS_HDS1_DEV_LEN_256];
     size_t out_len = sizeof out;
     HDS_Engine *e;
     HDS_Result r;
@@ -219,6 +257,8 @@ static jbyteArray n_export(JNIEnv *env, jclass cls, jint eref, jint key, jint sc
         s = HDS_SCOPE_PERSISTENT;
     } else if (scope == 1) {
         s = HDS_SCOPE_SESSION;
+    } else if (scope == 2) {
+        s = HDS_SCOPE_DEVICE;
     } else {
         throw_result(env, HDS_ERR_ARG);
         return NULL;
@@ -379,6 +419,8 @@ static jbyteArray n_decrypt(JNIEnv *env, jclass cls, jint eref, jint key, jbyteA
 static const JNINativeMethod natives[] = {
     {"init", "()I", (void *)n_init},
     {"provision", "(I[B)V", (void *)n_provision},
+    {"newDeviceSecret", "(I)[B", (void *)n_new_device_secret},
+    {"bindDevice", "(I[B)V", (void *)n_bind_device},
     {"free", "(I)V", (void *)n_free},
     {"unwrap", "(I[B)I", (void *)n_unwrap},
     {"importBlob", "(I[B)I", (void *)n_import},

@@ -29,7 +29,7 @@ internal object CodeHeaders {
     class ConstSet(val tag: String, val cType: String, val names: List<String>)
 
     /** Normative draw order. Append only: HDS_SCOPE_SESSION was appended in step 3.4 (android.md §6);
-     * HDS_ERR_NOT_PROVISIONED in step 5.4 (docs/harden.md §3). */
+     * HDS_ERR_NOT_PROVISIONED in step 5.4 (docs/harden.md §3); HDS_SCOPE_DEVICE in step 5.5 (§4). */
     val SETS: List<ConstSet> = listOf(
         ConstSet(
             "RESULT", "HDS_Result",
@@ -39,7 +39,7 @@ internal object CodeHeaders {
             ),
         ),
         ConstSet("MODE", "uint32_t", listOf("HDS_MODE_AES_GCM")),
-        ConstSet("SCOPE", "uint32_t", listOf("HDS_SCOPE_PERSISTENT", "HDS_SCOPE_SESSION")),
+        ConstSet("SCOPE", "uint32_t", listOf("HDS_SCOPE_PERSISTENT", "HDS_SCOPE_SESSION", "HDS_SCOPE_DEVICE")),
     )
 
     /** True if [candidate] may join a set that already holds [earlier]. */

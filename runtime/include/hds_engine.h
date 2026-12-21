@@ -87,6 +87,32 @@ HDS_API HDS_Result HDS_Engine_Init(HDS_Engine **engine);
 HDS_API HDS_Result HDS_Engine_Provision(HDS_Engine *engine, const uint8_t *env, size_t len);
 #endif
 
+/* ---- DEVICE scope: the per-install device secret (docs/harden.md §4, bindToDevice) ------------ */
+
+#define HDS_DEVICE_SECRET_LEN 32 /* d_sec */
+
+/*
+ * Draws a fresh 32-byte device secret d_sec from the runtime RNG, binds the engine to it (as
+ * HDS_Engine_BindDevice does) and writes it to `out` so the caller can seal it under a
+ * non-exportable Android Keystore key. The caller wipes its copy. `len` must be
+ * HDS_DEVICE_SECRET_LEN.
+ *
+ * Returns HDS_OK; HDS_ERR_ARG (NULL, len); HDS_ERR_NOT_PROVISIONED; HDS_ERR_INTERNAL (RNG
+ * failure: nothing bound, out zeroed). out is written only on HDS_OK.
+ */
+HDS_API HDS_Result HDS_Engine_NewDeviceSecret(HDS_Engine *engine, uint8_t *out, size_t len);
+
+/*
+ * Binds the engine to a device secret d_sec (HDS_DEVICE_SECRET_LEN bytes), enabling DEVICE export
+ * and import. The engine keeps d_sec and the DEVICE MAC key k_dev only under the domain encoding E,
+ * never in the clear. Rebinding replaces the previous secret. Provisioning (again) unbinds, because
+ * it replaces E.
+ *
+ * Returns HDS_OK; HDS_ERR_ARG (NULL, len); HDS_ERR_NOT_PROVISIONED; HDS_ERR_INTERNAL (RNG failure:
+ * the engine is left unbound).
+ */
+HDS_API HDS_Result HDS_Engine_BindDevice(HDS_Engine *engine, const uint8_t *d_sec, size_t len);
+
 /* Zeroizes every slot and E, then frees the engine. NULL is a no-op. */
 HDS_API void HDS_Engine_Free(HDS_Engine *engine);
 
@@ -130,37 +156,47 @@ HDS_API HDS_Result HDS_Key_Wrap(HDS_Engine *engine, HDS_KeyRef key, HDS_KeyRef k
 HDS_API HDS_Result HDS_Key_UnwrapWith(HDS_Engine *engine, HDS_KeyRef kek, const uint8_t *blob,
                                       size_t len, HDS_KeyRef *out);
 
-/* ---- HDS1 import / export, PERSISTENT and SESSION (key-domain §9.2, android.md §6) --------- */
+/* ---- HDS1 import / export, PERSISTENT, SESSION, DEVICE (key-domain §9.2, android.md §6) ----- */
 
 /* HDS_SCOPE_PERSISTENT / HDS_SCOPE_SESSION are in hds_result.h (diversified per build). HDS1 wire
  * bytes: PERSISTENT 0x01 (app tag, CMAC under the data-seed MAC key), SESSION 0x02 (the process's
  * session tag, CMAC under the process's session key: valid only in the process that made it). */
 #define HDS_HDS1_LEN_128 48 /* "HDS1" ‖ tag(8) ‖ alg ‖ usage ‖ scope ‖ 0 ‖ ê(16) ‖ CMAC(16) */
 #define HDS_HDS1_LEN_256 64 /* the same with ê(32) */
+/* DEVICE (wire 0x03, docs/harden.md §4): the HDS1 header with the app tag, a 16-byte nonce, then
+ * field = ê ⊕ KDF(d_sec, "hades/device-pad/v1", nonce, 8·|ê|) and the AES-CMAC under
+ * k_dev = KDF(d_sec, "hades/device-mac/v1", ∅, 128). Valid only on an engine bound to the same d_sec. */
+#define HDS_HDS1_DEV_LEN_128 64 /* "HDS1" ‖ tag(8) ‖ alg ‖ usage ‖ 0x03 ‖ 0 ‖ nonce(16) ‖ field(16) ‖ CMAC(16) */
+#define HDS_HDS1_DEV_LEN_256 80 /* the same with field(32) */
 
 /*
- * Model B import (key-domain §9.2, design.md §5): `blob` is an HDS1 blob, len 48 (AES-128) or 64
- * (AES-256), produced for this app's data seed (generator / hades-keytool, or HDS_Key_Export).
- * The scope byte selects the expected tag and MAC key: 0x02 → this process's session tag and key,
- * anything else → the app tag and the data-seed MAC key. The magic, the tag, alg vs length, the
- * usage bits (nonzero, none unknown), scope ∈ {0x01, 0x02}, reserved = 0 and the AES-CMAC are all
- * checked, with one decision. ê is stored as-is; nothing is decoded. A SESSION blob from another
- * process (or a fork() child of this one) fails.
+ * Model B import (key-domain §9.2, design.md §5): `blob` is an HDS1 blob, len 48 / 64 (AES-128 /
+ * AES-256, PERSISTENT or SESSION) or 64 / 80 (AES-128 / AES-256, DEVICE), produced for this app's
+ * data seed (generator / hades-keytool, or HDS_Key_Export). The public scope byte (blob[14]) selects
+ * the layout and the expected tag and MAC key: 0x02 → this process's session tag and key, 0x03 →
+ * the app tag and the bound device MAC key, anything else → the app tag and the data-seed MAC key.
+ * The magic, the tag, alg vs length, the usage bits (nonzero, none unknown), scope ∈ {0x01, 0x02,
+ * 0x03}, reserved = 0 and the AES-CMAC are all checked, with one decision. ê is stored as-is (a
+ * DEVICE blob's field is unpadded first); nothing is decoded. A SESSION blob from another process
+ * (or a fork() child of this one) fails, and so does a DEVICE blob under another device secret.
  *
- * Returns HDS_OK and writes *out; HDS_ERR_INVALID_BLOB (any check failed: no slot is created);
- * HDS_ERR_TABLE_FULL; HDS_ERR_ARG; HDS_ERR_INTERNAL (RNG failure). *out is written only on HDS_OK.
+ * Returns HDS_OK and writes *out; HDS_ERR_INVALID_BLOB (any check failed, or a DEVICE blob on an
+ * engine not bound to a device secret: no slot is created); HDS_ERR_TABLE_FULL; HDS_ERR_ARG; HDS_ERR_INTERNAL (RNG failure). *out is written only on HDS_OK.
  */
 HDS_API HDS_Result HDS_Key_Import(HDS_Engine *engine, const uint8_t *blob, size_t len,
                                   HDS_KeyRef *out);
 
 /*
  * Exports the key behind `key` as an HDS1 blob of this app (key-domain §9.2). `key` must carry
- * HDS_USAGE_EXPORT; `scope` is HDS_SCOPE_PERSISTENT or HDS_SCOPE_SESSION. The blob keeps the
- * key's alg and usage, carries ê (never the clear key) and is MACed through the masked cipher.
- * *out_len is the capacity of out on entry and 48 / 64 on HDS_OK.
+ * HDS_USAGE_EXPORT; `scope` is HDS_SCOPE_PERSISTENT, HDS_SCOPE_SESSION or HDS_SCOPE_DEVICE (the
+ * engine must then be bound to a device secret). The blob keeps the key's alg and usage, carries ê
+ * (DEVICE: ê padded under a fresh nonce; never the clear key) and is MACed through the masked
+ * cipher. *out_len is the capacity of out on entry and the blob length on HDS_OK (48 / 64, DEVICE
+ * 64 / 80).
  *
- * Returns HDS_OK; HDS_ERR_ARG (NULL, unknown scope, capacity); HDS_ERR_BAD_HANDLE; HDS_ERR_USAGE;
- * HDS_ERR_INTERNAL (RNG failure). out and *out_len are written only on HDS_OK.
+ * Returns HDS_OK; HDS_ERR_ARG (NULL, unknown scope, capacity); HDS_ERR_BAD_HANDLE; HDS_ERR_USAGE
+ * (no EXPORT, or DEVICE on an unbound engine); HDS_ERR_INTERNAL (RNG failure). out and *out_len are
+ * written only on HDS_OK.
  */
 HDS_API HDS_Result HDS_Key_Export(HDS_Engine *engine, HDS_KeyRef key, uint32_t scope, uint8_t *out,
                                   size_t *out_len);

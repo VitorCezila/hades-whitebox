@@ -2,8 +2,8 @@
 
 _Status: Phase 4 complete. Steps 4.3 (BGE), 4.4 (DCA, DFA) on the root, 4.5 (DCA on the masked
 working-key core), 4.6 (E rebuild + re-seal, T3) and 4.7 (HDS1 forgery oracle, T4) measured.
-Phase 5 in progress: 5.3 (root external encoding G on the A half) and 5.4 (domain off the image)
-measured in §5. Rewritten per release, not appended (`docs/attacks.md` §5)._
+Phase 5 in progress: 5.3 (root external encoding G on the A half), 5.4 (domain off the image) and
+5.5 (`bindToDevice`, code lifting of an exported blob) measured in §5. Rewritten per release, not appended (`docs/attacks.md` §5)._
 
 This report gives the measured cost of each attack on each layer of Hades. **It makes no security
 claim.** A recovered key is a measured break. A key that isn't recovered is a measured cost ("not
@@ -143,6 +143,7 @@ Phase 5 may harden it (obfuscate the compare, bind the MAC to material not in th
 Out of scope, so not measured here (`CLAUDE.md` §8, `docs/attacks.md` §8):
 
 - **Code lifting** without `bindToDevice`: a lifted library still works as an oracle (`design.md` §11).
+  A lifted DEVICE blob is measured in §5.5; PERSISTENT/SESSION blobs and the live oracle are not covered by it.
 - **Compromise of the build environment**: the seeds and the root key are on the developer's machine.
 - **Physical side channels** (power, EM).
 - **On-device tracing** (ARM emulation, Frida): Phase 5.
@@ -239,3 +240,35 @@ attacker the device needs material outside the image — `bindToDevice` (5.5). T
 before/after is the `wbc-attacker` run recorded here (CI run 50805959641); the
 `domain_seal_rebuild_target` test, formerly
 a gate, is now a recorded non-gating observation that `E` is no longer in the file.
+
+### 5.5 `bindToDevice`: lifting an exported blob (DEVICE scope)
+
+The step adds the `DEVICE` export scope (HDS1 scope byte `0x03`, `docs/key-domain.md` §9.2). A
+per-install secret `d_sec` is sealed by a non-exportable Android Keystore key, and a DEVICE blob
+carries `ê ⊕ KDF(d_sec, "hades/device-pad/v1", nonce)` plus a CMAC under `k_dev = KDF(d_sec, …)`.
+Threat: **code lifting**. The attacker copies the app's `.so`, `env_dom` and an exported blob to its
+own device, and is granted the domain encoding `E` (the strongest lifter: `E` is public-derivable
+after 5.4). `d_sec` stays sealed on the original device.
+
+`wbc-attacker` (`attacks/device/lift.py`, from the public header, the driver and §9.2 only) drives
+the shipped `libhades_sealed.so` to export `k_A1` (FIPS-197 A.1, EXAMPLE) under both scopes, bound
+to an EXAMPLE "original device" secret. Every candidate is checked by `hds_keycheck wk_a1`. CI run
+[50869788296](https://github.com/VitorCezila/hades-whitebox/actions/runs/50869788296).
+
+| Attack (lifted copy, E granted) | Result | Cost |
+| --- | --- | --- |
+| Before: PERSISTENT blob + E | **recovered**: `E⁻¹(ê)` → `wk_a1` KEY MATCH | offline_cpu_s 0.0047, 0 queries |
+| Gate: DEVICE blob + the original `d_sec` | **recovered** (proves the decode is right) | offline_cpu_s 0.0047, 0 queries |
+| After: DEVICE blob, no `d_sec` | **not recovered** within cpu_s 300: import on a fresh device, under the attacker's own `d_sec`, on an unbound engine, and relabelled to scope 0x01 / 0x02 all → `INVALID_BLOB`; `E⁻¹(field)` = `k ⊕ A⁻¹·pad`, masked | offline_cpu_s 0.0059, 5 queries |
+
+What this measures, and what it does not. The result is near-tautological by construction (the pad
+and MAC key derive from a 256-bit secret the lifter never sees). What moved is that **a lift plus E
+no longer suffices** for a DEVICE blob. `wbc-attacker` examined the published format for nonce
+reuse, field/tag malleability and 64-byte DEVICE-128 vs HDS1-256 scope confusion, and found no break.
+It flagged one sharp edge: cross-scope safety rests on the scope byte selecting `k_dev`, never the
+data-seed `k_mac`. `device_test` D4 now asserts that a scope-0x03 blob re-MACed under `k_mac` is
+rejected (576/576 D4 cases, same run). Not covered: an attacker **on the original device** (the
+Keystore acts as an oracle; `d_sec` crosses the Kotlin heap once per bind and lives in the engine as
+`E(d_sec)`), PERSISTENT/SESSION blobs (still `E`-only), key attestation (software Keystores still
+bind and report `SOFTWARE`), and a real second device (the emulator test deletes the Keystore alias
+instead).

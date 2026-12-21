@@ -211,6 +211,7 @@ clear.
 ```kotlin
 val hades = Hades.init(context)                  // HMAC of the .so + KATs; failure disables all calls
 hades.provision(domainEnvelope)                  // Phase 5: domain from the backend, root-wrapped
+hades.bindToDevice()                             // Phase 5: DEVICE scope, device secret under the Android Keystore
 
 // Model A: session key from the backend
 val session: KeyHandle = hades.unwrap(wrappedFromBackend)

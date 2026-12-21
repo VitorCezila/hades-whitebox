@@ -67,7 +67,8 @@ endif()
 add_executable(hds_keycheck common/keycheck.c)
 
 add_executable(harness_selftest common/harness_selftest.c ${_ref_dir}/src/aes_ref.c ${_ref_dir}/src/kw_ref.c
-                                ${_ref_dir}/src/gcm_ref.c ${_ref_dir}/test/rsp_reader.c)
+                                ${_ref_dir}/src/gcm_ref.c ${_ref_dir}/src/cmac_ref.c ${_ref_dir}/src/kdf_ref.c
+                                ${_ref_dir}/src/hmac_ref.c ${_ref_dir}/src/sha256_ref.c ${_ref_dir}/test/rsp_reader.c)
 target_include_directories(harness_selftest PRIVATE ${_ref_dir}/include ${_ref_dir}/test)
 
 enable_testing()
@@ -114,6 +115,29 @@ add_test(NAME masked_envelope_check COMMAND ${CMAKE_COMMAND}
          -P ${CMAKE_CURRENT_SOURCE_DIR}/common/run_driver.cmake)
 set_tests_properties(masked_envelope_check PROPERTIES FIXTURES_REQUIRED masked_script
   PASS_REGULAR_EXPRESSION "HARNESS OK" FAIL_REGULAR_EXPRESSION "HARNESS FAILED")
+
+# 5.5 DEVICE harness (docs/harden.md §11 row 5.5): the driver's device-bind / export / device-new
+# through the shipped library, every DEVICE blob opened by the REFERENCE KDF + CMAC (header, MAC under
+# k_dev, field unpadded == the PERSISTENT ê, fresh nonce; after device-new the old secret no longer
+# verifies). Negative control: the same script against the expectations with a wrong device secret.
+set(_dscript ${CMAKE_CURRENT_BINARY_DIR}/device.script)
+set(_dexpect ${CMAKE_CURRENT_BINARY_DIR}/device.expect)
+add_test(NAME device_gen COMMAND harness_selftest gen-device ${_dscript} ${_dexpect})
+set_tests_properties(device_gen PROPERTIES FIXTURES_SETUP device_script)
+add_test(NAME driver_device_shipped COMMAND ${CMAKE_COMMAND}
+         -DDRIVER=$<TARGET_FILE:hades_driver> -DCHECKER=$<TARGET_FILE:harness_selftest>
+         -DSCRIPT=${_dscript} -DEXPECT=${_dexpect} -DLIB=${_lib}/libhades_sealed.so -DENV_DOM=${_env_dom}
+         -DOUT=${CMAKE_CURRENT_BINARY_DIR}/out_device.txt -DMODE=check
+         -P ${CMAKE_CURRENT_SOURCE_DIR}/common/run_driver.cmake)
+set_tests_properties(driver_device_shipped PROPERTIES FIXTURES_REQUIRED device_script
+  PASS_REGULAR_EXPRESSION "HARNESS OK" FAIL_REGULAR_EXPRESSION "HARNESS FAILED")
+add_test(NAME driver_device_detects_wrong_secret COMMAND ${CMAKE_COMMAND}
+         -DDRIVER=$<TARGET_FILE:hades_driver> -DCHECKER=$<TARGET_FILE:harness_selftest>
+         -DSCRIPT=${_dscript} -DEXPECT=${_dexpect} -DLIB=${_lib}/libhades_sealed.so -DENV_DOM=${_env_dom}
+         -DOUT=${CMAKE_CURRENT_BINARY_DIR}/out_device_wrong.txt -DMODE=check -DWRONG_DSEC=ON
+         -P ${CMAKE_CURRENT_SOURCE_DIR}/common/run_driver.cmake)
+set_tests_properties(driver_device_detects_wrong_secret PROPERTIES FIXTURES_REQUIRED device_script
+  PASS_REGULAR_EXPRESSION "HARNESS FAILED: line 4: DEV  check failed")
 
 # The shipped library must not export the RNG hook: the driver refuses the zero-mask switch on it.
 add_test(NAME driver_shipped_has_no_rng_hook
@@ -419,3 +443,59 @@ set_tests_properties(hds1_forge_negctl_noracle PROPERTIES
 add_test(NAME hds1_forge_selftest COMMAND ${PYTHON3} ${_forge} --self-test)
 set_tests_properties(hds1_forge_selftest PROPERTIES
   FAIL_REGULAR_EXPRESSION "yields T: False|fails on the shares-only trace: False")
+
+# 5.5 T5 code lifting of an exported key blob (attacks/device, wbc-attacker). docs/harden.md
+# section 4 (DEVICE scope, bindToDevice); format docs/key-domain.md section 9.2. Same adversarial
+# separation as 4.3-4.7: the attack reads only the compiled library, the public header, the driver
+# and the published format + fixtures (E is lifted from domain/d1.hdse). No tracer is needed: the
+# lift is a pure-offline decode plus a few live import attempts on a fresh "device", so these run in
+# the main tool-free ctest step. hds_keycheck wk_a1 checks every candidate (never self-reported).
+set(_lift ${CMAKE_CURRENT_SOURCE_DIR}/device/lift.py)
+set(_lift_hdse ${HADES_TEST_BLOB_DIR}/domain/d1.hdse)
+if(NOT EXISTS ${_lift_hdse})
+  message(FATAL_ERROR "${_lift_hdse} missing (./gradlew :generator:exportTestBlobs)")
+endif()
+set(_lift_common --hdse ${_lift_hdse}
+                 --driver $<TARGET_FILE:hades_driver>
+                 --keycheck $<TARGET_FILE:hds_keycheck>
+                 --env-dom ${_env_dom}
+                 --report-py ${CMAKE_CURRENT_SOURCE_DIR}/common/report.py
+                 --tools-env ${CMAKE_CURRENT_SOURCE_DIR}/tools/pins.env
+                 --code-seed ${_code_seed_label})
+
+# Tool-free self-test of the offline decode math (no library): the E^-1 decode recovers k_A1 from a
+# synthetic PERSISTENT e^ and from a synthetic DEVICE field under the known d_sec, and must NOT
+# recover it from the DEVICE field with E alone or with a wrong d_sec. Validates the pipeline in CI
+# without the .so; the measured breaks/holds are the gates below.
+add_test(NAME device_lift_selftest COMMAND ${PYTHON3} ${_lift} --hdse ${_lift_hdse} --self-test)
+set_tests_properties(device_lift_selftest PROPERTIES
+  PASS_REGULAR_EXPRESSION "SELFTEST OK" FAIL_REGULAR_EXPRESSION "SELFTEST FAILED")
+
+# BEFORE (baseline, docs/harden.md section 11 row 5.5): lifting a PERSISTENT blob. e^ = E(k_A1) is
+# carried in the clear; the lifted E decodes it with no device secret and no live query -> KEY MATCH.
+# This is the cost the DEVICE scope must beat.
+add_test(NAME device_lift_before_persistent COMMAND ${PYTHON3} ${_lift}
+         --library ${_lib}/libhades_sealed.so ${_lift_common} --attack before --gate
+         --out ${CMAKE_CURRENT_BINARY_DIR}/reports/device_lift_before.json --budget-cpu-s 300)
+set_tests_properties(device_lift_before_persistent PROPERTIES FIXTURES_REQUIRED harness_script
+  PASS_REGULAR_EXPRESSION "KEY MATCH: wk_a1" FAIL_REGULAR_EXPRESSION "GATE FAILED")
+
+# GATE/CONTROL (oracle, docs/attacks.md section 7): a DEVICE blob opened WITH the original device's
+# d_sec. Proves the DEVICE decode (KDF pad strip + E^-1) is correct, so "not recovered" on the target
+# below means the layer held, not that the script is broken -> KEY MATCH.
+add_test(NAME device_lift_gate_with_dsec COMMAND ${PYTHON3} ${_lift}
+         --library ${_lib}/libhades_sealed.so ${_lift_common} --attack gate --gate
+         --out ${CMAKE_CURRENT_BINARY_DIR}/reports/device_lift_gate.json --budget-cpu-s 300)
+set_tests_properties(device_lift_gate_with_dsec PROPERTIES FIXTURES_REQUIRED harness_script
+  PASS_REGULAR_EXPRESSION "KEY MATCH: wk_a1" FAIL_REGULAR_EXPRESSION "GATE FAILED")
+
+# TARGET (recorded, non-gating): lifting a DEVICE blob WITHOUT d_sec, the real lifter. Live import
+# attempts on fresh devices + scope-confusion relabels are all rejected, and the offline E-only
+# decode is masked by the d_sec-keyed pad. The DEVICE layer is expected to HOLD; a recovery here
+# would be a real break, so the test asserts KEY MISMATCH (not recovered) and never turns CI red on a
+# non-recovery.
+add_test(NAME device_lift_target_device COMMAND ${PYTHON3} ${_lift}
+         --library ${_lib}/libhades_sealed.so ${_lift_common} --attack target
+         --out ${CMAKE_CURRENT_BINARY_DIR}/reports/device_lift_target.json --budget-cpu-s 300)
+set_tests_properties(device_lift_target_device PROPERTIES FIXTURES_REQUIRED harness_script
+  PASS_REGULAR_EXPRESSION "KEY MISMATCH: wk_a1" FAIL_REGULAR_EXPRESSION "KEY MATCH: wk_a1")
