@@ -305,7 +305,8 @@ static void test_reference(void) {
         }
         r = HDS_Key_Export(e, ref, HDS_SCOPE_DEVICE, out, &out_len);
         if (x->usage & HDS_USAGE_EXPORT) {
-            if (r == HDS_OK && memcmp(out + 32, ehat, x->key_len) == 0) fields_equal_e++; /* pad missing */
+            /* pad missing: the exported field is the slot's own ê */
+            if (r == HDS_OK && memcmp(out + 32, slot.e, x->key_len) == 0) fields_equal_e++;
             if (r != HDS_OK || out_len != x->len + 16 ||
                 ref_device_open(x->seed, dsec[x->seed], out, out_len, slot.alg, x->usage, back) != 0 ||
                 memcmp(back, ehat, x->key_len) != 0) {

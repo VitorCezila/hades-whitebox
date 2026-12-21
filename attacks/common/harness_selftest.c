@@ -461,7 +461,7 @@ static int check(const char *expect_path, const char *out_path, int silent) {
             }
             n_enc++;
         } else if (strncmp(xl, "PER ", 4) == 0 || strncmp(xl, "DEV ", 4) == 0 || strncmp(xl, "DEVX ", 5) == 0) {
-            int good = xl[1] == 'E' ? per_ok(xl + 4, ol) : xl[3] == 'X' ? dev_ok(xl + 5, ol, 0) : dev_ok(xl + 4, ol, 1);
+            int good = xl[0] == 'P' ? per_ok(xl + 4, ol) : xl[3] == 'X' ? dev_ok(xl + 5, ol, 0) : dev_ok(xl + 4, ol, 1);
             if (!good) {
                 printf("HARNESS FAILED: line %u: %.4s check failed on \"%.60s\"\n", line, xl, ol);
                 return 1;
