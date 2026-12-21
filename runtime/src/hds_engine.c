@@ -162,17 +162,31 @@ static unsigned free_slot(const HDS_Engine *engine) {
     return idx;
 }
 
-/* Fills slot idx from a validated H and ê; returns the new ref. */
-static HDS_KeyRef slot_commit(HDS_Engine *engine, unsigned idx, const uint8_t h[H_LEN],
-                              const uint8_t *e, size_t key_len) {
+/* Fills slot idx from a validated H and ê, re-randomized: ρ ← RNG, stored h = ê ⊕ A·ρ (harden.md
+ * §6 item 5). Returns HDS_OK with *out set, or HDS_ERR_INTERNAL on an RNG failure (slot untouched). */
+static HDS_Result slot_commit(HDS_Engine *engine, unsigned idx, const uint8_t h[H_LEN],
+                              const uint8_t *e, size_t key_len, HDS_KeyRef *out) {
     hds_slot *s = &engine->slots[idx];
+    uint8_t rho[HDS_SLOT_MAX_KEY];
+    if (hds_rng_fill(rho, key_len) != 0) {
+        wipe(rho, sizeof rho);
+        return HDS_ERR_INTERNAL;
+    }
     s->alg = h[2];
     s->usage = h[3];
     s->key_len = (uint8_t)key_len;
-    memcpy(s->e, e, key_len);
+    memcpy(s->rho, rho, key_len);
+    hds_domain_rr(&engine->dom, e, rho, key_len, s->e);
     s->gcm_invocations = 0;
     s->in_use = 1;
-    return (s->generation << HDS_REF_INDEX_BITS) | idx;
+    wipe(rho, sizeof rho);
+    *out = (s->generation << HDS_REF_INDEX_BITS) | idx;
+    return HDS_OK;
+}
+
+/* hds_maes_init over a slot's resting form. */
+static int slot_maes_init(const HDS_Engine *engine, hds_maes_ctx *ctx, const hds_slot *s) {
+    return hds_maes_init_rr(ctx, &engine->dom, s->e, s->rho, s->key_len);
 }
 
 /* Returns the slot of a valid ref, or NULL. Never dereferences an out-of-range index. */
@@ -398,10 +412,10 @@ HDS_Result HDS_Key_Unwrap(HDS_Engine *engine, const uint8_t *blob, size_t len, H
         return HDS_ERR_INVALID_BLOB;
     }
 
-    *out = slot_commit(engine, idx, h, buf + H_LEN, key_len);
+    HDS_Result res = slot_commit(engine, idx, h, buf + H_LEN, key_len, out);
     wipe(h, sizeof h);
     wipe(buf, sizeof buf);
-    return HDS_OK;
+    return res;
 }
 
 /* ---- Key-to-key: wrap / unwrap under a KEK handle (key-domain §9.1) -------------------------- */
@@ -431,12 +445,12 @@ HDS_Result HDS_Key_Wrap(HDS_Engine *engine, HDS_KeyRef key, HDS_KeyRef kek, uint
     header_build(ks, h);
     res = HDS_ERR_INTERNAL;
     if (hds_rng_fill(r, sizeof r) == 0 &&
-        hds_domain_to_shares(&engine->dom, ks->e, key_len, p0 + H_LEN, p1 + H_LEN) == 0) {
+        hds_domain_to_shares_rr(&engine->dom, ks->e, ks->rho, key_len, p0 + H_LEN, p1 + H_LEN) == 0) {
         for (i = 0; i < H_LEN; i++) {
             p1[i] = r[i];
             p0[i] = (uint8_t)(h[i] ^ r[i]);
         }
-        if (hds_maes_init(&ctx, &engine->dom, kk->e, kk->key_len) == 0 &&
+        if (slot_maes_init(engine, &ctx, kk) == 0 &&
             hds_kwm_wrap(&ctx, p0, p1, H_LEN + key_len, c) == 0) {
             memcpy(out, c, need);
             *out_len = need;
@@ -472,7 +486,7 @@ HDS_Result HDS_Key_UnwrapWith(HDS_Engine *engine, HDS_KeyRef kek, const uint8_t 
     idx = free_slot(engine);
     if (idx == HDS_MAX_KEYS) return HDS_ERR_TABLE_FULL;
 
-    if (hds_maes_init(&ctx, &engine->dom, kk->e, kk->key_len) == 0) {
+    if (slot_maes_init(engine, &ctx, kk) == 0) {
         rc = hds_kwm_unwrap(&ctx, blob, len, p0, p1); /* zeroes the shares on any failure */
     }
     wipe(&ctx, sizeof ctx);
@@ -495,12 +509,12 @@ HDS_Result HDS_Key_UnwrapWith(HDS_Engine *engine, HDS_KeyRef kek, const uint8_t 
     }
     /* Key shares → ê (key-domain §5.1, reverse); byte j sits under E_{j mod 8}. */
     hds_domain_from_shares(&engine->dom, p0 + H_LEN, p1 + H_LEN, key_len, e);
-    *out = slot_commit(engine, idx, h, e, key_len);
+    res = slot_commit(engine, idx, h, e, key_len, out);
     wipe(e, sizeof e);
     wipe(h, sizeof h);
     wipe(p0, sizeof p0);
     wipe(p1, sizeof p1);
-    return HDS_OK;
+    return res;
 }
 
 /* ---- HDS1 import / export PERSISTENT (key-domain §9.2) --------------------------------------- */
@@ -604,11 +618,11 @@ HDS_Result HDS_Key_Import(HDS_Engine *engine, const uint8_t *blob, size_t len, H
     memset(h, 0, sizeof h);
     h[2] = blob[12];
     h[3] = blob[13];
-    *out = slot_commit(engine, idx, h, e, key_len);
+    HDS_Result res = slot_commit(engine, idx, h, e, key_len, out);
     wipe(h, sizeof h);
     wipe(e, sizeof e);
     wipe(pad, sizeof pad);
-    return HDS_OK;
+    return res;
 }
 
 HDS_Result HDS_Key_Export(HDS_Engine *engine, HDS_KeyRef key, uint32_t scope, uint8_t *out,
@@ -648,9 +662,12 @@ HDS_Result HDS_Key_Export(HDS_Engine *engine, HDS_KeyRef key, uint32_t scope, ui
             /* field = ê ⊕ KDF(d_sec, pad label, nonce): a fresh nonce per export. */
             ok = hds_rng_fill(buf + HDS1_HDR_LEN, DEV_NONCE_LEN) == 0 &&
                  device_pad(engine, buf + HDS1_HDR_LEN, pad, s->key_len) == 0;
-            for (i = 0; ok && i < s->key_len; i++) buf[field_off + i] = (uint8_t)(s->e[i] ^ pad[i]);
+            /* ê = h ⊕ A·ρ, then ⊕ pad */
+            if (ok) hds_domain_rr(&engine->dom, s->e, s->rho, s->key_len, buf + field_off);
+            for (i = 0; ok && i < s->key_len; i++) buf[field_off + i] = (uint8_t)(buf[field_off + i] ^ pad[i]);
         } else {
-            memcpy(buf + field_off, s->e, s->key_len); /* ê as-is: never decoded or re-encoded */
+            /* ê = h ⊕ A·ρ: never decoded to k */
+            hds_domain_rr(&engine->dom, s->e, s->rho, s->key_len, buf + field_off);
             ok = 1;
         }
         if (ok && hds_maes_init(&ctx, &engine->dom, mac_e, HDS_DOMAIN_MAC_KEY_LEN) == 0 &&
@@ -727,7 +744,7 @@ static HDS_Result gcm_seal_slot(HDS_Engine *engine, const hds_slot *s, const uin
                                 uint8_t *out) {
     hds_gcm_ctx g;
     HDS_Result r = HDS_ERR_INTERNAL;
-    if (hds_maes_init(&g.aes, &engine->dom, s->e, s->key_len) == 0 &&
+    if (slot_maes_init(engine, &g.aes, s) == 0 &&
         hds_gcm_seal(&g, iv, p->aad, p->aad_len, in, len, out, out + len) == 0) {
         r = HDS_OK;
     } else {
@@ -809,7 +826,7 @@ HDS_Result HDS_Cipher_Decrypt(HDS_Engine *engine, HDS_KeyRef ref, const HDS_Ciph
     r = hds_engine_acquire(engine, ref, HDS_USAGE_DECRYPT, &s);
     if (r != HDS_OK) return r;
     memcpy(tag, in + ct_len, HDS_GCM_TAG_LEN); /* before out (possibly == in) is written */
-    if (hds_maes_init(&g.aes, &engine->dom, s->e, s->key_len) != 0) {
+    if (slot_maes_init(engine, &g.aes, s) != 0) {
         rc = -1;
         if (ct_len != 0) wipe(out, ct_len);
     } else {
@@ -843,6 +860,9 @@ HDS_Result hds_test_slot_peek(HDS_Engine *engine, HDS_KeyRef ref, hds_slot *out)
     hds_slot *s = resolve(engine, ref);
     if (s == NULL || out == NULL) return HDS_ERR_BAD_HANDLE;
     *out = *s;
+    /* the effective ê = h ⊕ A·ρ, so tests decode a slot as before; rho is not reported */
+    hds_domain_rr(&engine->dom, s->e, s->rho, s->key_len, out->e);
+    memset(out->rho, 0, sizeof out->rho);
     return HDS_OK;
 }
 

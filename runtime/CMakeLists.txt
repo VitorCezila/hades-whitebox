@@ -492,6 +492,14 @@ set_tests_properties(hds1_detects_skipped_mac PROPERTIES
   PASS_REGULAR_EXPRESSION "bit flips accepted: [1-9][0-9]*"
   FAIL_REGULAR_EXPRESSION "AddressSanitizer|UndefinedBehaviorSanitizer|runtime error:")
 
+# Negative control (harden.md §6 item 5): with rho = 0 (zero RNG during import) the raw slot holds ê
+# itself, which T8's re-randomization check would refuse.
+add_test(NAME hds1_detects_zero_rho
+         COMMAND hds1_test ${HADES_TEST_BLOB_DIR} ${_ref_dir}/vectors --zero-rho)
+set_tests_properties(hds1_detects_zero_rho PROPERTIES
+  PASS_REGULAR_EXPRESSION "raw slot equals the encoded key 60/60"
+  FAIL_REGULAR_EXPRESSION "AddressSanitizer|UndefinedBehaviorSanitizer|runtime error:")
+
 # --- SESSION export scope (docs/android.md §6, §10 row 3.4) ---
 
 # S1 round-trip across two engines + GCM + reference CMAC under k_sess; S2 the 8-way cross-scope

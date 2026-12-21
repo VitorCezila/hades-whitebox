@@ -33,7 +33,8 @@ typedef struct {
     uint8_t alg;                      /* HDS_ALG_* */
     uint8_t usage;                    /* HDS_USAGE_* bits */
     uint8_t key_len;                  /* 16 or 32 */
-    uint8_t e[HDS_SLOT_MAX_KEY];      /* ê = E(k); never the clear key */
+    uint8_t e[HDS_SLOT_MAX_KEY];      /* h = ê ⊕ A·ρ = E(k ⊕ ρ) (harden.md §6 item 5); never k */
+    uint8_t rho[HDS_SLOT_MAX_KEY];    /* this slot's re-randomization ρ, drawn at fill */
     uint64_t gcm_invocations;         /* GCM encryptions so far (SP 800-38D §8.3); 0 on fill */
 } hds_slot;
 
