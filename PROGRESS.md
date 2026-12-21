@@ -7,20 +7,20 @@
 
 ## Current focus
 
-**Phase 5 — Harden: step 5.5, `bindToDevice` (the `DEVICE` scope over an Android Keystore key).**
+**Phase 5 — Harden: step 5.6, masking (per-round masks, shuffling, dummy rounds, slot re-randomization).**
 The plan is `docs/harden.md`, decided 2026-12-18:
 - the domain (HDSE) leaves the `.so` and is provisioned by the backend under the root — done in 5.4;
-- `bindToDevice` = the `DEVICE` scope over an Android Keystore key;
+- `bindToDevice` = the `DEVICE` scope over an Android Keystore key — done in 5.5;
 - obfuscation is generator source-level (no O-LLVM fork);
 - anti-instrumentation goes last, measured with Frida on the emulator;
 - large DCA acquisitions run nightly or on dispatch.
 
 Every countermeasure PR measures before (a test-only control with that countermeasure off) and after
-(the shipped build) in the same CI run. Phase 4 + the 5.3/5.4 results are in `docs/attack-report.md`.
-5.4 is done: HDSE left the `.so` (seal v2 writes a pure mask; the engine is unprovisioned until the
-backend's `env_dom` is unwrapped under the root), so the 4.6 offline E-rebuild can no longer find E
-in the file. 5.5 is next (`bindToDevice`), also crypto, so it enters plan mode. **`harden.md` is
-never given to `wbc-attacker`.**
+(the shipped build) in the same CI run. Phase 4 + the 5.3/5.4/5.5 results are in `docs/attack-report.md`.
+5.5 is done: `hades.bindToDevice()` binds a per-install `d_sec` sealed by an Android Keystore key, and
+DEVICE blobs (scope 0x03) are padded and MACed under it, so a lifted copy plus E no longer opens them.
+5.6 is next. Its *before* is the 5.2 masked-core DCA baseline. It is crypto, so it enters plan mode.
+**`harden.md` is never given to `wbc-attacker`.**
 
 ## Milestones
 
@@ -91,7 +91,7 @@ Each item is one PR; its oracle, negative control and before/after metric are in
 - [x] 5.2 DCA acquisition baseline for the masked core (cheaper capture, nightly thousands; `wbc-attacker`)
 - [x] 5.3 Root v3: external encoding G (64-bit linear) on the A half (BGE A-half 8/16 → 0/16)
 - [x] 5.4 Domain off the image: backend `env_dom` under the root, `provision`, seal v2
-- [ ] 5.5 `bindToDevice`: `DEVICE` scope over an Android Keystore key
+- [x] 5.5 `bindToDevice`: `DEVICE` scope over an Android Keystore key
 - [ ] 5.6 Masking: per-round masks, shuffling, dummy rounds, slot re-randomization
 - [ ] 5.7 Anti-DFA: duplicated rounds 8–10, branch-free contamination
 - [ ] 5.8 Source-level obfuscation + HDS1 verify decoys
@@ -112,11 +112,19 @@ Each item is one PR; its oracle, negative control and before/after metric are in
 - Masked-core DCA baseline (5.2): order 1 and 2 both not recovered within 5000 traces on the shipped
   core (gate recovers, shuffled control does not); order 2 still covers only bytes 0..11 (the J0
   counter has no second-order share pair). The *before* of 5.6, which must raise this cost.
-- E/seal: 5.4 moved HDSE off the image. Seal v2 writes `W = KDF(M_exp‖D_exp)` (a pure mask, no HDSE),
-  so the 4.6 offline E-rebuild finds no HDSE in the untouched `.so` (`W ⊕ KDF(M‖D) = 0`). E arrives at
-  runtime via the backend's `env_dom`, unwrapped under the root; a patched image provisions but binds
-  a garbage E (silent). Honest limits (`harden.md` §3): env_dom is identical for every install and
-  public, and a debugger still reads E from the heap after `provision`. 5.5 adds device material.
+- E/seal: 5.4 moved HDSE off the image, so the 4.6 offline E-rebuild finds nothing in the untouched `.so`.
+  E arrives at runtime via the backend's `env_dom` under the root. Honest limits (`harden.md` §3):
+  env_dom is public and the same for every install, and a debugger still reads E from the heap after
+  `provision`. 5.5 makes E insufficient for a lifted DEVICE blob (it needs `d_sec`), but E still opens
+  PERSISTENT blobs.
+- DEVICE scope (5.5): the limits are measured or stated, not closed.
+  - On the original device the Keystore is an oracle, and `d_sec` crosses the Kotlin heap once per
+    bind and sits in the engine as E(d_sec).
+  - No key attestation; software-only Keystores still bind and report `SOFTWARE`.
+  - A real second device and a real process restart are not tested (emulator: new instance + alias
+    deletion).
+  - Cross-scope safety rests on the scope byte selecting k_dev. A k_mac-fallback regression test now
+    guards it (device_test D4).
 - HDS1 forgery (4.7: share recombination, 118 candidates → 1, one observation per blob) → 5.8
   (decoys + obfuscation). After 5.4 `k_mac` is off the image. A debugger still forges
   (`key-domain.md` §9.2).
@@ -170,3 +178,5 @@ _(One line per metric, latest only. Filled in as things get measured.)_
 - Chow root blob (v3): 582,160 B (16 B header + 582,144 B body = 520,192 B tables + 61,952 B external-encoding layers: L, input layer, output layer); v2 was 520,208 B
 - Plugin (row 3.6, TestKit fixture app, AGP 9.1.1, NDK 28.2): debug `exampleSecrets()` (3 ABIs) + release with random secrets outside the project (2 ARM ABIs): exports == {JNI_OnLoad}, no `HDS_`/`hds_` bytes in the shipped .so or symbol in its unstripped twin, W recomputed over the shipped file found once with the marker gone, no key / seeds / clear HDSE / HDSR-HDSE file in the APK or build log, two release builds differ (bytes + constants), two pinned-seed builds identical, 4 refusals — 4/4 pass in CI (run 48127400810, after 3.7 dropped `--no-gc-sections` and added the perturbDecrypt refusal); negative control caught (symbol map disabled: 52 plain names in arm64-v8a and x86_64)
 - Table size in APK: libhades.so (root 520 KB + runtime + JNI, `--gc-sections`) = 576,656 B arm64-v8a, 565,976–566,024 B armeabi-v7a, 586,112 B x86_64 (stored uncompressed); fixture APK 3,267,458 B release / 4,192,822 B debug (run 48127400810)
+- DEVICE scope (5.5, host, ASan/UBSan, plain + 3 code seeds): device_test reference KDF + CMAC differential 756/756 imported as ê, 567/567 runtime exports open under the reference, GCM == reference 756/756; cross-engine round-trip 40/40; 6,656/6,656 bit flips, another d_sec 756/756, another data seed / unbound / k_mac fallback / relabelled scope / bad lengths 576/576 rejected with no slot; engine leak scan 0 clear hits (encoded probes 42/42); sealed_test T3 DEVICE import + GCM 40/40, NewDeviceSecret rebinds 2/2, 13 exports; HadesApiTest 15/15 incl. DEVICE export → new instance → import, lost Keystore key → `fresh = true` + InvalidBlob — all pass in CI (run 50869788296); controls caught (MAC skipped: 756 wrong-d_sec accepted; pad off: 567 exports == slot key; harness wrong secret fails line 4; perturbed decrypt: 6/6 decrypt tests fail, 9/9 others pass)
+- Code lifting of an exported blob — 5.5 before→after (T5, Release sealed, example secrets, plain; `wbc-attacker`, `attacks/device/lift.py`, E granted from `domain/d1.hdse`): before = PERSISTENT blob + E → `wk_a1` KEY MATCH, offline_cpu_s 0.0047, 0 queries; gate = DEVICE blob + the original EXAMPLE d_sec → KEY MATCH; after = DEVICE blob without d_sec **not recovered** within cpu_s 300 (offline_cpu_s 0.0059, 5 live imports: fresh device, attacker d_sec, unbound, relabel 0x01/0x02 — all INVALID_BLOB; E-only decode masked by the pad) — CI run 50869788296. Near-tautological by construction (a 256-bit PRF key); what it measures is that a lift no longer suffices
