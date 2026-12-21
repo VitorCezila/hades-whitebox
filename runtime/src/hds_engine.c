@@ -2,8 +2,14 @@
  * hds_engine.c — engine, key slot table and Model A unwrap (docs/key-domain.md §6, §7).
  * See hds_engine.h and hds_engine_internal.h.
  *
+ * Provisioning (Phase 5, docs/harden.md §3): the domain E no longer lives in the engine at creation.
+ * The host explicit path (hds_engine_init_bound/_explicit) is given E directly and is provisioned at
+ * once; the sealed path creates an unprovisioned engine and loads E through HDS_Engine_Provision,
+ * which calls hds_engine_unwrap_domain (env_dom unwrapped over the root) here. Every key operation
+ * below returns HDS_ERR_NOT_PROVISIONED until then.
+ *
  * HDS_Key_Unwrap (key-domain §7):
- *   1. hds_kw_unwrap(root v2, E, blob) → Ê(H ‖ k): byte q under E_{q mod 8}, so H sits under
+ *   1. hds_kw_unwrap(root, E, blob) → Ê(H ‖ k): byte q under E_{q mod 8}, so H sits under
  *      E_0..E_7 and k byte j under E_{(8+j) mod 8} = E_{j mod 8}. Ê(k) is therefore exactly ê of
  *      key-domain §3 and is stored as-is, with no re-encoding; the clear k is never formed.
  *   2. The A check is inside hds_kw_unwrap (accumulated, no early exit).
@@ -69,9 +75,12 @@
 
 struct hds_engine {
     hds_root root;      /* points into the caller's blob (zero-copy) */
-    hds_domain dom;     /* E of the data seed */
+    hds_domain dom;     /* E of the data seed; valid only once provisioned */
+    uint8_t provisioned; /* 0 until the domain is loaded (Phase 5, docs/harden.md §3) */
     hds_slot slots[HDS_MAX_KEYS];
 };
+
+#define H_DOM_ALG HDS_ALG_DOMAIN /* H_dom alg byte 0x10 (docs/harden.md §3) */
 
 #ifdef HADES_TEST_HOOKS
 static int usage_check_disabled = 0;
@@ -152,19 +161,84 @@ static hds_slot *resolve(HDS_Engine *engine, HDS_KeyRef ref) {
 static HDS_Result acquire_slot(HDS_Engine *engine, HDS_KeyRef ref, uint32_t required,
                                hds_slot **slot);
 
-HDS_Result hds_engine_init_bound(HDS_Engine **engine, const hds_root *root, const hds_domain *dom) {
+/* Allocates an engine bound to `root`, slots fresh, unprovisioned. *engine set only on HDS_OK. */
+static HDS_Result engine_alloc(HDS_Engine **engine, const hds_root *root) {
     HDS_Engine *e;
     unsigned i;
-    if (engine == NULL) return HDS_ERR_ARG;
-    *engine = NULL;
-    if (root == NULL || dom == NULL) return HDS_ERR_ARG;
     e = (HDS_Engine *)calloc(1, sizeof *e);
     if (e == NULL) return HDS_ERR_INTERNAL;
     e->root = *root;
-    e->dom = *dom;
+    e->provisioned = 0;
     for (i = 0; i < HDS_MAX_KEYS; i++) e->slots[i].generation = 1;
     *engine = e;
     return HDS_OK;
+}
+
+HDS_Result hds_engine_init_bound(HDS_Engine **engine, const hds_root *root, const hds_domain *dom) {
+    HDS_Result r;
+    if (engine == NULL) return HDS_ERR_ARG;
+    *engine = NULL;
+    if (root == NULL || dom == NULL) return HDS_ERR_ARG;
+    r = engine_alloc(engine, root);
+    if (r != HDS_OK) return r;
+    /* The host explicit path is given the domain directly, so it is provisioned at creation. */
+    (*engine)->dom = *dom;
+    (*engine)->provisioned = 1;
+    return HDS_OK;
+}
+
+/* The sealed path (docs/android.md §4, harden.md §3): bind the root only; the domain arrives later
+ * through HDS_Engine_Provision. The engine is unprovisioned until then. */
+HDS_Result hds_engine_init_unprovisioned(HDS_Engine **engine, const hds_root *root) {
+    if (engine == NULL) return HDS_ERR_ARG;
+    *engine = NULL;
+    if (root == NULL) return HDS_ERR_ARG;
+    return engine_alloc(engine, root);
+}
+
+HDS_Result hds_engine_set_provisioned(HDS_Engine *engine, const hds_domain *dom) {
+    if (engine == NULL || dom == NULL) return HDS_ERR_ARG;
+    engine->dom = *dom;
+    engine->provisioned = 1;
+    return HDS_OK;
+}
+
+HDS_Result hds_engine_unwrap_domain(HDS_Engine *engine, const uint8_t *env, size_t len,
+                                    uint8_t hdse_delivered[HDS_DOMAIN_FILE_LEN]) {
+    uint8_t out[HDS_DOMAIN_ENVELOPE_LEN - 8u]; /* 184: Ê(H_dom) ‖ HDSE */
+    uint8_t h[H_LEN];
+    hds_domain deliv;
+    const uint8_t *hdr;
+    static const uint8_t H_DOM[H_LEN] = {H_MAGIC, H_VERSION, H_DOM_ALG, 0u, 0u, 0u, 0u, 0u};
+    unsigned bad, i;
+    int rc;
+
+    if (engine == NULL || env == NULL || hdse_delivered == NULL) return HDS_ERR_ARG;
+    if (len != HDS_DOMAIN_ENVELOPE_LEN) return HDS_ERR_INVALID_BLOB;
+
+    /* KW unwrap over the root (R-halves arrive Ê-encoded, no engine domain needed). out[0..7] =
+     * Ê(H_dom); out[8..183] = the delivered 176-byte HDSE file. out is zeroed on an ICV failure. */
+    rc = hds_kw_unwrap_preenc(&engine->root, env, len, out);
+    hdr = out + H_LEN;
+    /* Decode Ê(H_dom) under the DELIVERED E, never the sealed one: a text-patched image keeps a
+     * real delivered E (only the seal-unmasked HDSE_used is garbage), so this stays silent. */
+    hds_domain_load_raw(&deliv, hdr + HDS_DOMAIN_HEADER_LEN);
+    header_decode(&deliv, out, h);
+    bad = (unsigned)(rc != 0);
+    for (i = 0; i < H_LEN; i++) bad |= (unsigned)(h[i] ^ H_DOM[i]);
+    /* The delivered HDSE must be a well-formed HDSE v2 file (magic ‖ version 2 ‖ 0 ‖ body-len 160). */
+    bad |= (unsigned)(hdr[0] ^ (unsigned)'H') | (unsigned)(hdr[1] ^ (unsigned)'D');
+    bad |= (unsigned)(hdr[2] ^ (unsigned)'S') | (unsigned)(hdr[3] ^ (unsigned)'E');
+    bad |= (unsigned)(hdr[4] ^ 2u) | (unsigned)hdr[5] | (unsigned)hdr[6] | (unsigned)hdr[7];
+    bad |= (unsigned)(hdr[8] ^ (HDS_DOMAIN_BODY_LEN & 0xFFu));
+    bad |= (unsigned)(hdr[9] ^ ((HDS_DOMAIN_BODY_LEN >> 8) & 0xFFu));
+    bad |= (unsigned)hdr[10] | (unsigned)hdr[11];
+    bad |= (unsigned)hdr[12] | (unsigned)hdr[13] | (unsigned)hdr[14] | (unsigned)hdr[15];
+    if (bad == 0) memcpy(hdse_delivered, hdr, HDS_DOMAIN_FILE_LEN);
+    wipe(out, sizeof out);
+    wipe(h, sizeof h);
+    wipe(&deliv, sizeof deliv);
+    return bad != 0 ? HDS_ERR_INVALID_BLOB : HDS_OK;
 }
 
 HDS_Result hds_engine_init_explicit(HDS_Engine **engine, const uint8_t *root_blob, size_t root_len,
@@ -199,6 +273,7 @@ HDS_Result HDS_Key_Unwrap(HDS_Engine *engine, const uint8_t *blob, size_t len, H
     int rc;
 
     if (engine == NULL || blob == NULL || out == NULL) return HDS_ERR_ARG;
+    if (!engine->provisioned) return HDS_ERR_NOT_PROVISIONED;
     if (len != ENVELOPE_128 && len != ENVELOPE_256) return HDS_ERR_INVALID_BLOB;
     key_len = len - 8u - H_LEN;
 
@@ -233,6 +308,7 @@ HDS_Result HDS_Key_Wrap(HDS_Engine *engine, HDS_KeyRef key, HDS_KeyRef kek, uint
     unsigned i;
 
     if (engine == NULL || out == NULL || out_len == NULL || key == kek) return HDS_ERR_ARG;
+    if (!engine->provisioned) return HDS_ERR_NOT_PROVISIONED;
     res = hds_engine_acquire(engine, key, HDS_USAGE_EXPORT, &ks);
     if (res != HDS_OK) return res;
     res = hds_engine_acquire(engine, kek, HDS_USAGE_WRAP, &kk);
@@ -279,6 +355,7 @@ HDS_Result HDS_Key_UnwrapWith(HDS_Engine *engine, HDS_KeyRef kek, const uint8_t 
     int rc = -1;
 
     if (engine == NULL || blob == NULL || out == NULL) return HDS_ERR_ARG;
+    if (!engine->provisioned) return HDS_ERR_NOT_PROVISIONED;
     res = hds_engine_acquire(engine, kek, HDS_USAGE_UNWRAP, &kk);
     if (res != HDS_OK) return res;
     if (len != ENVELOPE_128 && len != ENVELOPE_256) return HDS_ERR_INVALID_BLOB;
@@ -356,6 +433,7 @@ HDS_Result HDS_Key_Import(HDS_Engine *engine, const uint8_t *blob, size_t len, H
     int rc = -1;
 
     if (engine == NULL || blob == NULL || out == NULL) return HDS_ERR_ARG;
+    if (!engine->provisioned) return HDS_ERR_NOT_PROVISIONED;
     if (len != HDS1_LEN_128 && len != HDS1_LEN_256) return HDS_ERR_INVALID_BLOB;
     body_len = len - HDS_CMAC_TAG_LEN;
     key_len = body_len - HDS1_HDR_LEN;
@@ -408,6 +486,7 @@ HDS_Result HDS_Key_Export(HDS_Engine *engine, HDS_KeyRef key, uint32_t scope, ui
     unsigned wire;
 
     if (engine == NULL || out == NULL || out_len == NULL) return HDS_ERR_ARG;
+    if (!engine->provisioned) return HDS_ERR_NOT_PROVISIONED;
     if (scope == HDS_SCOPE_PERSISTENT) {
         wire = HDS1_SCOPE_WIRE_PERSISTENT;
     } else if (scope == HDS_SCOPE_SESSION) {
@@ -523,6 +602,7 @@ static HDS_Result gcm_encrypt(HDS_Engine *engine, HDS_KeyRef ref, const HDS_Ciph
     if (engine == NULL || out == NULL || out_len == NULL || (in == NULL && len != 0)) {
         return HDS_ERR_ARG;
     }
+    if (!engine->provisioned) return HDS_ERR_NOT_PROVISIONED;
     if (gcm_params_ok(p) != HDS_OK || (uint64_t)len > GCM_MAX_PT ||
         len > SIZE_MAX - HDS_GCM_TAG_LEN || *out_len < len + HDS_GCM_TAG_LEN) {
         return HDS_ERR_ARG;
@@ -570,6 +650,7 @@ HDS_Result HDS_Cipher_Decrypt(HDS_Engine *engine, HDS_KeyRef ref, const HDS_Ciph
     if (engine == NULL || in == NULL || out_len == NULL || len < HDS_GCM_TAG_LEN) {
         return HDS_ERR_ARG;
     }
+    if (!engine->provisioned) return HDS_ERR_NOT_PROVISIONED;
     ct_len = len - HDS_GCM_TAG_LEN;
     if (gcm_params_ok(params) != HDS_OK || (uint64_t)ct_len > GCM_MAX_PT ||
         (out == NULL && ct_len != 0) || *out_len < ct_len) {

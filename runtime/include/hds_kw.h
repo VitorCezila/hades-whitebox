@@ -41,6 +41,15 @@ extern "C" {
 int hds_kw_unwrap(const hds_root *root, const hds_domain *dom, const uint8_t *in, size_t in_len,
                   uint8_t *out);
 
+/*
+ * The provision variant (docs/harden.md §3): `in` is `env_dom`, whose R-half ciphertext semiblocks
+ * the backend already delivered as Ê(C[i]) (it holds E, which has left the image), so no `dom` is
+ * needed. `in_len` is a multiple of 8, at least 24; `out` receives in_len - 8 bytes of Ê(P). Same
+ * loop, A-half and integrity check as hds_kw_unwrap. Returns 0, or -1 (out zeroized on an integrity
+ * failure, untouched on a bad argument). `in` and `out` must not overlap.
+ */
+int hds_kw_unwrap_preenc(const hds_root *root, const uint8_t *in, size_t in_len, uint8_t *out);
+
 #ifdef __cplusplus
 }
 #endif

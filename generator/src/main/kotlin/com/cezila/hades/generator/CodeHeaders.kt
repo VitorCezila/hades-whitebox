@@ -28,13 +28,14 @@ internal object CodeHeaders {
     /** One set of constants that must be pairwise far apart; [cType] is the C cast in the define. */
     class ConstSet(val tag: String, val cType: String, val names: List<String>)
 
-    /** Normative draw order. Append only: HDS_SCOPE_SESSION was appended in step 3.4 (android.md §6). */
+    /** Normative draw order. Append only: HDS_SCOPE_SESSION was appended in step 3.4 (android.md §6);
+     * HDS_ERR_NOT_PROVISIONED in step 5.4 (docs/harden.md §3). */
     val SETS: List<ConstSet> = listOf(
         ConstSet(
             "RESULT", "HDS_Result",
             listOf(
                 "HDS_OK", "HDS_ERR_INVALID_BLOB", "HDS_ERR_USAGE", "HDS_ERR_BAD_HANDLE", "HDS_ERR_ARG",
-                "HDS_ERR_TABLE_FULL", "HDS_ERR_INTERNAL", "HDS_ERR_AUTH",
+                "HDS_ERR_TABLE_FULL", "HDS_ERR_INTERNAL", "HDS_ERR_AUTH", "HDS_ERR_NOT_PROVISIONED",
             ),
         ),
         ConstSet("MODE", "uint32_t", listOf("HDS_MODE_AES_GCM")),
