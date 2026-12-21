@@ -7,19 +7,20 @@
 
 ## Current focus
 
-**Phase 5 — Harden: step 5.4, Domain off the image (backend `env_dom` under the root, seal v2).**
+**Phase 5 — Harden: step 5.5, `bindToDevice` (the `DEVICE` scope over an Android Keystore key).**
 The plan is `docs/harden.md`, decided 2026-12-18:
-- the domain (HDSE) leaves the `.so` and is provisioned by the backend under the root;
+- the domain (HDSE) leaves the `.so` and is provisioned by the backend under the root — done in 5.4;
 - `bindToDevice` = the `DEVICE` scope over an Android Keystore key;
 - obfuscation is generator source-level (no O-LLVM fork);
 - anti-instrumentation goes last, measured with Frida on the emulator;
 - large DCA acquisitions run nightly or on dispatch.
 
 Every countermeasure PR measures before (a test-only control with that countermeasure off) and after
-(the shipped build) in the same CI run. Phase 4 + the 5.3 result are in `docs/attack-report.md`. 5.3
-is done: the root external encoding G on the A half took BGE from a verified 8/16 to 0/16 (see Latest
-numbers), with a `…_gid` G-off control as the *before*. 5.4 is next (domain off the image), also
-crypto, so it enters plan mode. **`harden.md` is never given to `wbc-attacker`.**
+(the shipped build) in the same CI run. Phase 4 + the 5.3/5.4 results are in `docs/attack-report.md`.
+5.4 is done: HDSE left the `.so` (seal v2 writes a pure mask; the engine is unprovisioned until the
+backend's `env_dom` is unwrapped under the root), so the 4.6 offline E-rebuild can no longer find E
+in the file. 5.5 is next (`bindToDevice`), also crypto, so it enters plan mode. **`harden.md` is
+never given to `wbc-attacker`.**
 
 ## Milestones
 
@@ -89,7 +90,7 @@ Each item is one PR; its oracle, negative control and before/after metric are in
 - [x] Phase 5 plan (`docs/harden.md`; domain off the image, DEVICE scope, source-level obfuscation, Frida on emulator)
 - [x] 5.2 DCA acquisition baseline for the masked core (cheaper capture, nightly thousands; `wbc-attacker`)
 - [x] 5.3 Root v3: external encoding G (64-bit linear) on the A half (BGE A-half 8/16 → 0/16)
-- [ ] 5.4 Domain off the image: backend `env_dom` under the root, `provision`, seal v2
+- [x] 5.4 Domain off the image: backend `env_dom` under the root, `provision`, seal v2
 - [ ] 5.5 `bindToDevice`: `DEVICE` scope over an Android Keystore key
 - [ ] 5.6 Masking: per-round masks, shuffling, dummy rounds, slot re-randomization
 - [ ] 5.7 Anti-DFA: duplicated rounds 8–10, branch-free contamination
@@ -111,8 +112,11 @@ Each item is one PR; its oracle, negative control and before/after metric are in
 - Masked-core DCA baseline (5.2): order 1 and 2 both not recovered within 5000 traces on the shipped
   core (gate recovers, shuffled control does not); order 2 still covers only bytes 0..11 (the J0
   counter has no second-order share pair). The *before* of 5.6, which must raise this cost.
-- E/seal (4.6: E rebuilt offline in 67.56 s, re-seal 0.004 s) → 5.4 moves HDSE off the image, and
-  5.5 adds device material. Nothing left in the file can stay secret from a static analyst.
+- E/seal: 5.4 moved HDSE off the image. Seal v2 writes `W = KDF(M_exp‖D_exp)` (a pure mask, no HDSE),
+  so the 4.6 offline E-rebuild finds no HDSE in the untouched `.so` (`W ⊕ KDF(M‖D) = 0`). E arrives at
+  runtime via the backend's `env_dom`, unwrapped under the root; a patched image provisions but binds
+  a garbage E (silent). Honest limits (`harden.md` §3): env_dom is identical for every install and
+  public, and a debugger still reads E from the heap after `provision`. 5.5 adds device material.
 - HDS1 forgery (4.7: share recombination, 118 candidates → 1, one observation per blob) → 5.8
   (decoys + obfuscation). After 5.4 `k_mac` is off the image. A debugger still forges
   (`key-domain.md` §9.2).
@@ -157,8 +161,9 @@ _(One line per metric, latest only. Filled in as things get measured.)_
 - BGE on the Chow root — 5.3 before→after (Release sealed, example secrets, plain; `wbc-attacker`, BGE + Lepoint et al. affine-equivalence, tables carved from the `.so`): stage-A control still 16/16 → `root_c1` KEY MATCH (gate). Before = `libhades_sealed_gid.so` (G forced to identity): A-half **8/8** key bytes verified vs K10 (the v2 wall). After = shipped v3 (G on bytes 0..7): A-half **0/8** — the 8 affine-key candidates are all wrong; no master either way (E-half never completed). extract ~0.21 s + BGE ~5.1 s CPU — CI run 50682757307
 - DCA/DFA on the Chow root — unchanged by 5.3 at the verified level (`wbc-attacker`): DCA's only verified recovery is the stage-A round-2 gate (16/16, 32 traces); on stage C the round-1 CPA ranks 8 A-half candidates but 0 are correct (verified vs K10), on both the G-off control and v3. DFA (phoenixAES, 200 faults) recovers no master on either. The prior 4.4 "8/16" was that unverified candidate count — corrected in `attack-report.md` — CI run 50682757307
 - DCA on the masked working-key core (5.2, Release sealed, example secrets, plain; `wbc-attacker`, Bos et al. CHES 2016, live TracerGrind, batched capture + Walsh–Hadamard-folded order-1 CPA / POI-bounded order-2 combining): gate = zero-mask `libhades_sealed_th.so` → `wk_a1` (FIPS-197 A.1) KEY MATCH 16/16, shuffled control KEY MISMATCH; shipped masked `libhades_sealed.so` **not recovered at order 1 within 5000 traces** (candidate ≠ `wk_a1`; acq 4396 s, analysis 576 s CPU, 0.86 s/trace) nor **order 2 within 5000** (analysis 487 s CPU; bytes 0..11 only — the J0 counter bytes 12..15 have no second-order share pair, so order 2 never assembles a full master). A real baseline, no longer acquisition-bound (4.5 stopped at 31); the *before* of 5.6 — CI run 50391168172
-- E rebuild + re-seal (4.6, T3, Release sealed, example secrets, plain; `wbc-attacker`, offline from the untouched `.so`, docs/android.md §5.4): `E` rebuilt as `HDSE = W ⊕ KDF(M‖D)` with `k_sc`/`y`/`W` pinned jointly by an HDSE-magic oracle in offline_cpu_s ≈74 on the shipped v3 `.so` (out_7 = `Root''(y)` with G lifted from the 61,952-B blob tail — `RootExt`/`decrypt_full`; v2 was 67.56), decodes a published HDS1 fixture ê to `root_c1` (KEY MATCH); a copy with one inert non-writable padding byte flipped is driven silent (SILENT OK) and, re-sealed with `W'=HDSE⊕KDF(M'‖D)` (0.004 s), passes its KATs (HARNESS OK); pre-seal negative control `libhades_unsealed.so` COST COLLAPSED (marker present) — gate + negative control pass in CI (run 50682757307); analyst ≈ 1–3 days offline / minutes with a debugger
+- E rebuild offline — 5.4 before→after (T3, Release sealed, example secrets, plain; `wbc-attacker`, offline from the untouched `.so`, docs/harden.md §3). Before (seal v1, root v3): `E` rebuilt as `HDSE = W ⊕ KDF(M‖D)` with `k_sc`/`y`/`W` pinned jointly by an HDSE-magic oracle in offline_cpu_s ≈74, decoding a published HDS1 fixture ê to `root_c1` (KEY MATCH; run 50682757307). After (seal v2): `W` is a pure mask, so `W ⊕ KDF(M‖D) = 0` on the untouched file — **no HDSE magic, E not recoverable from the `.so`** (seal.py "could not reconstruct HDSE"); the 4.6 target test is now a recorded non-gating observation. E arrives via the backend's `env_dom` at runtime — CI run pending (authoritative `wbc-attacker` re-measure). Honest limits unchanged: env_dom public, heap read after `provision` still works
 - HDS1 forgery oracle (4.7, T4, Release sealed, example secrets, plain; `wbc-attacker`, live TracerGrind): the verify's `T ⊕ T_blob` is register-only, so the attack recombines the two masked-CMAC shares `t0`,`t1` (`t0 ⊕ t1 = T`) from the `[M]` trace of 6 live imports (118 candidate tags ranked, the engine imports and accepts 1); a generator-never-issued blob (fixture ê, usage 0x3f→0x06) then imports and GCM-verifies under `root_c1` (FORGERY ACCEPTED); negative control `hds1_forge_negctl_noracle` (guessed tag, no memory read) → INVALID_BLOB, no slot — gate + control pass in CI (run 50144852209); cost = 1 share observation per blob (debugger), wall_s 208 / cpu_s 16.1 / 2.70 GB per trace is the pipeline cost
+- Domain off the image (5.4, seal v2 + provision; host sealed suite + generator + emulator): `HDS_Engine_Init` leaves the engine unprovisioned (`HDS_ERR_NOT_PROVISIONED`, min pairwise Hamming 12 over 9 codes); `HDS_Engine_Provision` unwraps the backend's `env_dom` (192 B = `C[0..7] ‖ Ê(C[8..])`) under the root and re-entangles the delivered HDSE with the self-check digest (seal v2 `W = KDF(M_exp‖D_exp)`, pure mask). sealed_test T7: before provision ops are NOT_PROVISIONED; wrong-root / bit-flip / key-header / Model-A envelopes → INVALID_BLOB, still unprovisioned; the real env_dom provisions and decrypts; T1–T6 provision first and hold (a patched image provisions but binds a garbage E → silent). Generator EnvDomTest (JDK clear-KW round-trip to `Ê(H_dom) ‖ HDSE` for 3 data seeds) + SealerTest v2 (W = pure mask) + CodeHeadersTest (9 codes). Emulator: HadesApiTest provisioningGate; demo/`:hades-test` provision from the plugin's `assets/env_dom.bin` — CI run pending
 - Per-block latency (root vs native AES): _not measured_
 - C runtime root v3 (host, ASan/UBSan, Ĝ in the harness: G on bytes 0..7 + Ê on 8..15): C.1 (stages A/B/C × 3 seed pairs) + chow-math §11 differential (102 example keys × 100 blocks over 3 seeds + AESAVS DECRYPT 284/284) through the Ĝ harness; v1 and v2 blobs rejected by the v3 loader — all pass in CI (run 50648284117, plain + 3 code seeds); negative controls caught (incl. v2 blob rejected, flipped input-layer entry, wrong data seed)
 - Root v3 overlay (JVM): with G forced to the identity the v3 blob's main tables are byte-identical to the v2 blob's (RootV3Test.gIdentityControlIsAPureOverlayOverV2); sampled L invertible for every example seed — pass in CI (run 50648284117)
