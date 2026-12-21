@@ -28,7 +28,7 @@ must_fail = {"modelADifferential", "cavpGcmDecrypt", "persistentExportImportRoun
              "sessionAcrossTwoInstances", "wrapAndUnwrapWithKek", "deviceExportRestartImport"}
 must_pass = {"everyEnvelopeBitFlipIsInvalidBlob", "usageIsEnforced", "handlesAreChecked",
              "argumentsAreChecked", "tableFullAfter64Keys", "wrongThreadAndClosedInstanceThrow",
-             "deviceScopeGates", "lostKeystoreKeyVoidsDeviceBlobs"}
+             "deviceScopeGates", "lostKeystoreKeyVoidsDeviceBlobs", "provisioningGate"}
 # A caught perturbation is an assertion on the output bytes ("arrays first differed at element
 # [0]"), never a crash or an exception: any other failure cause does not count as caught.
 status = {}

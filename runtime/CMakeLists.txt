@@ -493,7 +493,7 @@ endif()
 
 # D1 reference differential over every HDS1 fixture (reference KDF + CMAC build / open DEVICE
 # blobs; GCM == reference under the published key); D2 cross-engine round-trip; D3 every bit flip;
-# D4 another d_sec / data seed / unbound engine / relabelled scope / bad lengths; D5 gates; D6 leak
+# D4 another d_sec / data seed / unbound engine / k_mac fallback / relabelled scope / bad lengths; D5 gates; D6 leak
 # scan of the engine struct (clear d_sec, k_dev, resident keys) with an encoded-value probe check.
 add_executable(device_test test/device_test.c test/maes_support.c test/test_support.c)
 target_include_directories(device_test PRIVATE ${_ref_dir}/test)

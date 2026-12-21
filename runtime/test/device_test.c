@@ -26,7 +26,7 @@
  *      d_sec → GCM across the two; two exports of one key differ (fresh nonce);
  *   D3 every single-bit flip of 12 DEVICE blobs (64 and 80 B, all seeds) rejected, no slot;
  *   D4 rejections with no slot: another d_sec, another data seed (also with the tag rewritten),
- *      an unbound engine, a PERSISTENT blob relabelled 0x03, a DEVICE blob relabelled 0x01/0x02,
+ *      an unbound engine, a DEVICE blob re-MACed under the data-seed k_mac, a PERSISTENT blob relabelled 0x03, a DEVICE blob relabelled 0x01/0x02,
  *      DEVICE-128 at 48 B and DEVICE-256 truncated;
  *   D5 gates: unprovisioned bind / new secret → NOT_PROVISIONED; argument errors; DEVICE export on
  *      an unbound engine and without EXPORT → USAGE; re-provisioning unbinds; NewDeviceSecret under
@@ -116,11 +116,17 @@ static int rejected(HDS_Engine *e, const uint8_t *blob, size_t len) {
 /* ---- the reference DEVICE blob (independent of the runtime) ------------------------------- */
 
 static void ref_kdev(const uint8_t d[DSEC], uint8_t k[16]) {
-    kdf_hmac_sha256_ref(d, DSEC, (const uint8_t *)LABEL_MAC, sizeof LABEL_MAC - 1, NULL, 0, k, 16);
+    if (kdf_hmac_sha256_ref(d, DSEC, (const uint8_t *)LABEL_MAC, sizeof LABEL_MAC - 1, NULL, 0, k, 16) != 0) {
+        fail("reference KDF (k_dev)");
+        memset(k, 0, 16);
+    }
 }
 
 static void ref_pad(const uint8_t d[DSEC], const uint8_t nonce[NONCE], uint8_t *pad, size_t n) {
-    kdf_hmac_sha256_ref(d, DSEC, (const uint8_t *)LABEL_PAD, sizeof LABEL_PAD - 1, nonce, NONCE, pad, n);
+    if (kdf_hmac_sha256_ref(d, DSEC, (const uint8_t *)LABEL_PAD, sizeof LABEL_PAD - 1, nonce, NONCE, pad, n) != 0) {
+        fail("reference KDF (pad)");
+        memset(pad, 0, n);
+    }
 }
 
 static void ref_cmac(const uint8_t d[DSEC], const uint8_t *msg, size_t len, uint8_t tag[16]) {
@@ -486,6 +492,20 @@ static void test_rejections(void) {
         b[14] = 0x02;
         total++;
         ok += rejected(eng_a[s], b, len);
+        /* scope 0x03 must never fall back to the data-seed MAC key: the DEVICE blob re-MACed under
+         * k_mac = Ê⁻¹(ê_mac) (what anyone holding E could compute) is rejected (wbc-attacker 5.5) */
+        {
+            uint8_t kmac[16];
+            aes_ref_ctx mc;
+            memcpy(b, dev, len);
+            maes_test_decode(&doms[s], doms[s].e_mac, 16, kmac);
+            aes_ref_init(&mc, kmac, 16);
+            cmac_ref_generate(&mc, b, len - 16, b + len - 16, 16);
+            memset(kmac, 0, sizeof kmac);
+            memset(&mc, 0, sizeof mc);
+            total++;
+            ok += rejected(eng_a[s], b, len);
+        }
         /* PERSISTENT relabelled 0x03 (48 B: impossible DEVICE length; 64 B: parsed as DEVICE-128) */
         memcpy(b, x->blob, x->len);
         b[14] = 0x03;
