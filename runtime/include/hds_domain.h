@@ -65,6 +65,16 @@ uint8_t hds_gf2_mul8(const uint8_t rows[8], uint8_t x);
  */
 int hds_domain_to_shares(const hds_domain *d, const uint8_t *e, size_t n, uint8_t *s0, uint8_t *s1);
 
+/*
+ * Re-randomized resting form (docs/harden.md §6 item 5): a slot holds h_j = ê_j ⊕ A·ρ_j =
+ * E(k_j ⊕ ρ_j) with ρ its own per-slot random bytes. h → shares: s1_j ← RNG r_j, then
+ * s0_j = A⁻¹·((h_j ⊕ c) ⊕ A·r_j) = k_j ⊕ ρ_j ⊕ r_j and s1_j = r_j ⊕ ρ_j, so s0 ⊕ s1 = k with neither ê
+ * nor k formed. Returns 0, or -1 on an RNG failure (s0 and s1 zeroed). Outputs must not overlap h, rho.
+ */
+int hds_domain_to_shares_rr(const hds_domain *d, const uint8_t *h, const uint8_t *rho, size_t n,
+                            uint8_t *s0, uint8_t *s1);
+/* ê ⊕ A·ρ (and back: the same map). For ê → h at slot fill and h → ê at export only. */
+void hds_domain_rr(const hds_domain *d, const uint8_t *in, const uint8_t *rho, size_t n, uint8_t *out);
 /* Shares → ê: ê_j = (A·s0_j ⊕ c) ⊕ A·s1_j. The shares are not combined first. */
 void hds_domain_from_shares(const hds_domain *d, const uint8_t *s0, const uint8_t *s1, size_t n,
                             uint8_t *e);

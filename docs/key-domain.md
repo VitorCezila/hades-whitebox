@@ -134,6 +134,9 @@ The reverse direction (shares → ê) is used by §8's unwrap:
 - **Hypotheses for Phase 4:** a single mask pair per invocation leaves second-order and collision
   attacks open. Table recomputation has a known leakage literature. Phase 4 is expected to break
   this, and Phase 5 hardens it.
+- **Phase 5 (5.6).** `harden.md` §6 replaces this per-block form with a per-round table, a per-byte
+  remask after SubBytes, shuffling and dummy rounds. The form above survives only in the test-only
+  control `hades_sealed_m52`.
 
 ## 6. Engine, handles, usage
 
@@ -352,7 +355,8 @@ expected to fall.
 ## 11. Not covered (explicit)
 
 - `SESSION` scope (Phase 3) and `DEVICE` / `bindToDevice` (Phase 5).
-- Per-process re-randomization of the resting ê in the slot (Phase 5).
+- Per-process re-randomization of the resting ê in the slot (Phase 5: per slot, `harden.md` §6
+  item 5).
 - Higher-order masking, shuffling and dummy rounds; anti-DFA redundancy; external encodings on
   root bytes 0..7 (the A half); and a wider-than-byte E (Phase 5).
 - Diversified result codes and symbol names (Phase 3).

@@ -262,6 +262,9 @@ The state byte `i` is row `i mod 4`, column `i div 4`. Shares `(s0, s1)` with `s
    `s0_i ⊕ s0_j` was unmasked. Now, for each byte, draw `u_i` and set
    `s0_i ← S'[(s0_i ⊕ m_in) ⊕ s1_i] ⊕ u_i` and `s1_i ← m_out ⊕ u_i`.
    - The XOR with `u_i` comes before any share-0 combination.
+   - **Rejection sampling** (Lemire 2019) is capped at 64 draws. A constant or failed (zeroed) RNG
+     would otherwise loop forever, which the zero-mask control hit. A real RNG reaches the cap with
+     probability ≤ (14/256)⁶⁴.
 3. **Shuffling** (Veyrat-Charvillon, Medwed, Kerckhof, Standaert 2012).
    - Each round draws a fresh permutation `π` of 0..15. It is Fisher–Yates with rejection sampling,
      so every draw is uniform.
@@ -279,9 +282,13 @@ The state byte `i` is row `i mod 4`, column `i div 4`. Shares `(s0, s1)` with `s
      - Run the round on `W`. MixColumns is always computed, then kept or dropped by
        `sel(last_t, preMC, postMC)`.
      - `R ← sel(σ_t, W, R)` and `Q ← sel(σ_t, Q, W)`.
-   - **Fixing `D`.** `D` is the largest value that keeps the per-block latency ≤ 2× the 5.2 core,
-     measured by `maes_bench` in CI, and it is recorded. If items 1 to 3 already exceed 2×, then
-     `D = 0` and the step reports it back instead of deciding silently.
+   - **Fixing `D`.** The first budget, ≤ 2× the 5.2 core per block, could not be met: items 2 and 3
+     alone, with no per-round tables and `D = 0`, already cost 2.24× (local Release, x86-64).
+     - On 2026-12-21 the user set the budget to **≤ 5×** and kept the full design: a table every
+       round and `D = 4` (4.6× locally).
+     - `maes_bench` measures it in the CI Release build, with the 5.2 core, the shipped core and a
+       sweep of `D` from 0 to 8. It fails if the compiled-in configuration exceeds 5×.
+     - The CI ratio is the recorded number.
 5. **Slot re-randomization** (`key-domain.md` §11). It runs per slot and is drawn at creation.
    - The slot stores `ρ` and `h_j = ê_j ⊕ A_{j mod 8}·ρ_j = E_{j mod 8}(k_j ⊕ ρ_j)`.
    - **Use.** Draw `r` and compute `x = h ⊕ c ⊕ A·r = A·(k ⊕ ρ ⊕ r)`. Then `s0 = A⁻¹·x` and

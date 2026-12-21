@@ -207,6 +207,35 @@ set_tests_properties(maes_leak_scan_detects_zero_mask PROPERTIES
   PASS_REGULAR_EXPRESSION "leak scan: [1-9][0-9]* hits \\(zero-mask RNG\\)"
   FAIL_REGULAR_EXPRESSION "AddressSanitizer|UndefinedBehaviorSanitizer|runtime error:|probe count mismatch")
 
+# Negative control (harden.md §6 item 2): the 5.2 core leaves all 16 bytes under one m_out after
+# SubBytes; the pairwise scan must trip at every "sub" probe.
+add_test(NAME maes_leak_scan_detects_v52_shared_mask COMMAND maes_leak_scan ${_domain_dir} --v52)
+set_tests_properties(maes_leak_scan_detects_v52_shared_mask PROPERTIES
+  PASS_REGULAR_EXPRESSION "v52 control: every sub probe shares a mask"
+  FAIL_REGULAR_EXPRESSION "AddressSanitizer|UndefinedBehaviorSanitizer|runtime error:|probe count mismatch")
+
+# Byte/column order and dummy positions are uniform (χ², p = 1e-6), every block has D dummies.
+add_executable(maes_shuffle_test test/maes_shuffle_test.c test/maes_support.c)
+target_link_libraries(maes_shuffle_test PRIVATE hades_runtime_testhooks hades_test_aes_ref)
+add_test(NAME maes_shuffle_test COMMAND maes_shuffle_test ${_domain_dir})
+set_tests_properties(maes_shuffle_test PROPERTIES
+  PASS_REGULAR_EXPRESSION "uniform: 3/3"
+  FAIL_REGULAR_EXPRESSION "AddressSanitizer|UndefinedBehaviorSanitizer|runtime error:|FAIL")
+# Negative control: every Fisher–Yates draw 0 (fixed order and dummy positions) must fail all three.
+add_test(NAME maes_shuffle_detects_bias COMMAND maes_shuffle_test ${_domain_dir} --bias)
+set_tests_properties(maes_shuffle_detects_bias PROPERTIES
+  PASS_REGULAR_EXPRESSION "bias detected: 3/3"
+  FAIL_REGULAR_EXPRESSION "AddressSanitizer|UndefinedBehaviorSanitizer|runtime error:")
+
+# Latency of the 5.2 core vs the shipped core and the D sweep (harden.md §6 "Fixing D"). Timing is
+# only meaningful without sanitizers, so the test is registered only in a non-sanitized build.
+add_executable(maes_bench test/maes_bench.c test/maes_support.c)
+target_link_libraries(maes_bench PRIVATE hades_runtime_testhooks hades_test_aes_ref)
+if(NOT HADES_RUNTIME_SANITIZE)
+  add_test(NAME maes_bench COMMAND maes_bench ${_domain_dir})
+  set_tests_properties(maes_bench PROPERTIES PASS_REGULAR_EXPRESSION "within budget")
+endif()
+
 # Negative control: proves the AESAVS-256 comparison CAN fail. A build-dir copy of ECBVarKey256 has
 # the COUNT=0 CIPHERTEXT flipped (e3.. -> f3..; it appears in both ENCRYPT and DECRYPT, and the
 # ENCRYPT divergence is the one required). The vendored files are never touched.
