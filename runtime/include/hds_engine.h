@@ -39,6 +39,7 @@ typedef uint32_t HDS_KeyRef;
 /* Algorithm byte of H / HDS1. */
 #define HDS_ALG_AES128 0x01u
 #define HDS_ALG_AES256 0x02u
+#define HDS_ALG_DOMAIN 0x10u /* H_dom of the Phase 5 domain envelope (docs/harden.md §3); never a key */
 
 #define HDS_MAX_KEYS 64
 
@@ -68,6 +69,22 @@ typedef uint32_t HDS_KeyRef;
  * NULL on failure. The self-check never changes the result.
  */
 HDS_API HDS_Result HDS_Engine_Init(HDS_Engine **engine);
+
+/*
+ * Provisions the domain (docs/harden.md §3, design.md §5). `env` is the backend's domain envelope
+ * `env_dom` (HDS_DOMAIN_ENVELOPE_LEN bytes), root-wrapped: the engine unwraps it through the
+ * white-box root into the domain encoding E and its HDS1 tag and MAC key, which no longer live in
+ * the `.so`. The app persists `env_dom` and calls this once at every start, after HDS_Engine_Init;
+ * re-provisioning replaces the domain.
+ *
+ * The delivered domain is re-entangled with the image's self-check (seal v2): a patched segment or
+ * a failing KAT silently yields a garbage E (nothing is reported), exactly as a bad input fails.
+ * Until an engine is provisioned, every key operation returns HDS_ERR_NOT_PROVISIONED.
+ *
+ * Returns HDS_OK; HDS_ERR_INVALID_BLOB (bad length, KW integrity failure, or a non-domain envelope:
+ * the engine stays unprovisioned); HDS_ERR_ARG (NULL). A tampered image still returns HDS_OK here.
+ */
+HDS_API HDS_Result HDS_Engine_Provision(HDS_Engine *engine, const uint8_t *env, size_t len);
 #endif
 
 /* Zeroizes every slot and E, then frees the engine. NULL is a no-op. */

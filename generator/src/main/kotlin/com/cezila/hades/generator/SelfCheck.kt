@@ -78,7 +78,7 @@ internal object SelfCheck {
     const val KAT_COUNT = 7
     const val D_INPUT_LEN = 216
     const val SEAL_LEN = DataDomain.FILE_LEN // 176
-    val SEAL_LABEL: ByteArray = "hades/seal/v1".toByteArray(Charsets.US_ASCII)
+    val SEAL_LABEL: ByteArray = "hades/seal/v2".toByteArray(Charsets.US_ASCII) // v2: W is a pure mask (harden.md §3)
 
     // ---- Published vectors (public; never secret) ----
     // KAT 1: FIPS 180-4 example "abc"; RFC 4231 test case 2.
@@ -175,7 +175,7 @@ internal object SelfCheck {
         for (k in 0 until 8) b[off + k] = ((x ushr (8 * k)) and 0xff).toByte()
     }
 
-    /** The seal mask: KDF(K_I = M ‖ D, "hades/seal/v1", ∅, 8·176) (android.md §5.3). */
+    /** The seal mask W = KDF(K_I = M ‖ D, "hades/seal/v2", ∅, 8·176) (android.md §5.3, harden.md §3). */
     fun sealMask(m: ByteArray, d: ByteArray): ByteArray {
         require(m.size == 32 && d.size == 32)
         val ki = m + d

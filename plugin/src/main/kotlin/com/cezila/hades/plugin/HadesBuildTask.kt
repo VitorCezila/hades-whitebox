@@ -2,6 +2,7 @@ package com.cezila.hades.plugin
 
 import com.cezila.hades.generator.CodeHeaders
 import com.cezila.hades.generator.EmbedEmitter
+import com.cezila.hades.generator.EnvDom
 import com.cezila.hades.generator.Sealer
 import org.gradle.api.DefaultTask
 import org.gradle.api.GradleException
@@ -75,6 +76,13 @@ abstract class HadesBuildTask : DefaultTask() {
 
     @get:OutputDirectory abstract val outputDir: DirectoryProperty
 
+    /**
+     * Generated assets dir. Under [exampleSecrets] it receives `env_dom.bin` (docs/harden.md §3) so
+     * the demo and the instrumented tests can [provision] without a backend; empty otherwise — a
+     * real app ships its own env_dom from the backend, never baked at build time (Model A rotation).
+     */
+    @get:OutputDirectory abstract val envDomDir: DirectoryProperty
+
     @get:Inject abstract val execOps: ExecOperations
 
     init {
@@ -102,6 +110,9 @@ abstract class HadesBuildTask : DefaultTask() {
         val out = outputDir.get().asFile
         out.deleteRecursively()
         out.mkdirs()
+        val envOut = envDomDir.get().asFile
+        envOut.deleteRecursively()
+        envOut.mkdirs()
 
         var key: ByteArray? = null
         var dataSeed: ByteArray? = null
@@ -115,6 +126,12 @@ abstract class HadesBuildTask : DefaultTask() {
                 codeSeedFile.isPresent -> read32(secretFile(codeSeedFile, "codeSeedFile"), "codeSeedFile")
                 release -> ByteArray(32).also { SecureRandom().nextBytes(it) }
                 else -> debugCodeSeed(File(work, "code_seed.bin"))
+            }
+
+            // Example builds (demo + instrumented tests) ship env_dom as an asset so the app can
+            // provision without a backend. A real app delivers its own; never baked here.
+            if (example) {
+                File(envOut, "env_dom.bin").writeBytes(EnvDom.envDom(key, dataSeed))
             }
 
             val src = File(work, "src")

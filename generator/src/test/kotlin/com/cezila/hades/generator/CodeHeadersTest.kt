@@ -101,7 +101,7 @@ class CodeHeadersTest {
         for (set in CodeHeaders.SETS) for (n in set.names) {
             assertEquals(n, 1, Regex("""(?m)^#define $n \(\(""").findAll(consts).count())
         }
-        assertTrue(consts.contains("#define HDS_RESULT_COUNT 8"))
+        assertTrue(consts.contains("#define HDS_RESULT_COUNT 9"))
         val names = CodeHeaders.scanSymbols(include)
         val syms = CodeHeaders.emitSymbols(CodeHeaders.drawSymbols(ExampleSeeds.EXAMPLE_SEED_1, names))
         for (n in names) assertEquals(n, 1, Regex("""(?m)^#define $n h_""").findAll(syms).count())

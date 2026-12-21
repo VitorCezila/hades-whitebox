@@ -31,6 +31,10 @@ extern "C" {
 #define HDS_DOMAIN_BODY_LEN (HDS_DOMAIN_E_LEN + HDS_DOMAIN_TAG_LEN + HDS_DOMAIN_MAC_KEY_LEN) /* 160 */
 #define HDS_DOMAIN_FILE_LEN (HDS_DOMAIN_HEADER_LEN + HDS_DOMAIN_BODY_LEN) /* 176, HDSE v2 */
 
+/* Phase 5 domain envelope (docs/harden.md §3): KW over the root of H_dom(8) ‖ Ê⁻¹(HDSE)(176), i.e.
+ * 23 plaintext semiblocks + the KW IV semiblock. 8 + HDS_DOMAIN_FILE_LEN bytes of unwrap output. */
+#define HDS_DOMAIN_ENVELOPE_LEN (8u + 8u + HDS_DOMAIN_FILE_LEN) /* 192 */
+
 /* Row r of a matrix is a byte; y = M·x means bit r of y = parity(row_r & x) (chow-math §2). */
 typedef struct {
     uint8_t a[HDS_DOMAIN_POSITIONS][8];

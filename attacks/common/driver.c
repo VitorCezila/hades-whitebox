@@ -6,11 +6,14 @@
  * diversified, hds_symbols.h) name. Nothing internal is linked in. It reads commands from stdin
  * (or a file), one per line, so a tracer can wrap the whole process.
  *
- * usage: hades_driver <library.so> [--script FILE] [--test-rng zero]
+ * usage: hades_driver <library.so> [--script FILE] [--test-rng zero] [--env-dom FILE]
  *
  *   --test-rng zero   ATTACK CONTROL ONLY: before init, install an all-zero RNG stream through
  *                     hds_test_set_rng. Only the never-shipped hooks library exports it; with any
  *                     other library the driver refuses to start.
+ *   --env-dom FILE    the backend's domain envelope (docs/harden.md §3). The library is
+ *                     unprovisioned until HDS_Engine_Provision runs over it; without this every
+ *                     key operation returns NOT_PROVISIONED (which lets a script probe the gate).
  *
  * Commands (hex is lower or upper case; "-" is an empty field):
  *   unwrap  <blob>                     Model A envelope       -> ok k<n> | err <CODE>
@@ -43,6 +46,7 @@ typedef int (*rng_fn)(void *, uint8_t *, size_t);
 static struct {
     void *h;
     HDS_Result (*init)(HDS_Engine **);
+    HDS_Result (*provision)(HDS_Engine *, const uint8_t *, size_t);
     void (*free_engine)(HDS_Engine *);
     HDS_Result (*unwrap)(HDS_Engine *, const uint8_t *, size_t, HDS_KeyRef *);
     HDS_Result (*import)(HDS_Engine *, const uint8_t *, size_t, HDS_KeyRef *);
@@ -73,6 +77,7 @@ static const char *code_name(HDS_Result r) {
     if (r == HDS_ERR_TABLE_FULL) return "TABLE_FULL";
     if (r == HDS_ERR_INTERNAL) return "INTERNAL";
     if (r == HDS_ERR_AUTH) return "AUTH";
+    if (r == HDS_ERR_NOT_PROVISIONED) return "NOT_PROVISIONED";
     return NULL;
 }
 
@@ -239,9 +244,29 @@ done:
     fflush(stdout);
 }
 
+/* Reads the whole file at path into a malloc'd buffer; *len receives its length. NULL on failure. */
+static uint8_t *read_all(const char *path, size_t *len) {
+    FILE *f = fopen(path, "rb");
+    uint8_t *b;
+    long n;
+    if (f == NULL || fseek(f, 0, SEEK_END) != 0 || (n = ftell(f)) < 0 || fseek(f, 0, SEEK_SET) != 0) {
+        if (f != NULL) fclose(f);
+        return NULL;
+    }
+    b = (uint8_t *)malloc((size_t)n > 0 ? (size_t)n : 1);
+    if (b == NULL || (n > 0 && fread(b, 1, (size_t)n, f) != (size_t)n)) {
+        free(b);
+        fclose(f);
+        return NULL;
+    }
+    fclose(f);
+    *len = (size_t)n;
+    return b;
+}
+
 int main(int argc, char **argv) {
     FILE *in = stdin;
-    const char *lib = NULL, *script = NULL;
+    const char *lib = NULL, *script = NULL, *env_dom = NULL;
     int zero = 0, i;
     char *line = NULL;
     size_t cap = 0;
@@ -250,6 +275,8 @@ int main(int argc, char **argv) {
     for (i = 1; i < argc; i++) {
         if (strcmp(argv[i], "--script") == 0 && i + 1 < argc) {
             script = argv[++i];
+        } else if (strcmp(argv[i], "--env-dom") == 0 && i + 1 < argc) {
+            env_dom = argv[++i];
         } else if (strcmp(argv[i], "--test-rng") == 0 && i + 1 < argc && strcmp(argv[i + 1], "zero") == 0) {
             zero = 1;
             i++;
@@ -261,7 +288,7 @@ int main(int argc, char **argv) {
         }
     }
     if (lib == NULL) {
-        fprintf(stderr, "usage: hades_driver <library.so> [--script FILE] [--test-rng zero]\n");
+        fprintf(stderr, "usage: hades_driver <library.so> [--script FILE] [--test-rng zero] [--env-dom FILE]\n");
         return 2;
     }
     api.h = dlopen(lib, RTLD_NOW | RTLD_LOCAL);
@@ -269,7 +296,8 @@ int main(int argc, char **argv) {
         fprintf(stderr, "hades_driver: cannot load %s: %s\n", lib, dlerror());
         return 2;
     }
-    if (BIND(init, SYM(HDS_Engine_Init)) || BIND(free_engine, SYM(HDS_Engine_Free)) ||
+    if (BIND(init, SYM(HDS_Engine_Init)) || BIND(provision, SYM(HDS_Engine_Provision)) ||
+        BIND(free_engine, SYM(HDS_Engine_Free)) ||
         BIND(unwrap, SYM(HDS_Key_Unwrap)) || BIND(import, SYM(HDS_Key_Import)) ||
         BIND(encrypt, SYM(HDS_Cipher_Encrypt)) || BIND(decrypt, SYM(HDS_Cipher_Decrypt)) ||
         BIND(release, SYM(HDS_Key_Release)))
@@ -292,6 +320,21 @@ int main(int argc, char **argv) {
     if (api.init(&e) != HDS_OK || e == NULL) {
         fprintf(stderr, "hades_driver: init failed\n");
         return 2;
+    }
+    if (env_dom != NULL) {
+        size_t n = 0;
+        uint8_t *env = read_all(env_dom, &n);
+        HDS_Result r;
+        if (env == NULL) {
+            fprintf(stderr, "hades_driver: cannot read %s\n", env_dom);
+            return 2;
+        }
+        r = api.provision(e, env, n);
+        free(env);
+        if (r != HDS_OK) {
+            fprintf(stderr, "hades_driver: provision failed (%d)\n", (int)r);
+            return 2;
+        }
     }
     while (getline(&line, &cap, in) != -1) run(e, line);
     free(line);

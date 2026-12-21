@@ -1,9 +1,13 @@
 # Runs the target driver on one library with the harness script, then the checker on its output.
 # cmake -DDRIVER= -DCHECKER= -DLIB= -DSCRIPT= -DEXPECT= -DOUT= -DMODE=check|check-silent
-#       [-DZERO_RNG=ON] [-DCORRUPT=ON] -P run_driver.cmake
+#       [-DZERO_RNG=ON] [-DCORRUPT=ON] [-DENV_DOM=<env_dom.bin>] -P run_driver.cmake
 set(_args ${LIB} --script ${SCRIPT})
 if(ZERO_RNG)
   list(APPEND _args --test-rng zero)
+endif()
+if(ENV_DOM)
+  # Phase 5: the library is unprovisioned at load; provision the domain over the root first.
+  list(APPEND _args --env-dom ${ENV_DOM})
 endif()
 execute_process(COMMAND ${DRIVER} ${_args} OUTPUT_FILE ${OUT} ERROR_VARIABLE _err RESULT_VARIABLE _rc)
 if(_err)

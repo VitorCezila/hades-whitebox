@@ -2,8 +2,8 @@
 
 _Status: Phase 4 complete. Steps 4.3 (BGE), 4.4 (DCA, DFA) on the root, 4.5 (DCA on the masked
 working-key core), 4.6 (E rebuild + re-seal, T3) and 4.7 (HDS1 forgery oracle, T4) measured.
-Phase 5 in progress: 5.3 (root external encoding G on the A half) measured in §5. Rewritten per
-release, not appended (`docs/attacks.md` §5)._
+Phase 5 in progress: 5.3 (root external encoding G on the A half) and 5.4 (domain off the image)
+measured in §5. Rewritten per release, not appended (`docs/attacks.md` §5)._
 
 This report gives the measured cost of each attack on each layer of Hades. **It makes no security
 claim.** A recovered key is a measured break. A key that isn't recovered is a measured cost ("not
@@ -198,3 +198,44 @@ Honesty note on the metric: `attacks/root/bge.py` emits an affine-key *candidate
 position whether or not it is correct (the `tables_only_bytes` diagnostic, and on v3 it is still 8);
 only a full 16/16 verified by `hds_keycheck` is a break. The candidate count is **not** a recovery.
 The §2 BGE/DCA rows and the comment wording were corrected accordingly.
+
+### 5.4 Domain off the image (seal v2 + `provision`)
+
+The step removes the domain encoding `E` (the sealed `HDSE`) from the `.so`. The sealer now writes
+`W = KDF(M_exp ‖ D_exp, "hades/seal/v2")` — a **pure mask**, with no `HDSE` XOR'd into the image.
+The engine is **unprovisioned** at load; the backend delivers `env_dom` (192 B, `AES-KW` of
+`H_dom ‖ Ê⁻¹(HDSE)` under the root, R-halves pre-encoded), and `HDS_Engine_Provision` unwraps it
+through the white-box root and sets `HDSE_used = HDSE_delivered ⊕ W ⊕ KDF(M ‖ D)`. On an untouched
+image `M = M_exp, D = D_exp`, so the two `KDF` terms cancel and `HDSE_used` is the backend's HDSE; a
+patched image binds a pseudorandom `E` and fails every operation like a bad input (silent).
+
+The "before" is the seal-v1 result in §2 (4.6): `E` rebuilt offline from the untouched `.so` in
+≈74 s → `root_c1` KEY MATCH. The "after" is the shipped seal-v2 `.so`, attacked by the **same**
+`attacks/domain/seal.py` re-pointed to the published v2 label (`wbc-attacker`, CI run 50805959641).
+
+| Attack (offline, from the untouched `.so`) | Before (seal v1, root v3) | After (seal v2) | Cost |
+| --- | --- | --- | --- |
+| E rebuild via the HDSE-magic oracle | **recovered**: `HDSE = W ⊕ KDF(M‖D)`, decodes a fixture ê → `root_c1` KEY MATCH | **not recovered**: `W ⊕ KDF(M‖D) = 0`, no `HDSE` anywhere in the file | ≈74 s → recovered | **offline_cpu_s 186.15, 0 hits** (budget 300), no key |
+| re-seal after a code patch | passes KATs (`W' = HDSE ⊕ KDF(M'‖D)`) | still possible (the mask is public-derivable), but yields **no key** — `E` is not in the file to re-embed | — |
+
+(The "Cost" column carries both numbers for the E-rebuild row: before ≈74 s to recovery, after 186.15 s exhausting the grid with no hit.)
+
+Why it holds: the HDSE-magic oracle slides `(k_sc, y)` windows over the read-only data and accepts
+one only when the 176-byte writable window XORs to a well-formed `HDSE` (`"HDSE"` + version 2 + a
+valid `E`). With `W` a pure mask that window is all-zero on the untouched file, so no candidate is
+ever accepted: `E` has genuinely left the image. `wbc-attacker` confirmed this by independent static
+analysis of the shipped `.so`: the **only** `"HDSE"` ASCII occurrence is in the R-X code segment,
+immediately followed by `0f 85` (an x86-64 `jne`) with a garbage version/length — an opcode
+coincidence, not a domain structure; and the 176-byte seal slot (RW- segment) is 176/176 random
+bytes in the sealed image versus a 32-byte marker + zero padding in the pre-seal image, i.e. a pure
+mask with nothing under it. What a static analyst can still do is read the loader and recompute the
+mask, but there is no `HDSE` to unmask. `E` now exists only after `provision`, reconstructed at
+runtime from `env_dom` + the root.
+
+Honest limits (`docs/harden.md` §3), unchanged by this step and **not** a strength claim: `env_dom`
+is identical for every install and is public (anyone who installs the app can fetch it), and a
+debugger that reads the engine heap after `provision` still recovers `E`. Making `E` cost an
+attacker the device needs material outside the image — `bindToDevice` (5.5). The authoritative
+before/after is the `wbc-attacker` run recorded here (CI run 50805959641); the
+`domain_seal_rebuild_target` test, formerly
+a gate, is now a recorded non-gating observation that `E` is no longer in the file.

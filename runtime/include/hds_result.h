@@ -34,12 +34,13 @@ typedef uint32_t HDS_Result;
 #define HDS_ERR_TABLE_FULL   ((HDS_Result)0x28CCF808u) /* no free key slot */
 #define HDS_ERR_INTERNAL     ((HDS_Result)0x14CEE695u) /* RNG failure, bad root/domain at init */
 #define HDS_ERR_AUTH         ((HDS_Result)0x9F1D9C0Du) /* GCM tag mismatch; output zeroed */
+#define HDS_ERR_NOT_PROVISIONED ((HDS_Result)0xEDB49837u) /* engine has no domain yet (Phase 5 provision) */
 
 /* Every constant above, per set, for the Hamming-distance test. */
 #define HDS_RESULT_ALL                                                                  \
     {HDS_OK, HDS_ERR_INVALID_BLOB, HDS_ERR_USAGE, HDS_ERR_BAD_HANDLE, HDS_ERR_ARG,      \
-     HDS_ERR_TABLE_FULL, HDS_ERR_INTERNAL, HDS_ERR_AUTH}
-#define HDS_RESULT_COUNT 8
+     HDS_ERR_TABLE_FULL, HDS_ERR_INTERNAL, HDS_ERR_AUTH, HDS_ERR_NOT_PROVISIONED}
+#define HDS_RESULT_COUNT 9
 
 /* Mode constant: compared exactly (HDS_CipherParams.mode). */
 #define HDS_MODE_AES_GCM ((uint32_t)0x5B3C91E6u)

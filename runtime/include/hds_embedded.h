@@ -11,11 +11,14 @@
  *   hds_emb_kat_e           ê_st (under E_st, never the app's E) of the published KAT keys (.rodata)
  *   hds_emb_root_kat_in     y, the input of the root KAT (.rodata)
  *   hds_emb_k_sc            k_sc, the HMAC key of M (.rodata, so M covers it)
- *   hds_emb_seal            W = HDSE ⊕ KDF(M_exp ‖ D_exp, …), WRITABLE (.data): the sealer
- *                           overwrites the compiled-in marker after linking. Not covered by M.
+ *   hds_emb_seal            W = KDF(M_exp ‖ D_exp, "hades/seal/v2", ∅, 8·176), a pure mask with NO
+ *                           HDSE (docs/harden.md §3), WRITABLE (.data): the sealer overwrites the
+ *                           compiled-in marker after linking. Not covered by M. HDS_Engine_Provision
+ *                           uses it to unmask the backend-delivered HDSE, entangled with M ‖ D.
  *
- * The clear HDSE is never stored. No security claim (android.md §5.4): k_sc is in the image, so M
- * is a keyed hash anyone holding the library can recompute.
+ * HDSE is no longer in the image at all (Phase 5): the backend delivers it as env_dom. No security
+ * claim (android.md §5.4): k_sc is in the image, so M is a keyed hash anyone holding the library can
+ * recompute; W leaks nothing about HDSE.
  */
 #ifndef HADES_HDS_EMBEDDED_H
 #define HADES_HDS_EMBEDDED_H

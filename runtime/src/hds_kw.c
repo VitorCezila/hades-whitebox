@@ -12,6 +12,13 @@
  * (docs/harden.md §2). G is linear, so Â ^ L·t = G(A ^ t): the A half is held only as Â = G(A), and
  * the clear A (like the clear R, held only as Ê(R)) is never formed here. Equivalent to SP 800-38F
  * §6.2 (W⁻¹ followed by the ICV1 check of KW-AD).
+ *
+ * Two R-seedings share this one loop (docs/harden.md §3):
+ *   r_pre_encoded = 0 (Model A, hds_kw_unwrap): `in` is standard RFC 3394 ciphertext, so the glue
+ *     applies E to each R-half, Ê(R[i]) = Ê(C[i]); `dom` is required.
+ *   r_pre_encoded = 1 (provision, hds_kw_unwrap_preenc): the backend already delivered the R-halves
+ *     as Ê(C[i]) (it holds E, which has left the image), so the glue copies them as they are and
+ *     needs no `dom`. The A-half, the loop and the ICV are identical either way.
  */
 #include "hds_kw.h"
 
@@ -26,8 +33,8 @@ static void wipe(void *p, size_t n) {
     while (n--) *v++ = 0;
 }
 
-int hds_kw_unwrap(const hds_root *root, const hds_domain *dom, const uint8_t *in, size_t in_len,
-                  uint8_t *out) {
+static int kw_unwrap_core(const hds_root *root, const hds_domain *dom, const uint8_t *in,
+                          size_t in_len, uint8_t *out, int r_pre_encoded) {
     uint8_t a[8], b[16], tb[8], lt[8], ga6[8];
     static const uint8_t A6[8] = {0xa6, 0xa6, 0xa6, 0xa6, 0xa6, 0xa6, 0xa6, 0xa6};
     uint8_t diff = 0;
@@ -35,17 +42,23 @@ int hds_kw_unwrap(const hds_root *root, const hds_domain *dom, const uint8_t *in
     size_t q;
     int j, k;
 
-    if (root == NULL || dom == NULL || in == NULL || out == NULL || in_len % 8 != 0 || in_len < 24) {
+    if (root == NULL || in == NULL || out == NULL || in_len % 8 != 0 || in_len < 24) {
         return -1;
     }
+    if (!r_pre_encoded && dom == NULL) return -1;
     n = (uint64_t)(in_len / 8 - 1);
     if (n > KW_MAX_SEMIBLOCKS) return -1;
 
     /* 1) Initialize: Â = G(C[0]); Ê(R[i]) = Ê(C[i]) lives at out + 8(i-1). Byte q of the key data is
-     *    at position q mod 8 of its semiblock, i.e. root byte 8 + (q mod 8). */
+     *    at position q mod 8 of its semiblock, i.e. root byte 8 + (q mod 8). With r_pre_encoded the
+     *    R-halves of `in` already carry Ê, so they are copied without applying E. */
     hds_root_apply_g(root, in, a);
-    for (q = 0; q < in_len - 8; q++) {
-        out[q] = (uint8_t)(hds_gf2_mul8(dom->a[q % 8u], in[8 + q]) ^ dom->c[q % 8u]);
+    if (r_pre_encoded) {
+        memcpy(out, in + 8, in_len - 8);
+    } else {
+        for (q = 0; q < in_len - 8; q++) {
+            out[q] = (uint8_t)(hds_gf2_mul8(dom->a[q % 8u], in[8 + q]) ^ dom->c[q % 8u]);
+        }
     }
 
     /* 2) Compute intermediate values; A stays under G and R under Ê throughout. */
@@ -78,4 +91,13 @@ int hds_kw_unwrap(const hds_root *root, const hds_domain *dom, const uint8_t *in
         return -1;
     }
     return 0;
+}
+
+int hds_kw_unwrap(const hds_root *root, const hds_domain *dom, const uint8_t *in, size_t in_len,
+                  uint8_t *out) {
+    return kw_unwrap_core(root, dom, in, in_len, out, 0);
+}
+
+int hds_kw_unwrap_preenc(const hds_root *root, const uint8_t *in, size_t in_len, uint8_t *out) {
+    return kw_unwrap_core(root, NULL, in, in_len, out, 1);
 }

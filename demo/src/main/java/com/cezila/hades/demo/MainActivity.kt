@@ -26,7 +26,11 @@ class MainActivity : ComponentActivity() {
         // One small payload: decrypted on the main thread, by the thread that owns the instance.
         val result = try {
             val payload = DemoPayload.fromAssets(assets)
-            Hades.init(this).use { h -> "Decrypted:\n\n" + String(payload.open(h), Charsets.UTF_8) }
+            val envDom = assets.open("env_dom.bin").use { it.readBytes() }
+            Hades.init(this).use { h ->
+                h.provision(envDom) // bind the protected domain over the root (docs/harden.md §3)
+                "Decrypted:\n\n" + String(payload.open(h), Charsets.UTF_8)
+            }
         } catch (e: AEADBadTagException) {
             "The payload failed GCM authentication."
         } catch (e: HadesException) {

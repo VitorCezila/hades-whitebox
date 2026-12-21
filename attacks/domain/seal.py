@@ -25,7 +25,11 @@ Two checked results (never self-reported):
         KDF  = SP 800-108r1 4.1 counter mode, HMAC-SHA-256 PRF, 32-bit counter before
                the fixed input, L in bits after (format pinned against the public
                generator KDF fixtures, kdf/manifest.txt: label||0x00||context||[L]_32).
-        HDSE = W (176 B, in a writable segment) XOR KDF(M||D, "hades/seal/v1", -, 8*176).
+        HDSE = W (176 B, in a writable segment) XOR KDF(M||D, SEAL_LABEL, -, 8*176).
+               On seal v2 (the shipped target) W is a PURE mask = KDF(M_exp||D_exp,
+               SEAL_LABEL), so on the untouched image M=M_exp, D=D_exp and this XOR is
+               all-zero: there is no HDSE in the file and the magic oracle below finds
+               none (E has left the image, docs/harden.md 3).
 
       k_sc (-> M) and y (-> out_7 -> D) are the only unknowns feeding the keystream, so
       they are located JOINTLY by the HDSE-magic oracle: for each (k_sc, y) window over
@@ -85,7 +89,10 @@ OUT5 = _H("070a16b46b4d4144f79bdd9dd04a287c")                                   
 OUT6 = _H("93fe7d9e9bfd10348a5606e5cafa7354") + _H("0032a1dc85f1c9786925a2e71d8272dd")  # GCM enc Count=0
 PUB_KAT = OUT1 + OUT2 + OUT3 + OUT4 + OUT5 + OUT6  # 200 B; + out_7 (16 B) = 216
 
-SEAL_LABEL = b"hades/seal/v1"
+SEAL_LABEL = b"hades/seal/v2"  # Phase 5 (docs/android.md 5.3, docs/harden.md 3): W is now a PURE
+                               # mask KDF(M_exp||D_exp, ...), no HDSE XOR'd in, so on the untouched
+                               # file W XOR KDF(M||D) == 0 and no HDSE magic appears: E has left the
+                               # image. The joint HDSE-magic search below therefore fails by design.
 SEAL_LEN = 176            # HDSE v2 file = 16 B header + 160 B body; L = 8*176
 HDSE_MAGIC = b"HDSE"
 PF_W, PF_X = 0x2, 0x1

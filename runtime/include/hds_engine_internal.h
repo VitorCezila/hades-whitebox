@@ -68,6 +68,25 @@ HDS_Result hds_engine_init_bound(HDS_Engine **engine, const hds_root *root, cons
 HDS_Result hds_engine_acquire(HDS_Engine *engine, HDS_KeyRef ref, uint32_t required,
                               const hds_slot **slot);
 
+/*
+ * Phase 5 (docs/harden.md §3): unwraps the domain envelope `env` (HDS_DOMAIN_ENVELOPE_LEN bytes)
+ * through the engine's root with the pre-encoded-R seeding, folds the H_dom header check and the
+ * delivered HDSE magic/version into one decision, and on success writes the clear 176-byte HDSE
+ * file to `hdse_delivered` (NOT yet the seal-v2 unmask; the embedded init does that). Does not touch
+ * the engine's domain or its provisioned flag. Returns HDS_OK, HDS_ERR_INVALID_BLOB or HDS_ERR_ARG.
+ * Used by HDS_Engine_Provision (sealed) and by the host provision tests.
+ */
+HDS_Result hds_engine_unwrap_domain(HDS_Engine *engine, const uint8_t *env, size_t len,
+                                    uint8_t hdse_delivered[HDS_DOMAIN_FILE_LEN]);
+
+/* The sealed creation path (docs/android.md §4): bind `root`, no domain, unprovisioned. The root
+ * must outlive the engine. Returns HDS_OK, HDS_ERR_ARG or HDS_ERR_INTERNAL (allocation). */
+HDS_Result hds_engine_init_unprovisioned(HDS_Engine **engine, const hds_root *root);
+
+/* Copies `dom` into the engine and marks it provisioned (the sealed init, after the seal-v2 unmask;
+ * the host explicit init is provisioned at creation). Returns HDS_OK or HDS_ERR_ARG. */
+HDS_Result hds_engine_set_provisioned(HDS_Engine *engine, const hds_domain *dom);
+
 #ifdef HADES_TEST_HOOKS
 /* Copies the slot of a valid ref (ê, alg, usage, key_len). Returns HDS_OK or HDS_ERR_BAD_HANDLE. */
 HDS_Result hds_test_slot_peek(HDS_Engine *engine, HDS_KeyRef ref, hds_slot *out);

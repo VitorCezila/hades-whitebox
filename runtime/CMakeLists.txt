@@ -76,9 +76,10 @@ if(NOT HADES_TEST_BLOB_DIR OR NOT EXISTS "${HADES_TEST_BLOB_DIR}/c1_stageC_seed1
    OR NOT EXISTS "${HADES_TEST_BLOB_DIR}/domain/d1_v1.hdse"
    OR NOT EXISTS "${HADES_TEST_BLOB_DIR}/hds1/manifest.txt"
    OR NOT EXISTS "${HADES_TEST_BLOB_DIR}/hds1/malformed.txt"
-   OR NOT EXISTS "${HADES_TEST_BLOB_DIR}/kdf/manifest.txt")
+   OR NOT EXISTS "${HADES_TEST_BLOB_DIR}/kdf/manifest.txt"
+   OR NOT EXISTS "${HADES_TEST_BLOB_DIR}/sealed/env_dom.bin")
   message(FATAL_ERROR "HADES_TEST_BLOB_DIR must point at the output of "
-                      "'./gradlew :generator:exportTestBlobs' (missing c1_stageC_seed1.c, c1_v1_stageC_seed1.hdsr, diff/, kw/, domain/, hds1/ or kdf/ files)")
+                      "'./gradlew :generator:exportTestBlobs' (missing c1_stageC_seed1.c, c1_v1_stageC_seed1.hdsr, diff/, kw/, domain/, hds1/, kdf/ or sealed/env_dom.bin files)")
 endif()
 
 # Reference AES oracle, TEST-ONLY: it takes raw keys and is not constant-time. It must never be
