@@ -31,8 +31,8 @@
 /* χ² critical values, upper tail p = 1e-6 (regularized incomplete gamma, bisection). */
 #define CRIT_DF225 340.6
 #define CRIT_DF9 44.8
-#define CRIT_DF13 52.7 /* AES-128: T = 14 */
-#define CRIT_DF17 60.1 /* AES-256: T = 18 */
+#define CRIT_DF17_128 60.1 /* AES-128: T = 18 (D = 8) */
+#define CRIT_DF21 67.1 /* AES-256: T = 22 (D = 8) */
 
 static unsigned long perm_cnt[16][16], col_cnt[4][4], dummy_cnt[2][HDS_MAES_MAX_SLOTS];
 static unsigned long blocks[2], slot_probes, bad_dummy_count;
@@ -135,19 +135,19 @@ int main(int argc, char **argv) {
     printf("byte order chi2 = %.1f (df 225, crit %.1f)\n", x_perm, CRIT_DF225);
     printf("column order chi2 = %.1f (df 9, crit %.1f)\n", x_col, CRIT_DF9);
     printf("dummy position chi2 = %.1f (AES-128, df %d, crit %.1f), %.1f (AES-256, df %d, crit %.1f)\n",
-           x_dum[0], 9 + d, CRIT_DF13, x_dum[1], 13 + d, CRIT_DF17);
+           x_dum[0], 9 + d, CRIT_DF17_128, x_dum[1], 13 + d, CRIT_DF21);
     printf("blocks with a wrong dummy count or selector: %lu\n", bad_dummy_count);
     if (slot_probes != total_slots || bad_dummy_count != 0) fail = 1;
-    over = (x_perm > CRIT_DF225) + (x_col > CRIT_DF9) + (d > 0 && x_dum[0] > CRIT_DF13 && x_dum[1] > CRIT_DF17);
+    over = (x_perm > CRIT_DF225) + (x_col > CRIT_DF9) + (d > 0 && x_dum[0] > CRIT_DF17_128 && x_dum[1] > CRIT_DF21);
     if (bias) {
         printf("bias detected: %d/3\n", over);
         return fail || over != 3;
     }
-    if (d != 4) {
-        printf("FAIL: the dummy-position critical values are for D = 4; recompute them for D = %d\n", d);
+    if (d != 8) {
+        printf("FAIL: the dummy-position critical values are for D = 8; recompute them for D = %d\n", d);
         return 1;
     }
-    if (over != 0 || x_dum[0] > CRIT_DF13 || x_dum[1] > CRIT_DF17) fail = 1;
+    if (over != 0 || x_dum[0] > CRIT_DF17_128 || x_dum[1] > CRIT_DF21) fail = 1;
     printf("%s\n", fail ? "FAIL" : "uniform: 3/3");
     return fail;
 }

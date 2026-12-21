@@ -285,7 +285,11 @@ The state byte `i` is row `i mod 4`, column `i div 4`. Shares `(s0, s1)` with `s
    - **Fixing `D`.** The first budget, ≤ 2× the 5.2 core per block, could not be met: items 2 and 3
      alone, with no per-round tables and `D = 0`, already cost 2.24× (local Release, x86-64).
      - On 2026-12-21 the user set the budget to **≤ 5×** and kept the full design: a table every
-       round and `D = 4` (4.6× locally).
+       round and the largest `D` that fits.
+     - CI Release on Linux (run 50902544097), AES-128 encrypt: `D = 4` costs 2.53× and `D = 8` costs
+       2.91×. So `D = 8`, the top of the sweep (`HDS_MAES_MAX_DUMMY`).
+     - The local mingw build reads higher (4.6× at `D = 4`), because its 5.2 core pays less for
+       the RNG.
      - `maes_bench` measures it in the CI Release build, with the 5.2 core, the shipped core and a
        sweep of `D` from 0 to 8. It fails if the compiled-in configuration exceeds 5×.
      - The CI ratio is the recorded number.

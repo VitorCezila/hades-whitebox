@@ -34,7 +34,7 @@
 #include "hds_rng.h"
 
 #ifndef HDS_MAES_DUMMY
-#define HDS_MAES_DUMMY 4
+#define HDS_MAES_DUMMY 8 /* the largest D within the 5x budget in CI (harden.md §6) */
 #endif
 #ifndef HDS_MAES_TABLE_PERIOD
 #define HDS_MAES_TABLE_PERIOD 1
