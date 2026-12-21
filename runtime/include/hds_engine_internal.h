@@ -106,6 +106,11 @@ void hds_test_disable_unwrap_integrity(int disable);
  * shipped library has no chosen-IV entry point. */
 /* Sets the GCM invocation counter of a valid ref (drives the 2³² cap test). HDS_OK or BAD_HANDLE. */
 HDS_Result hds_test_set_gcm_invocations(HDS_Engine *engine, HDS_KeyRef ref, uint64_t count);
+/* The engine's whole struct, as bytes (DEVICE leak scan, harden.md §11 row 5.5). */
+void hds_test_engine_bytes(const HDS_Engine *engine, const uint8_t **p, size_t *n);
+/* Negative control (harden.md §11 row 5.5): nonzero makes the DEVICE pad all-zero, so an exported
+ * DEVICE field equals ê (and import still round-trips). */
+void hds_test_device_skip_pad(int skip);
 /* Negative control (android.md §10 row 3.4): nonzero makes encrypt ignore the GCM invocation cap. */
 void hds_test_disable_gcm_cap(int disable);
 HDS_Result hds_test_cipher_encrypt_iv(HDS_Engine *engine, HDS_KeyRef ref,

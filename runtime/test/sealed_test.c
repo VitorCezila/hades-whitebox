@@ -63,6 +63,7 @@
 
 #include "aes_ref.h"
 #include "cmac_ref.h"
+#include "kdf_ref.h"
 #include "hds_domain.h"
 #include "hds_embedded.h"
 #include "hds_engine.h"
@@ -102,6 +103,8 @@ typedef struct {
     HDS_Result (*decrypt)(HDS_Engine *, HDS_KeyRef, const HDS_CipherParams *, const uint8_t *, size_t,
                           uint8_t *, size_t *);
     HDS_Result (*release)(HDS_Engine *, HDS_KeyRef);
+    HDS_Result (*bind_device)(HDS_Engine *, const uint8_t *, size_t);
+    HDS_Result (*new_device)(HDS_Engine *, uint8_t *, size_t);
     /* hooks library only */
     void (*corrupt_kat)(int);
     void (*override_md)(const uint8_t *);
@@ -125,6 +128,8 @@ static int lib_open(lib_api *a, const char *path, int hooks) {
     BIND(import, SYM(HDS_Key_Import));
     BIND(decrypt, SYM(HDS_Cipher_Decrypt));
     BIND(release, SYM(HDS_Key_Release));
+    BIND(bind_device, SYM(HDS_Engine_BindDevice));
+    BIND(new_device, SYM(HDS_Engine_NewDeviceSecret));
     if (hooks) {
         BIND(corrupt_kat, SYM(hds_test_selfcheck_corrupt_kat));
         BIND(override_md, SYM(hds_test_selfcheck_override));
@@ -250,6 +255,37 @@ static size_t make_hds1(const gcm_case *c, uint8_t out[64]) {
         printf("FATAL reference CMAC\n");
         exit(2);
     }
+    return body + 16;
+}
+
+/* DEVICE blob of data seed 1 under d_sec (docs/harden.md §4), built with the REFERENCE KDF + CMAC:
+ * HDS1 header (scope 0x03) ‖ nonce ‖ ê ⊕ KDF(d_sec, pad label, nonce) ‖ CMAC_{KDF(d_sec, mac label)}. */
+static size_t make_device(const gcm_case *c, const uint8_t d_sec[32], uint8_t nonce_byte, uint8_t out[80]) {
+    static const char lmac[] = "hades/device-mac/v1", lpad[] = "hades/device-pad/v1";
+    aes_ref_ctx mk;
+    uint8_t kdev[16], pad[32], e[32];
+    size_t i, body = 32 + c->key_len;
+    memcpy(out, "HDS1", 4);
+    memcpy(out + 4, d1.app_tag, 8);
+    out[12] = c->key_len == 16 ? HDS_ALG_AES128 : HDS_ALG_AES256;
+    out[13] = HDS_USAGE_DECRYPT;
+    out[14] = 0x03;
+    out[15] = 0x00;
+    memset(out + 16, nonce_byte, 16);
+    maes_test_encode(&d1, c->key, c->key_len, e);
+    if (kdf_hmac_sha256_ref(d_sec, 32, (const uint8_t *)lpad, sizeof lpad - 1, out + 16, 16, pad, c->key_len) != 0 ||
+        kdf_hmac_sha256_ref(d_sec, 32, (const uint8_t *)lmac, sizeof lmac - 1, NULL, 0, kdev, 16) != 0) {
+        printf("FATAL reference KDF\n");
+        exit(2);
+    }
+    for (i = 0; i < c->key_len; i++) out[32 + i] = (uint8_t)(e[i] ^ pad[i]);
+    if (aes_ref_init(&mk, kdev, 16) != 0 || cmac_ref_generate(&mk, out, body, out + body, 16) != 0) {
+        printf("FATAL reference CMAC\n");
+        exit(2);
+    }
+    memset(kdev, 0, sizeof kdev);
+    memset(pad, 0, sizeof pad);
+    memset(e, 0, sizeof e);
     return body + 16;
 }
 
@@ -593,6 +629,7 @@ static unsigned sweep(const char *label, const char *path, unsigned flips) {
 
 static void check_exports(const char *path) {
     static const char *const api[] = {SYM(HDS_Engine_Init), SYM(HDS_Engine_Provision),
+                                      SYM(HDS_Engine_BindDevice), SYM(HDS_Engine_NewDeviceSecret),
                                       SYM(HDS_Engine_Free), SYM(HDS_Key_Unwrap),
                                       SYM(HDS_Key_Wrap), SYM(HDS_Key_UnwrapWith), SYM(HDS_Key_Import),
                                       SYM(HDS_Key_Export), SYM(HDS_Key_Release),
@@ -822,18 +859,28 @@ int main(int argc, char **argv) {
 
     /* T3: shipped library, reference-made inputs. */
     {
-        unsigned ma_ok = 0, h1_ok = 0, fails = 0;
+        unsigned ma_ok = 0, h1_ok = 0, dev_ok = 0, fails = 0;
+        static const uint8_t DSEC_EXAMPLE[32] = { /* TEST-ONLY example device secret */
+            0x64, 0x65, 0x76, 0x69, 0x63, 0x65, 0x2d, 0x65, 0x78, 0x61, 0x6d, 0x70, 0x6c, 0x65, 0x2d, 0x31,
+            0x9a, 0x3c, 0x51, 0xe7, 0x08, 0xb4, 0x6d, 0x22, 0xf1, 0x5e, 0x93, 0x0c, 0x47, 0xa8, 0xd6, 0x3b};
+        int dev_new_ok = 0;
         if (sh.init(&e) != HDS_OK || e == NULL) {
             fail("T3: init");
         } else if (sh.provision(e, prov_env, prov_env_len) != HDS_OK) {
             fail("T3: provision with the env_dom fixture");
             sh.free_engine(e);
         } else {
+            if (sh.bind_device(e, DSEC_EXAMPLE, sizeof DSEC_EXAMPLE) != HDS_OK) fail("T3: bind device");
             for (i = 0; i < n_cases; i++) {
-                uint8_t env[48], blob[64];
+                uint8_t env[48], blob[64], dev[80];
                 size_t el = make_envelope(&cases[i], env), bl = make_hds1(&cases[i], blob);
+                size_t dl = make_device(&cases[i], DSEC_EXAMPLE, (uint8_t)i, dev);
                 HDS_KeyRef ref;
                 fails += (unsigned)cases[i].fail;
+                if (sh.import(e, dev, dl, &ref) == HDS_OK) {
+                    if (decrypts(&sh, e, ref, &cases[i])) dev_ok++;
+                    sh.release(e, ref);
+                }
                 if (sh.unwrap(e, env, el, &ref) == HDS_OK) {
                     if (decrypts(&sh, e, ref, &cases[i])) ma_ok++;
                     sh.release(e, ref);
@@ -843,12 +890,28 @@ int main(int argc, char **argv) {
                     sh.release(e, ref);
                 }
             }
+            /* A fresh secret from the library: a blob under it imports, one under the old does not. */
+            {
+                uint8_t fresh[32], dev[80];
+                size_t dl;
+                HDS_KeyRef ref = 0;
+                if (sh.new_device(e, fresh, sizeof fresh) == HDS_OK && memcmp(fresh, DSEC_EXAMPLE, 32) != 0) {
+                    dl = make_device(&cases[0], fresh, 0xA5, dev);
+                    if (sh.import(e, dev, dl, &ref) == HDS_OK && decrypts(&sh, e, ref, &cases[0])) dev_new_ok++;
+                    if (ref != 0) sh.release(e, ref);
+                    ref = 0;
+                    dl = make_device(&cases[0], DSEC_EXAMPLE, 0xA5, dev);
+                    if (sh.import(e, dev, dl, &ref) == HDS_ERR_INVALID_BLOB && ref == 0) dev_new_ok++;
+                    else if (ref != 0) sh.release(e, ref);
+                }
+                memset(fresh, 0, sizeof fresh);
+            }
             sh.free_engine(e);
         }
-        printf("T3 shipped library: Model A unwrap + GCM %u/%u, HDS1 import + GCM %u/%u "
-               "(gcmDecrypt128/256 IV96/Tag128, %u FAIL cases rejected with AUTH)\n",
-               ma_ok, n_cases, h1_ok, n_cases, fails);
-        if (ma_ok != n_cases || h1_ok != n_cases) fail("T3: round-trip");
+        printf("T3 shipped library: Model A unwrap + GCM %u/%u, HDS1 import + GCM %u/%u, DEVICE import + GCM %u/%u "
+               "(gcmDecrypt128/256 IV96/Tag128, %u FAIL cases rejected with AUTH); NewDeviceSecret rebinds %d/2\n",
+               ma_ok, n_cases, h1_ok, n_cases, dev_ok, n_cases, fails, dev_new_ok);
+        if (ma_ok != n_cases || h1_ok != n_cases || dev_ok != n_cases || dev_new_ok != 2) fail("T3: round-trip");
         if (classify(&sh, sweep_case, sweep_env, sweep_env_len, sweep_hds1, sweep_hds1_len) != WORKING) {
             fail("T3: the sweep's own case is not WORKING on the untampered library");
         }

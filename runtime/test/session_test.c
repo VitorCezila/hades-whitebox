@@ -294,7 +294,7 @@ static void test_cross_scope(void) {
             }
             /* Unknown scope bytes with a fully VALID tag and MAC, under either pair: all rejected. */
             for (combo = 0; combo < 2 * 6; combo++) {
-                static const uint8_t unknown[6] = {0x00, 0x03, 0x04, 0x42, 0x81, 0xFF};
+                static const uint8_t unknown[6] = {0x00, 0x05, 0x04, 0x42, 0x81, 0xFF}; /* 0x03 = DEVICE since 5.5 */
                 int sess = combo & 1;
                 size_t body = 16u + (size_t)kl, len = body + 16u;
                 uint8_t b[64];
