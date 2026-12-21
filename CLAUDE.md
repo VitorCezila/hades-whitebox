@@ -188,7 +188,10 @@ ctest --test-dir build/reference --output-on-failure
 # blocks, all 284 AESAVS DECRYPT); AES-KW unwrap over the root writing e^ (kw_test: RFC 3394 §4.1,
 # all 500 CAVP KW_AD_128, round-trip vs reference KW, all decoded by the test-only Ê⁻¹); masked AES-128/256
 # core over the domain encoding E (maes_kat_test: FIPS-197 C.1/C.3 + AESAVS 128/256 enc+dec under 3
-# example data seeds, 12,000-block differential; maes_rng_test; maes_leak_scan + zero-mask control);
+# example data seeds, 12,000-block differential; maes_rng_test; maes_leak_scan + zero-mask control, + the 5.6
+# pairwise shared-mask scan and its 5.2-core control; maes_shuffle_test: byte/column order + dummy positions χ²,
+# --bias control; maes_bench: 5.2 core vs shipped + D sweep, Release only, budget 5x; hds1_test T8 slot
+# re-randomization + --zero-rho control);
 # key engine + Model A HDS_Key_Unwrap (engine_test: H ‖ k envelope round-trip vs reference KW for
 # 102 keys x {128, 256}, INVALID_BLOB with no slot, refs, usage gate; result_codes_test: Hamming ≥ 12);
 # AES-GCM over a handle with masked GHASH (gcm_test: CAVP gcmEncryptExtIV/gcmDecrypt 128/256 at
@@ -270,11 +273,12 @@ ctest --test-dir build/runtime --output-on-failure --verbose
 # attack suite (security; docs/attacks.md, report in docs/attack-report.md). Linux only; CI job `attacks`.
 # The measured build is Release (no sanitizer), sealed, example secrets; the controls (stage A tables,
 # G-off root = the 5.3 "before", hooks lib with the zero-mask RNG, pre-seal image) are built only with
-# HADES_ATTACK_CONTROLS=ON.
+# HADES_ATTACK_CONTROLS=ON. The 5.6 "before" is hades_sealed_m52 (the 5.2 masked core + libc getrandom); the
+# LD_PRELOAD shim attacks/rng/zero_getrandom.c measures RNG neutralization (rng_preload_* tests).
 ./gradlew :generator:exportTestBlobs :generator:installDist
 cmake -S runtime -B build/runtime-rel -DCMAKE_BUILD_TYPE=Release -DHADES_ATTACK_CONTROLS=ON \
   -DHADES_TEST_BLOB_DIR=$PWD/generator/build/test-blobs -DHADES_GENERATOR=$PWD/generator/build/install/generator/bin/generator
-cmake --build build/runtime-rel --target hades_sealed hades_sealed_th hades_sealed_stagea hades_sealed_gid
+cmake --build build/runtime-rel --target hades_sealed hades_sealed_th hades_sealed_stagea hades_sealed_gid hades_sealed_m52
 cmake -S attacks -B build/attacks -DHADES_ATTACK_LIB_DIR=$PWD/build/runtime-rel/sealed \
   -DHADES_TEST_BLOB_DIR=$PWD/generator/build/test-blobs
 cmake --build build/attacks

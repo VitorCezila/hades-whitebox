@@ -5,7 +5,7 @@
 # no sanitizer, -fvisibility=hidden, -z text, stripped, sealed), with the attack controls on:
 #   cmake -S runtime -B build/runtime-rel -DCMAKE_BUILD_TYPE=Release -DHADES_ATTACK_CONTROLS=ON \
 #         -DHADES_TEST_BLOB_DIR=... -DHADES_GENERATOR=...
-#   cmake --build build/runtime-rel --target hades_sealed hades_sealed_th hades_sealed_stagea
+#   cmake --build build/runtime-rel --target hades_sealed hades_sealed_th hades_sealed_stagea hades_sealed_m52
 #   cmake -S attacks -B build/attacks -DHADES_ATTACK_LIB_DIR=$PWD/build/runtime-rel/sealed \
 #         -DHADES_TEST_BLOB_DIR=...
 #
@@ -13,6 +13,7 @@
 #   libhades_sealed_stagea.so   CONTROL: stage A tables (no internal encodings)
 #   libhades_sealed_th.so       CONTROL: test hooks, incl. hds_test_set_rng (zero-mask RNG)
 #   libhades_unsealed.so        CONTROL: the pre-seal image
+#   libhades_sealed_m52.so      CONTROL (optional, 5.6): the 5.2 masked core + libc getrandom
 # The controls are built only by the `attacks` CI job and never shipped.
 #
 # This directory holds harness plumbing only (driver, key check, report format). Attack code is
@@ -102,6 +103,31 @@ add_test(NAME driver_control_unsealed_silent COMMAND ${_run} -DLIB=${_lib}/libha
          -DOUT=${CMAKE_CURRENT_BINARY_DIR}/out_unsealed.txt -DMODE=check-silent -P ${CMAKE_CURRENT_SOURCE_DIR}/common/run_driver.cmake)
 set_tests_properties(driver_shipped driver_control_stagea driver_control_zero_rng PROPERTIES
   FIXTURES_REQUIRED harness_script PASS_REGULAR_EXPRESSION "HARNESS OK" FAIL_REGULAR_EXPRESSION "HARNESS FAILED")
+# 5.6 (docs/harden.md §6 "Metric"): the "before" control libhades_sealed_m52.so (the 5.2 masked
+# core + libc getrandom) must compute the same function. Registered when the control was built.
+add_library(zero_getrandom SHARED rng/zero_getrandom.c)
+if(EXISTS ${_lib}/libhades_sealed_m52.so)
+  add_test(NAME driver_control_m52 COMMAND ${_run} -DLIB=${_lib}/libhades_sealed_m52.so
+           -DOUT=${CMAKE_CURRENT_BINARY_DIR}/out_m52.txt -DMODE=check -P ${CMAKE_CURRENT_SOURCE_DIR}/common/run_driver.cmake)
+  set_tests_properties(driver_control_m52 PROPERTIES
+    FIXTURES_REQUIRED harness_script PASS_REGULAR_EXPRESSION "HARNESS OK" FAIL_REGULAR_EXPRESSION "HARNESS FAILED")
+  # RNG neutralization by LD_PRELOAD (harden.md §6 item 6). The control goes through libc
+  # getrandom, so the shim zeroes its randomness (negative control: calls intercepted > 0) and the
+  # output is still right; the shipped library reaches getrandom by an inline syscall, so the shim
+  # sees no call from it. Measurement plumbing; what an attacker does with a neutralized RNG is
+  # wbc-attacker's report.
+  add_test(NAME rng_preload_control_m52 COMMAND ${_run} -DLIB=${_lib}/libhades_sealed_m52.so
+           -DPRELOAD=$<TARGET_FILE:zero_getrandom>
+           -DOUT=${CMAKE_CURRENT_BINARY_DIR}/out_m52_preload.txt -DMODE=check -P ${CMAKE_CURRENT_SOURCE_DIR}/common/run_driver.cmake)
+  set_tests_properties(rng_preload_control_m52 PROPERTIES FIXTURES_REQUIRED harness_script
+    PASS_REGULAR_EXPRESSION "zero_getrandom: [1-9][0-9]* calls intercepted" FAIL_REGULAR_EXPRESSION "HARNESS FAILED")
+endif()
+add_test(NAME rng_preload_shipped COMMAND ${_run} -DLIB=${_lib}/libhades_sealed.so
+         -DPRELOAD=$<TARGET_FILE:zero_getrandom>
+         -DOUT=${CMAKE_CURRENT_BINARY_DIR}/out_shipped_preload.txt -DMODE=check -P ${CMAKE_CURRENT_SOURCE_DIR}/common/run_driver.cmake)
+set_tests_properties(rng_preload_shipped PROPERTIES FIXTURES_REQUIRED harness_script
+  PASS_REGULAR_EXPRESSION "zero_getrandom: 0 calls intercepted" FAIL_REGULAR_EXPRESSION "HARNESS FAILED")
+
 set_tests_properties(driver_control_unsealed_silent PROPERTIES
   FIXTURES_REQUIRED harness_script PASS_REGULAR_EXPRESSION "SILENT OK" FAIL_REGULAR_EXPRESSION "SILENT FAILED")
 
@@ -335,6 +361,22 @@ add_test(NAME masked_dca_target_ho COMMAND ${PYTHON3} ${_mdca}
 set_tests_properties(masked_dca_target_ho PROPERTIES LABELS needs_tools TIMEOUT ${_mdca_timeout}
   FIXTURES_REQUIRED masked_script
   PASS_REGULAR_EXPRESSION "\\[dca\\] candidate working key:")
+
+# 5.6 "before" (docs/harden.md §6 "Metric"): the same recorded DCA on libhades_sealed_m52.so (the
+# 5.2 masked core), same budget, so before and after come from one run.
+if(EXISTS ${_lib}/libhades_sealed_m52.so)
+  foreach(_o 1 2)
+    add_test(NAME masked_dca_m52_o${_o} COMMAND ${PYTHON3} ${_mdca}
+             --library ${_lib}/libhades_sealed_m52.so --order ${_o} ${_mdca_common}
+             --out ${CMAKE_CURRENT_BINARY_DIR}/reports/masked_dca_m52_o${_o}.json
+             --budget-cpu-s ${HADES_MDCA_CPU_S} --acq-budget-frac 1.0
+             --budget-traces ${HADES_MDCA_TARGET_TRACES} --cap-traces ${HADES_MDCA_TARGET_TRACES}
+             --decrypts-per-proc ${HADES_MDCA_PER_PROC})
+    set_tests_properties(masked_dca_m52_o${_o} PROPERTIES LABELS needs_tools TIMEOUT ${_mdca_timeout}
+      FIXTURES_REQUIRED masked_script
+      PASS_REGULAR_EXPRESSION "\\[dca\\] candidate working key:")
+  endforeach()
+endif()
 
 # 4.6 T3 E rebuild + re-seal (attacks/domain, wbc-attacker). docs/attacks.md §3, §7 row 4.6;
 # docs/android.md §5 (seal), docs/key-domain.md §3 (E). Same adversarial separation as 4.3-4.5:

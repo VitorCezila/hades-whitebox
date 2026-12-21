@@ -1,6 +1,7 @@
 # Runs the target driver on one library with the harness script, then the checker on its output.
 # cmake -DDRIVER= -DCHECKER= -DLIB= -DSCRIPT= -DEXPECT= -DOUT= -DMODE=check|check-silent
-#       [-DZERO_RNG=ON] [-DCORRUPT=ON] [-DWRONG_DSEC=ON] [-DENV_DOM=<env_dom.bin>] -P run_driver.cmake
+#       [-DZERO_RNG=ON] [-DCORRUPT=ON] [-DWRONG_DSEC=ON] [-DENV_DOM=<env_dom.bin>]
+#       [-DPRELOAD=<shim.so>] -P run_driver.cmake
 set(_script_used ${SCRIPT})
 if(WRONG_DSEC)
   # Negative control (5.5): bind a different device secret than the expectations name (first byte
@@ -18,7 +19,13 @@ if(ENV_DOM)
   # Phase 5: the library is unprovisioned at load; provision the domain over the root first.
   list(APPEND _args --env-dom ${ENV_DOM})
 endif()
-execute_process(COMMAND ${DRIVER} ${_args} OUTPUT_FILE ${OUT} ERROR_VARIABLE _err RESULT_VARIABLE _rc)
+if(PRELOAD)
+  # 5.6: run the driver with an LD_PRELOAD shim (attacks/rng/zero_getrandom.c).
+  execute_process(COMMAND ${CMAKE_COMMAND} -E env LD_PRELOAD=${PRELOAD} ${DRIVER} ${_args}
+                  OUTPUT_FILE ${OUT} ERROR_VARIABLE _err RESULT_VARIABLE _rc)
+else()
+  execute_process(COMMAND ${DRIVER} ${_args} OUTPUT_FILE ${OUT} ERROR_VARIABLE _err RESULT_VARIABLE _rc)
+endif()
 if(_err)
   message("driver stderr: ${_err}")
 endif()

@@ -767,6 +767,23 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
               --out $<TARGET_FILE:hades_sealed_gid>
       COMMENT "Hades: sealing libhades_sealed_gid.so (attack control)"
       VERBATIM)
+
+    # hades_sealed_m52 is hades_sealed with the 5.2 masked core (one mask pair per block, fixed
+    # order, no dummy rounds; HADES_MAES_CTL_V52) and libc getrandom (HADES_RNG_LIBC): the "before"
+    # of 5.6 (docs/harden.md §6 "Metric"). Same embedded data as the shipped library; never shipped.
+    add_library(hades_sealed_m52 SHARED ${_runtime_sources} src/hds_selfcheck.c src/hds_engine_embedded.c ${_emb_c})
+    add_dependencies(hades_sealed_m52 hades_embedded_data)
+    target_include_directories(hades_sealed_m52 PRIVATE include)
+    target_compile_definitions(hades_sealed_m52 PRIVATE HADES_EMBEDDED HADES_EXPORT_API HADES_MAES_CTL_V52 HADES_RNG_LIBC)
+    set_target_properties(hades_sealed_m52 PROPERTIES C_VISIBILITY_PRESET hidden POSITION_INDEPENDENT_CODE ON
+                                                      LIBRARY_OUTPUT_DIRECTORY ${_sealed_dir})
+    target_link_options(hades_sealed_m52 PRIVATE -Wl,-z,text -s)
+    target_link_libraries(hades_sealed_m52 PRIVATE Threads::Threads)
+    add_custom_command(TARGET hades_sealed_m52 POST_BUILD
+      COMMAND ${HADES_GENERATOR} seal ${_secret_args} --so $<TARGET_FILE:hades_sealed_m52>
+              --out $<TARGET_FILE:hades_sealed_m52>
+      COMMENT "Hades: sealing libhades_sealed_m52.so (attack control, 5.2 masked core)"
+      VERBATIM)
   endif()
 
   add_custom_command(TARGET hades_sealed POST_BUILD
