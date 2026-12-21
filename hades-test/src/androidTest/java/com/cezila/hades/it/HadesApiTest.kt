@@ -1,6 +1,7 @@
 package com.cezila.hades.it
 
 import android.content.Context
+import android.util.Log
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.cezila.hades.AesGcm
@@ -10,10 +11,13 @@ import com.cezila.hades.KeyHandle
 import com.cezila.hades.Scope
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
 import org.junit.runner.RunWith
+import java.io.File
+import java.security.KeyStore
 import java.security.MessageDigest
 import java.security.SecureRandom
 import javax.crypto.AEADBadTagException
@@ -139,6 +143,80 @@ class HadesApiTest {
             // A blob made outside Hades under the same KEK imports too.
             val k2 = bytes(32)
             h.unwrap(aesKw(kekBytes, header(ALG_AES256, USAGE_DECRYPT) + k2), kek).use { assertPlatformCiphertextDecrypts(h, it, k2) }
+        }
+    }
+
+    // ------------------------------------------------------------------------------ DEVICE (5.5)
+
+    @Test
+    fun deviceExportRestartImport() {
+        val keys = listOf(bytes(16), bytes(32))
+        val blobs = Hades.init(context).use { a ->
+            provision(a)
+            val binding = a.bindToDevice()
+            Log.i("HadesApiTest", "bindToDevice: $binding") // the Keystore backing this emulator gives
+            println("bindToDevice: $binding")
+            keys.map { k ->
+                val alg = if (k.size == 16) ALG_AES128 else ALG_AES256
+                a.unwrap(envelope(alg, USAGE_DECRYPT or USAGE_EXPORT, k)).use { key ->
+                    val blob = a.export(key, Scope.DEVICE)
+                    assertEquals(if (k.size == 16) 64 else 80, blob.size)
+                    assertFalse("DEVICE blob holds the clear key", contains(blob, k))
+                    val again = a.export(key, Scope.DEVICE)
+                    assertFalse("two DEVICE exports are identical (nonce)", blob.contentEquals(again))
+                    blob
+                }
+            }
+        }
+        // A new instance stands in for a restart: it must unseal the same secret from the Keystore.
+        Hades.init(context).use { b ->
+            provision(b)
+            assertFalse("second bind drew a fresh secret", b.bindToDevice().fresh)
+            for ((k, blob) in keys.zip(blobs)) b.import(blob).use { assertPlatformCiphertextDecrypts(b, it, k) }
+        }
+    }
+
+    @Test
+    fun deviceScopeGates() {
+        Hades.init(context).use { h ->
+            expect<HadesException.Usage> { h.bindToDevice() } // not provisioned
+            provision(h)
+            h.unwrap(envelope(ALG_AES128, USAGE_DECRYPT or USAGE_EXPORT, bytes(16))).use { key ->
+                expect<HadesException.Usage> { h.export(key, Scope.DEVICE) } // not bound
+                h.bindToDevice()
+                val blob = h.export(key, Scope.DEVICE)
+                h.import(blob).close()
+                // Re-provisioning unbinds: export is a usage error, a DEVICE blob is invalid.
+                provision(h)
+                h.unwrap(envelope(ALG_AES128, USAGE_DECRYPT or USAGE_EXPORT, bytes(16))).use { k2 ->
+                    expect<HadesException.Usage> { h.export(k2, Scope.DEVICE) }
+                }
+                expect<HadesException.InvalidBlob> { h.import(blob) }
+                h.bindToDevice()
+                h.import(blob).close()
+            }
+        }
+        val sealed = File(context.noBackupFilesDir, "hades/device.bin")
+        assertTrue("sealed device secret in no-backup storage", sealed.isFile)
+        assertEquals("iv ‖ c ‖ tag", 12 + 32 + 16, sealed.length().toInt())
+    }
+
+    /** Negative control (harden.md §11 row 5.5): a deleted Keystore key stands in for another device. */
+    @Test
+    fun lostKeystoreKeyVoidsDeviceBlobs() {
+        val blob = Hades.init(context).use { a ->
+            provision(a)
+            a.bindToDevice()
+            a.unwrap(envelope(ALG_AES256, USAGE_DECRYPT or USAGE_EXPORT, bytes(32))).use { a.export(it, Scope.DEVICE) }
+        }
+        KeyStore.getInstance("AndroidKeyStore").apply { load(null) }.deleteEntry("hades.device.v1")
+        Hades.init(context).use { b ->
+            provision(b)
+            assertTrue("bind after the Keystore key was lost must draw a fresh secret", b.bindToDevice().fresh)
+            val before = runCatching { b.import(blob) }
+            assertTrue("a DEVICE blob of the lost secret was accepted", before.exceptionOrNull() is HadesException.InvalidBlob)
+            // The new secret works.
+            b.unwrap(envelope(ALG_AES128, USAGE_DECRYPT or USAGE_EXPORT, bytes(16))).use { b.import(b.export(it, Scope.DEVICE)).close() }
         }
     }
 
