@@ -8,7 +8,11 @@ import javax.crypto.spec.SecretKeySpec
  *
  *     M_exp = HMAC-SHA-256(k_sc, S_1 ‖ … ‖ S_n)    S_i = file bytes [p_offset, +p_filesz) of each
  *                                                  PT_LOAD without PF_W, program-header order (§5.1)
- *     W     = HDSE ⊕ KDF(M_exp ‖ D_exp, "hades/seal/v1", ∅, 8·176)
+ *     W     = KDF(M_exp ‖ D_exp, "hades/seal/v2", ∅, 8·176)
+ *
+ * Seal v2 (docs/harden.md §3): HDSE is no longer in the image, so W is a PURE MASK with no HDSE in
+ * it. HDS_Engine_Provision reconstructs HDSE_used = HDSE_delivered ⊕ W ⊕ KDF(M ‖ D, …); on an
+ * untouched image the two KDF terms cancel. W reveals nothing about HDSE.
  *
  * W replaces the 176-byte placeholder (marker ‖ 0¹⁴⁴) that the image was compiled with. The marker
  * must occur exactly once, its 176 bytes must lie inside one PF_W PT_LOAD and outside every
@@ -72,21 +76,18 @@ internal object Sealer {
      */
     fun seal(so: ByteArray, rootKey: ByteArray, codeSeed: ByteArray, dataSeed: ByteArray): Result {
         val material = SelfCheckMaterial.fromCodeSeed(codeSeed)
-        val data = DataDomain.sample(dataSeed)
-        var hdse: ByteArray? = null
+        val data = DataDomain.sample(dataSeed) // for D_exp's KAT 7 (Root''(y) under the app E); E still lives in the root
         var mask: ByteArray? = null
         try {
             val at = findPlaceholder(so, material.marker())
             val kSc = material.kSc()
             val m = try { mExp(so, kSc) } finally { kSc.fill(0) }
             val d = SelfCheck.dExp(rootKey, data.e, material)
-            hdse = data.write()
-            mask = SelfCheck.sealMask(m, d)
+            mask = SelfCheck.sealMask(m, d) // W = the pure mask; no HDSE is written into the image
             val out = so.copyOf()
-            for (k in 0 until SelfCheck.SEAL_LEN) out[at + k] = (hdse[k].toInt() xor mask[k].toInt()).toByte()
+            for (k in 0 until SelfCheck.SEAL_LEN) out[at + k] = mask[k]
             return Result(out, m, d)
         } finally {
-            hdse?.fill(0)
             mask?.fill(0)
             data.wipe()
             material.wipe()

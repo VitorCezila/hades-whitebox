@@ -136,7 +136,7 @@ class SelfCheckTest {
         val d = ByteArray(32) { (0x80 + it).toByte() }
         val mask = SelfCheck.sealMask(m, d)
         assertEquals(176, mask.size)
-        assertArrayEquals(Kdf.derive(m + d, "hades/seal/v1".toByteArray(), ByteArray(0), 176), mask)
+        assertArrayEquals(Kdf.derive(m + d, "hades/seal/v2".toByteArray(), ByteArray(0), 176), mask)
         assertTrue(mask.any { it != 0.toByte() })
     }
 }

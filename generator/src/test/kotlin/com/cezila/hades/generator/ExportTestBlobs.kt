@@ -85,6 +85,24 @@ fun main(args: Array<String>) {
     File(dir, "sealed").mkdirs()
     File(dir, "sealed/root_key.hex").writeText(Fips197Vectors.C1_KEY + "\n")
     File(dir, "sealed/data_seed.bin").writeBytes(ExampleDataSeeds.EXAMPLE_DATA_SEED_1)
+    // Phase 5 (docs/harden.md §3): the backend's domain envelope and its negative controls. The
+    // runtime unwraps env_dom.bin over the sealed root into HDSE; the others must be rejected with
+    // HDS_ERR_INVALID_BLOB and leave the engine unprovisioned (runtime/test/sealed_test.c).
+    val c1 = hex(Fips197Vectors.C1_KEY)
+    val seed1 = ExampleDataSeeds.EXAMPLE_DATA_SEED_1
+    File(dir, "sealed/env_dom.bin").writeBytes(EnvDom.envDom(c1, seed1))
+    // Wrong root key: a valid 192-B envelope wrapped under a different key → the real root fails the ICV.
+    val wrongRoot = c1.copyOf().also { it[0] = (it[0].toInt() xor 0xFF).toByte() }
+    File(dir, "sealed/env_dom_wrong_root.bin").writeBytes(EnvDom.envDom(wrongRoot, seed1))
+    // One ciphertext bit flipped → ICV fails.
+    val flipped = EnvDom.envDom(c1, seed1).also { it[64] = (it[64].toInt() xor 0x01).toByte() }
+    File(dir, "sealed/env_dom_bitflip.bin").writeBytes(flipped)
+    // A key header (alg 0x02 AES-256, usage DECRYPT) instead of H_dom → unwraps, but the fold rejects
+    // alg ≠ 0x10 ("key envelope as domain").
+    val keyHdr = byteArrayOf(0x48, 0x01, 0x02, 0x02, 0, 0, 0, 0)
+    File(dir, "sealed/env_dom_keyhdr.bin").writeBytes(EnvDom.envDom(c1, seed1, keyHdr))
+    c1.fill(0)
+    wrongRoot.fill(0)
     println("wrote sealed-library example inputs to ${File(dir, "sealed").path}")
 }
 

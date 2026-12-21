@@ -11,11 +11,11 @@ import javax.crypto.Mac
 import javax.crypto.spec.SecretKeySpec
 
 /**
- * The post-link sealer (docs/android.md §5.1, §5.3, §10 row 3.5), on synthetic ELF32 / ELF64 files:
- * M_exp hashes exactly the non-writable PT_LOAD file ranges in program-header order, W is
- * HDSE ⊕ KDF(M_exp ‖ D_exp, …), and the marker must occur exactly once, inside a writable PT_LOAD,
- * with a zero tail. The end-to-end check against the C self-check runs in runtime/test/sealed_test.c.
- * Example key and seeds only (CLAUDE.md §2).
+ * The post-link sealer (docs/android.md §5.1, §5.3, §10 row 3.5; docs/harden.md §3), on synthetic
+ * ELF32 / ELF64 files: M_exp hashes exactly the non-writable PT_LOAD file ranges in program-header
+ * order, W (seal v2) is the pure mask KDF(M_exp ‖ D_exp, "hades/seal/v2", …) with no HDSE, and the
+ * marker must occur exactly once, inside a writable PT_LOAD, with a zero tail. The end-to-end check
+ * against the C self-check + provision runs in runtime/test/sealed_test.c. Example key/seeds only.
  */
 class SealerTest {
     private val key = hex(Fips197Vectors.C1_KEY)
@@ -87,12 +87,11 @@ class SealerTest {
             assertArrayEquals("M_exp ranges", expectedM(f), r.mExp)
             val m = SelfCheckMaterial.fromCodeSeed(codeSeed)
             assertArrayEquals(SelfCheck.dExp(key, DomainEncoding.sample(dataSeed), m), r.dExp)
-            // Only the 176 placeholder bytes change; unmasking them gives the HDSE back.
+            // Only the 176 placeholder bytes change; seal v2 writes W = the pure mask there (no HDSE).
             val mask = SelfCheck.sealMask(r.mExp, r.dExp)
-            val hdse = DataDomain.sample(dataSeed).write()
             for (i in f.indices) {
                 if (i in 3700 until 3700 + 176) {
-                    assertEquals(hdse[i - 3700], (r.sealed[i].toInt() xor mask[i - 3700].toInt()).toByte())
+                    assertEquals("W[$i]", mask[i - 3700], r.sealed[i])
                 } else {
                     assertEquals("byte $i", f[i], r.sealed[i])
                 }
@@ -100,7 +99,7 @@ class SealerTest {
             // A sealed file has no marker left: sealing it again is refused.
             refused("not found") { Sealer.seal(r.sealed, key, codeSeed, dataSeed) }
         }
-        println("Sealer: ELF64 + ELF32 sealed, M_exp over the 3 non-writable PT_LOADs, W unmasks to HDSE")
+        println("Sealer: ELF64 + ELF32 sealed, M_exp over the 3 non-writable PT_LOADs, W = pure mask (seal v2)")
     }
 
     @Test

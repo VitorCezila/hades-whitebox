@@ -9,6 +9,7 @@ private const val USAGE = """usage: generator --key-file <file> --seed-file <fil
                  [--test-stage A|B|C] [--test-ext g|g-identity]
        generator seal  --key-file <file> --seed-file <file> --data-seed-file <file> --so <in.so> --out <out.so>
                  [--test-dump-md <file>]
+       generator env-dom --key-file <file> --data-seed-file <file> --out <env_dom.bin>
   --key-file        16-byte AES-128 root key as 32 hex characters (whitespace ignored)
   --seed-file       32-byte per-build code seed, raw binary (Chow tables, self-check material)
   --data-seed-file  32-byte per-app data seed, raw binary (domain encoding E, docs/key-domain.md §1, §3)
@@ -32,6 +33,7 @@ fun main(args: Array<String>) {
     when (args.firstOrNull()) {
         "embed" -> embed(args.drop(1).toTypedArray())
         "seal" -> seal(args.drop(1).toTypedArray())
+        "env-dom" -> envDom(args.drop(1).toTypedArray())
         else -> legacy(args)
     }
 }
@@ -108,6 +110,29 @@ private fun embed(args: Array<String>) {
     }
     File(out).writeText(src)
     println("wrote embedded data to $out")
+}
+
+/** docs/harden.md §3: writes env_dom (the backend's domain envelope) for a root key + data seed. */
+private fun envDom(args: Array<String>) {
+    val opts = parseArgs(args, setOf("--key-file", "--data-seed-file", "--out")) ?: fail(USAGE)
+    val out = opts["--out"] ?: fail(USAGE)
+    val keyFile = opts["--key-file"] ?: fail(USAGE)
+    val dataSeedFile = opts["--data-seed-file"] ?: fail(USAGE)
+    val key = readHexKey(File(keyFile)) ?: fail("--key-file: expected 32 hex characters ($keyFile)")
+    val dataSeed = File(dataSeedFile).takeIf { it.isFile }?.readBytes()
+    if (dataSeed == null || dataSeed.size != 32) {
+        key.fill(0)
+        dataSeed?.fill(0)
+        fail("--data-seed-file: expected exactly 32 bytes ($dataSeedFile)")
+    }
+    val env = try {
+        EnvDom.envDom(key, dataSeed)
+    } finally {
+        key.fill(0)
+        dataSeed.fill(0)
+    }
+    File(out).writeBytes(env)
+    println("wrote ${env.size} bytes to $out")
 }
 
 /** docs/android.md §5.3: writes W over the placeholder of the linked, stripped library. */
