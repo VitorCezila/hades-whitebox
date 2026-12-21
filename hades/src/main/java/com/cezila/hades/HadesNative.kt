@@ -14,6 +14,9 @@ package com.cezila.hades
  */
 internal object HadesNative {
     @JvmStatic external fun init(): Int
+
+    /** Provisions the domain over the root from the backend's env_dom (docs/harden.md §3). */
+    @JvmStatic external fun provision(engine: Int, envDom: ByteArray)
     @JvmStatic external fun free(engine: Int)
     @JvmStatic external fun unwrap(engine: Int, blob: ByteArray): Int
     @JvmStatic external fun importBlob(engine: Int, blob: ByteArray): Int

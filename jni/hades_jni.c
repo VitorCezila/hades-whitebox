@@ -69,6 +69,8 @@ static void throw_result(JNIEnv *env, HDS_Result r) {
         throw_class(env, EXC "TableFull", "no free key slot");
     } else if (r == HDS_ERR_AUTH) {
         throw_class(env, "javax/crypto/AEADBadTagException", "tag mismatch");
+    } else if (r == HDS_ERR_NOT_PROVISIONED) {
+        throw_class(env, EXC "Usage", "engine not provisioned");
     } else {
         throw_class(env, EXC "Internal", "internal error");
     }
@@ -126,7 +128,7 @@ static jint n_init(JNIEnv *env, jclass cls) {
     if (i == JNI_MAX_ENGINES) {
         r = HDS_ERR_TABLE_FULL;
     } else {
-        r = HDS_Engine_Init(&e); /* the self-check never changes the result (hds_engine.h) */
+        r = HDS_Engine_Init(&e); /* binds the root; unprovisioned until n_provision (hds_engine.h) */
         if (r == HDS_OK) {
             if (engines[i].gen == 0) engines[i].gen = 1;
             engines[i].engine = e;
@@ -151,6 +153,24 @@ static void n_free(JNIEnv *env, jclass cls, jint eref) {
     }
     pthread_mutex_unlock(&engines_lock);
     if (e == NULL) throw_result(env, HDS_ERR_BAD_HANDLE);
+}
+
+/* Provisions the domain over the root from the backend's env_dom (docs/harden.md §3). Until this
+ * succeeds, every key operation throws Usage ("engine not provisioned"). */
+static void n_provision(JNIEnv *env, jclass cls, jint eref, jbyteArray env_dom) {
+    uint8_t *b = NULL;
+    size_t n = 0;
+    HDS_Engine *e;
+    HDS_Result r = copy_in(env, env_dom, &b, &n);
+    (void)cls;
+    if (r == HDS_OK) {
+        pthread_mutex_lock(&engines_lock);
+        e = engine_of(eref);
+        r = e == NULL ? HDS_ERR_BAD_HANDLE : HDS_Engine_Provision(e, b, n);
+        pthread_mutex_unlock(&engines_lock);
+    }
+    jni_free(b, n);
+    throw_result(env, r);
 }
 
 /* Model A unwrap (which == 0) or HDS1 import (which == 1): blob in, key ref out. */
@@ -358,6 +378,7 @@ static jbyteArray n_decrypt(JNIEnv *env, jclass cls, jint eref, jint key, jbyteA
 
 static const JNINativeMethod natives[] = {
     {"init", "()I", (void *)n_init},
+    {"provision", "(I[B)V", (void *)n_provision},
     {"free", "(I)V", (void *)n_free},
     {"unwrap", "(I[B)I", (void *)n_unwrap},
     {"importBlob", "(I[B)I", (void *)n_import},

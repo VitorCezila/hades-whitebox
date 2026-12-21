@@ -15,6 +15,10 @@ import javax.crypto.AEADBadTagException
  * (including [close] and [KeyHandle.close]) throws `IllegalStateException`. Create one instance
  * per thread if needed.
  *
+ * **Provisioning.** The protected domain lives off the image (docs/harden.md §3): call [provision]
+ * with the backend's `env_dom` once, right after [init], before any key operation. Until then every
+ * operation throws [HadesException.Usage].
+ *
  * **Errors.** Usage and input errors throw [HadesException]; a GCM tag mismatch throws
  * `AEADBadTagException`. A failed self-check never throws: the library then fails every operation
  * the way it fails a bad input (docs/android.md §5).
@@ -30,9 +34,8 @@ class Hades private constructor(private val engine: Int) : AutoCloseable {
         private val loaded: Unit by lazy { System.loadLibrary("hades") }
 
         /**
-         * Loads libhades.so (whose load-time self-check covers its code, read-only data and KATs)
-         * and creates an engine owned by the calling thread. It never throws because of the
-         * self-check. It throws [HadesException.TableFull] when 16 instances are already open,
+         * Loads libhades.so and creates an unprovisioned engine owned by the calling thread. Call
+         * [provision] next. It throws [HadesException.TableFull] when 16 instances are already open,
          * and [HadesException.Internal] on allocation failure.
          */
         @JvmStatic
@@ -40,6 +43,18 @@ class Hades private constructor(private val engine: Int) : AutoCloseable {
             loaded
             return Hades(HadesNative.init())
         }
+    }
+
+    /**
+     * Provisions the protected domain from the backend's `env_dom` (docs/harden.md §3): the white-box
+     * root unwraps it into the app's domain encoding, which the self-check (code, read-only data,
+     * KATs) re-entangles. Call it once, right after [init], on the owning thread, before any key
+     * operation. A corrupt or wrong-root envelope throws [HadesException.InvalidBlob] and leaves the
+     * engine unprovisioned; a tampered library provisions but then fails every operation like a bad
+     * input (silent failure, docs/android.md §5).
+     */
+    fun provision(envDom: ByteArray) {
+        HadesNative.provision(live(), envDom)
     }
 
     /** Model A: [blob] = AES-KW(root key, H ‖ k) from the backend (32 or 48 bytes). */
