@@ -210,24 +210,32 @@ image `M = M_exp, D = D_exp`, so the two `KDF` terms cancel and `HDSE_used` is t
 patched image binds a pseudorandom `E` and fails every operation like a bad input (silent).
 
 The "before" is the seal-v1 result in §2 (4.6): `E` rebuilt offline from the untouched `.so` in
-≈74 s. The "after" is the shipped seal-v2 `.so`, attacked by the **same** `attacks/domain/seal.py`
-re-pointed to the published v2 label.
+≈74 s → `root_c1` KEY MATCH. The "after" is the shipped seal-v2 `.so`, attacked by the **same**
+`attacks/domain/seal.py` re-pointed to the published v2 label (`wbc-attacker`, CI run 50805959641).
 
 | Attack (offline, from the untouched `.so`) | Before (seal v1, root v3) | After (seal v2) | Cost |
 | --- | --- | --- | --- |
-| E rebuild via the HDSE-magic oracle | **recovered**: `HDSE = W ⊕ KDF(M‖D)`, decodes a fixture ê → `root_c1` KEY MATCH | **not recoverable**: `W ⊕ KDF(M‖D) = 0`, no `HDSE` magic anywhere in the file | search exhausts with no hit |
+| E rebuild via the HDSE-magic oracle | **recovered**: `HDSE = W ⊕ KDF(M‖D)`, decodes a fixture ê → `root_c1` KEY MATCH | **not recovered**: `W ⊕ KDF(M‖D) = 0`, no `HDSE` anywhere in the file | ≈74 s → recovered | **offline_cpu_s 186.15, 0 hits** (budget 300), no key |
 | re-seal after a code patch | passes KATs (`W' = HDSE ⊕ KDF(M'‖D)`) | still possible (the mask is public-derivable), but yields **no key** — `E` is not in the file to re-embed | — |
+
+(The "Cost" column carries both numbers for the E-rebuild row: before ≈74 s to recovery, after 186.15 s exhausting the grid with no hit.)
 
 Why it holds: the HDSE-magic oracle slides `(k_sc, y)` windows over the read-only data and accepts
 one only when the 176-byte writable window XORs to a well-formed `HDSE` (`"HDSE"` + version 2 + a
 valid `E`). With `W` a pure mask that window is all-zero on the untouched file, so no candidate is
-ever accepted: `E` has genuinely left the image. What a static analyst can still do is read the
-loader and recompute the mask, but there is no `HDSE` to unmask. `E` now exists only after
-`provision`, reconstructed at runtime from `env_dom` + the root.
+ever accepted: `E` has genuinely left the image. `wbc-attacker` confirmed this by independent static
+analysis of the shipped `.so`: the **only** `"HDSE"` ASCII occurrence is in the R-X code segment,
+immediately followed by `0f 85` (an x86-64 `jne`) with a garbage version/length — an opcode
+coincidence, not a domain structure; and the 176-byte seal slot (RW- segment) is 176/176 random
+bytes in the sealed image versus a 32-byte marker + zero padding in the pre-seal image, i.e. a pure
+mask with nothing under it. What a static analyst can still do is read the loader and recompute the
+mask, but there is no `HDSE` to unmask. `E` now exists only after `provision`, reconstructed at
+runtime from `env_dom` + the root.
 
 Honest limits (`docs/harden.md` §3), unchanged by this step and **not** a strength claim: `env_dom`
 is identical for every install and is public (anyone who installs the app can fetch it), and a
 debugger that reads the engine heap after `provision` still recovers `E`. Making `E` cost an
 attacker the device needs material outside the image — `bindToDevice` (5.5). The authoritative
-before/after is the `wbc-attacker` run recorded here; the `domain_seal_rebuild_target` test, formerly
+before/after is the `wbc-attacker` run recorded here (CI run 50805959641); the
+`domain_seal_rebuild_target` test, formerly
 a gate, is now a recorded non-gating observation that `E` is no longer in the file.
