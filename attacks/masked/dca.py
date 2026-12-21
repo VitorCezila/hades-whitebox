@@ -640,7 +640,7 @@ def _parse_samples(txt, modes=MODES, seg_maxlen=4, seg_cap=0):
 
 
 def capture(driver, lib, unwrap_line, ivs, zero_rng, tools_dir, workdir, deadline_s, seg_maxlen,
-            seg_cap, filt, tail_bytes, decrypts_per_proc=1, env_dom=None):
+            seg_cap, filt, tail_bytes, decrypts_per_proc=1, env_dom=None, preload=None):
     """Trace the masked core and return one sample dict per IV, in IV order.
 
     Each traced process runs `unwrap` once then up to `decrypts_per_proc` wrong-tag `decrypt` lines
@@ -727,7 +727,12 @@ def capture(driver, lib, unwrap_line, ivs, zero_rng, tools_dir, workdir, deadlin
                 cmd += ["--env-dom", env_dom]  # provision the domain over the root (Phase 5)
             cmd += ["--script", script]
             tvg = time.time()
-            subprocess.run(cmd, capture_output=True, check=True, timeout=600)
+            env = None
+            if preload:
+                # 5.6: an LD_PRELOAD shim for the traced driver (attacks/rng/zero_getrandom.c zeroes
+                # libc getrandom: the zero-mask condition for a library without the test hook).
+                env = dict(os.environ, LD_PRELOAD=preload)
+            subprocess.run(cmd, capture_output=True, check=True, timeout=600, env=env)
             cost["vg_s"] += time.time() - tvg
             # texttrace takes TWO args (raw trace in, text out) and writes to the FILE; it prints
             # nothing to stdout (SideChannelMarvels/Tracer texttrace.c main()).
@@ -845,7 +850,7 @@ def _cache_path(args, n):
     if not base:
         return None
     lib = os.path.basename(args.library)
-    z = "z" if args.zero_rng else "r"
+    z = "z" if args.zero_rng else ("p" if args.preload else "r")
     return os.path.join(base, "mdca_cap_%s_%s_n%d_L%d_S%d_K%d.bin"
                         % (lib, z, n, args.seg_maxlen, args.seg_cap,
                            args.decrypts_per_proc))
@@ -942,7 +947,7 @@ def run(args, workdir):
         filt = os.path.basename(args.library) if args.filter is None else args.filter
         cap = capture(args.driver, args.library, unwrap_line, ivs, args.zero_rng,
                       args.tools_dir, workdir, deadline, args.seg_maxlen, args.seg_cap, filt,
-                      args.tail_bytes, args.decrypts_per_proc, args.env_dom)
+                      args.tail_bytes, args.decrypts_per_proc, args.env_dom, args.preload)
         if cap:
             traces, flags, cost = cap
             _save_cache(cache, traces, flags)
@@ -1043,6 +1048,9 @@ def main():
                     help="built SCM tools: <dir>/prefix/bin/{valgrind,texttrace}")
     ap.add_argument("--zero-rng", action="store_true",
                     help="install the all-zero RNG via the driver --test-rng zero (hooks library only)")
+    ap.add_argument("--preload", default=None,
+                    help="LD_PRELOAD shim for the traced driver (e.g. libzero_getrandom.so: zero "
+                         "masks on a library that uses libc getrandom, the 5.6 m52 control)")
     ap.add_argument("--shuffle-control", action="store_true",
                     help="negative control: permute trace<->input pairing; recovery must FAIL")
     ap.add_argument("--gate", action="store_true", help="exit non-zero if the key is not recovered")
