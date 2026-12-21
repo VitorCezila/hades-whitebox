@@ -206,6 +206,9 @@ ctest --test-dir build/reference --output-on-failure
 # scope byte x tag x MAC key matrix, every bit flip, another data seed, fork + exec second process,
 # fork child without exec, reset / RNG failure, gates; --skip-mac-check / --no-fork-reset controls);
 # per-slot GCM IV cap at 2^32 (gcm_test T8; gcm_detects_disabled_iv_cap);
+# DEVICE scope (device_test D1-D6: reference KDF + CMAC differential over all HDS1 fixtures both ways,
+# GCM == reference, cross-engine round-trip, every bit flip, wrong d_sec / data seed / unbound /
+# relabelled scope, gates, engine-struct leak scan; device_detects_wrong_dsec / _skipped_pad controls);
 # runtime SHA-256 / HMAC / SP 800-108 KDF for the self-check (sha_test: the same vector runners as
 # sha_kat, 18,000-case differential vs reference, the generator's kdf/ fixtures = seal contract);
 # negative controls in all.
@@ -278,7 +281,8 @@ cmake --build build/attacks
 ctest --test-dir build/attacks --output-on-failure   # driver vs reference-made inputs, key check, report format
 #   dev machine without Linux (Docker, attacks/local/README.md): iterate here, let CI confirm:
 #   docker compose -f attacks/local/compose.yml run --rm attacks [offline|masked|ctest <args>|shell]
-#   driver: build/attacks/hades_driver <lib.so> [--script F] [--test-rng zero]   (commands: driver.c header)
+#   driver: build/attacks/hades_driver <lib.so> [--script F] [--test-rng zero] [--env-dom F]   (commands: driver.c header;
+#   incl. export persistent|session|device, device-bind, device-new; DEVICE harness: driver_device_shipped)
 #   key check: hds_keycheck root_c1 <hex>   report: python3 attacks/common/report.py --help
 #   tools (pinned, attacks/tools/pins.env): bash attacks/tools/fetch-tools.sh build/tools && bash attacks/tools/build-tools.sh build/tools
 ```

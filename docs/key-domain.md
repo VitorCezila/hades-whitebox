@@ -265,12 +265,27 @@ alg     = 0x01 AES-128 | 0x02 AES-256
 | 4 | 8 | app tag | 8 B from `DRBG(data_seed, "hades/blob-tag/v1")`. Rejects another app's blobs |
 | 12 | 1 | alg | `0x01` AES-128, `0x02` AES-256 |
 | 13 | 1 | usage | Bits of §6 |
-| 14 | 1 | scope | `0x01` PERSISTENT; `0x02` SESSION (step 3.4, `android.md` §6: session tag in the tag field, CMAC under the per-process k_sess) |
+| 14 | 1 | scope | `0x01` PERSISTENT; `0x02` SESSION (step 3.4, `android.md` §6: session tag in the tag field, CMAC under the per-process k_sess); `0x03` DEVICE (step 5.5, below) |
 | 15 | 1 | reserved | `0` |
 | 16 | 16 or 32 | encoded key | ê (§3) |
 | 32 or 48 | 16 | MAC | AES-CMAC over bytes `0 .. 31` or `0 .. 47` |
 
 The total is 48 B (AES-128) or 64 B (AES-256).
+
+**DEVICE (scope `0x03`, step 5.5, `harden.md` §4).** The same header with the app tag, then a
+16-byte nonce, then the padded key, then the MAC:
+
+| Offset | Size | Field | Contents |
+| --- | --- | --- | --- |
+| 0 | 16 | header | `HDS1` ‖ app tag ‖ alg ‖ usage ‖ `0x03` ‖ `0` |
+| 16 | 16 | nonce | fresh from the RNG per export |
+| 32 | 16 or 32 | field | `ê ⊕ KDF(d_sec, "hades/device-pad/v1", nonce, 8·|ê|)` |
+| 48 or 64 | 16 | MAC | `CMAC_{k_dev}` over bytes `0 .. 47` or `0 .. 63`, `k_dev = KDF(d_sec, "hades/device-mac/v1", ∅, 128)` |
+
+The total is 64 B (AES-128) or 80 B (AES-256). The KDF is SP 800-108r1 §4.1 counter mode with
+HMAC-SHA-256 and the fixed input `label ‖ 0x00 ‖ context ‖ [L]₃₂` (row 3.2). `d_sec` is the
+install's 32-byte device secret. A 64-byte blob is DEVICE-128 or HDS1-256: the public scope byte
+decides. On an engine with no device secret bound, a DEVICE blob is `INVALID_BLOB`.
 
 - **MAC:** AES-CMAC (SP 800-38B §6.2) under the AES-128 key `k_mac`, drawn as 16 B from
   `DRBG(data_seed, "hades/blob-mac/v1")`.
@@ -294,7 +309,8 @@ The total is 48 B (AES-128) or 64 B (AES-256).
   success it copies ê into a slot. There is **no decoding** (Model B, `design.md` §5).
   Since step 3.4, the public scope byte first selects the expected tag and MAC key (`0x02` →
   session, anything else → data seed), and the scope check accepts `0x01` or `0x02`
-  (`android.md` §6).
+  (`android.md` §6). Since step 5.5 it also selects the layout and accepts `0x03` (app tag, MAC key
+  k_dev; ê is unpadded only after the single decision).
 - `HDS_Key_Export(engine, key, scope, out, out_len)` requires `EXPORT` and
   `scope == HDS_SCOPE_PERSISTENT` (a fixed random 32-bit constant, diversified in Phase 3; the wire
   byte is `0x01`; any other value is `HDS_ERR_ARG`; step 3.4 adds `HDS_SCOPE_SESSION`, wire byte
