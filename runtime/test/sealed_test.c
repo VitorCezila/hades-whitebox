@@ -6,14 +6,25 @@
  * and sealed by `generator seal`. They are loaded with dlopen; every entry point is resolved by its
  * (possibly diversified, hds_symbols.h) name, so the harness sees only the exported interface.
  *
+ * The domain has left the image (Phase 5, docs/harden.md §3): HDS_Engine_Init binds the root and
+ * leaves the engine UNPROVISIONED, and HDS_Engine_Provision(engine, env_dom) unwraps the backend's
+ * domain envelope (sealed/env_dom.bin, made by the generator over the same root key) through the
+ * root and re-entangles it with the self-check digest. The self-check (and the KAT outputs) now run
+ * inside provision, not at init. Every test provisions with the fixture before any key operation.
+ *
  *   T1 (hooks lib)  the C self-check's M ‖ D == the JVM sealer's M_exp ‖ D_exp (--test-dump-md file)
  *   T2 (hooks lib)  each KAT output == its published answer; KAT 7 == reference AES⁻¹ under the
  *                   test-only Ê of d1.hdse on the embedded y
+ *   T7 (shipped)    before provision every op is NOT_PROVISIONED; a wrong-root / bit-flipped /
+ *                   key-header (alg≠0x10) / Model-A-sized envelope is INVALID_BLOB and leaves the
+ *                   engine unprovisioned; the real env_dom provisions and decrypts; an env_dom fed
+ *                   to the Model-A unwrap path is INVALID_BLOB
  *   T3 (shipped)    Model A envelopes made by the REFERENCE KW under the C.1 key unwrap and decrypt
  *                   CAVP gcmDecrypt128/256 (96-bit IV, 128-bit tag) cases; FAIL → AUTH; HDS1 blobs
  *                   made with the reference CMAC import and decrypt the same; exported symbols are
  *                   exactly the public API (plus linker-defined ones)
- *   T4 (hooks lib)  each KAT corrupted → init HDS_OK, unwrap and import HDS_ERR_INVALID_BLOB, nothing else
+ *   T4 (hooks lib)  each KAT corrupted → provision HDS_OK (the delivered E is real), then unwrap and
+ *                   import HDS_ERR_INVALID_BLOB (the used E is garbage), nothing else
  *   T5 (shipped)    tamper sweep: 1 byte flipped at N uniform offsets of the non-writable PT_LOADs;
  *                   each flip in a forked child (20 s alarm, killed by the parent above 512 MiB
  *                   RSS, files capped at 64 MiB, output discarded; the parent removes the
@@ -21,7 +32,8 @@
  *                   (android.md row 3.5 amendment, 2026-12-08):
  *                     every class: no WORKING key (an unwrap or import whose key decrypts the case)
  *                     data (.rodata, .eh_frame*, bytes outside any section past the phdrs):
- *                       exactly SILENT — init OK, unwrap and import INVALID_BLOB; no crash/timeout
+ *                       exactly SILENT — provision either rejects env_dom (a flipped root fails the
+ *                       KW ICV) or binds a garbage E, so unwrap and import return no key; no crash/timeout
  *                     text (.text, .init, .fini, .plt*) and loader (ELF header, phdrs, .dyn*, .gnu*,
  *                       .rela*, .hash, .note*): histogram only
  *   T6 (unsealed)   the same library before sealing (marker still in place) → SILENT
@@ -83,6 +95,7 @@ static const uint8_t ROOT_KEY[16] = {0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0
 typedef struct {
     void *h;
     HDS_Result (*init)(HDS_Engine **);
+    HDS_Result (*provision)(HDS_Engine *, const uint8_t *, size_t);
     void (*free_engine)(HDS_Engine *);
     HDS_Result (*unwrap)(HDS_Engine *, const uint8_t *, size_t, HDS_KeyRef *);
     HDS_Result (*import)(HDS_Engine *, const uint8_t *, size_t, HDS_KeyRef *);
@@ -106,6 +119,7 @@ static int lib_open(lib_api *a, const char *path, int hooks) {
     a->h = dlopen(path, RTLD_NOW | RTLD_LOCAL);
     if (a->h == NULL) return -1;
     BIND(init, SYM(HDS_Engine_Init));
+    BIND(provision, SYM(HDS_Engine_Provision));
     BIND(free_engine, SYM(HDS_Engine_Free));
     BIND(unwrap, SYM(HDS_Key_Unwrap));
     BIND(import, SYM(HDS_Key_Import));
@@ -198,6 +212,10 @@ static void load_cases(const char *dir, const char *file) {
 
 static hds_domain d1; /* the app's E (domain/d1.hdse): test-only Ê / Ê⁻¹ */
 
+/* The domain envelope the backend delivers (sealed/env_dom.bin): provision recovers HDSE from it. */
+static uint8_t prov_env[HDS_DOMAIN_ENVELOPE_LEN];
+static size_t prov_env_len = 0;
+
 /* Model A envelope KW_root(H ‖ k), H = 'H' ‖ 1 ‖ alg ‖ DECRYPT ‖ 0⁴. Returns its length. */
 static size_t make_envelope(const gcm_case *c, uint8_t out[48]) {
     aes_ref_ctx kek;
@@ -264,9 +282,21 @@ static int classify(const lib_api *a, const gcm_case *c, const uint8_t *env, siz
                     const uint8_t *hds1, size_t hds1_len) {
     HDS_Engine *e = NULL;
     HDS_KeyRef ref = 0;
-    HDS_Result r1, r2;
+    HDS_Result rp, r1, r2;
     int working = 0, odd = 0;
     if (a->init(&e) != HDS_OK || e == NULL) return ODD;
+    /* Provision the domain over the root. A flip that breaks the root/KW makes the ICV fail
+     * (INVALID_BLOB): no key is recovered — silent, like any other tamper outcome. A flip that only
+     * corrupts the self-check digest still provisions, but with a garbage E, so the ops below fail. */
+    rp = a->provision(e, prov_env, prov_env_len);
+    if (rp == HDS_ERR_INVALID_BLOB) {
+        a->free_engine(e);
+        return SILENT;
+    }
+    if (rp != HDS_OK) {
+        a->free_engine(e);
+        return ODD;
+    }
     r1 = a->unwrap(e, env, env_len, &ref);
     if (r1 == HDS_OK) {
         if (decrypts(a, e, ref, c) && !c->fail) working = 1;
@@ -629,6 +659,22 @@ static int parse_md_file(const char *path, uint8_t md[64]) {
     return rsp_hex(hexs, md, 64, &len) == 0 && len == 64 ? 0 : -1;
 }
 
+/* Reads <blob-dir>/sealed/<name> into buf (<= cap). Returns its length; exits on a too-large file. */
+static size_t read_fixture(const char *blob_dir, const char *name, uint8_t *buf, size_t cap) {
+    char path[1200];
+    size_t n;
+    uint8_t *b;
+    snprintf(path, sizeof path, "%s/sealed/%s", blob_dir, name);
+    b = read_file(path, &n);
+    if (n > cap) {
+        printf("FATAL %s is %zu bytes (cap %zu)\n", path, n, cap);
+        exit(2);
+    }
+    memcpy(buf, b, n);
+    free(b);
+    return n;
+}
+
 static void hexline(const char *label, const uint8_t *b, size_t n) {
     size_t i;
     printf("%s", label);
@@ -689,6 +735,7 @@ int main(int argc, char **argv) {
     }
     snprintf(domain_dir, sizeof domain_dir, "%s/domain", blob_dir);
     if (maes_load_domain(domain_dir, 0, &d1) != 0) return 2;
+    prov_env_len = read_fixture(blob_dir, "env_dom.bin", prov_env, sizeof prov_env);
     load_cases(vec_dir, "gcmDecrypt128.rsp");
     load_cases(vec_dir, "gcmDecrypt256.rsp");
     for (i = 0; i < n_cases && cases[i].fail; i++) {
@@ -712,6 +759,8 @@ int main(int argc, char **argv) {
         return 2;
     }
     if (th.init(&e) != HDS_OK || e == NULL) fail("T1: init");
+    /* The self-check (and the KAT outputs T2 reads) runs inside provision now, not at init. */
+    if (th.provision(e, prov_env, prov_env_len) != HDS_OK) fail("T1: provision");
     th.last_md(md_c);
     th.free_engine(e);
     if (memcmp(md_c, md_jvm, 32) != 0) {
@@ -775,6 +824,9 @@ int main(int argc, char **argv) {
         unsigned ma_ok = 0, h1_ok = 0, fails = 0;
         if (sh.init(&e) != HDS_OK || e == NULL) {
             fail("T3: init");
+        } else if (sh.provision(e, prov_env, prov_env_len) != HDS_OK) {
+            fail("T3: provision with the env_dom fixture");
+            sh.free_engine(e);
         } else {
             for (i = 0; i < n_cases; i++) {
                 uint8_t env[48], blob[64];
@@ -800,6 +852,43 @@ int main(int argc, char **argv) {
             fail("T3: the sweep's own case is not WORKING on the untampered library");
         }
         check_exports(shipped);
+    }
+
+    /* T7: the provisioning gate and the env_dom negative controls (shipped library). */
+    {
+        HDS_Engine *pe = NULL;
+        HDS_KeyRef ref = 0;
+        unsigned ok = 0;
+        uint8_t wrong[HDS_DOMAIN_ENVELOPE_LEN], flip[HDS_DOMAIN_ENVELOPE_LEN], khdr[HDS_DOMAIN_ENVELOPE_LEN];
+        size_t wl = read_fixture(blob_dir, "env_dom_wrong_root.bin", wrong, sizeof wrong);
+        size_t fl = read_fixture(blob_dir, "env_dom_bitflip.bin", flip, sizeof flip);
+        size_t kl = read_fixture(blob_dir, "env_dom_keyhdr.bin", khdr, sizeof khdr);
+        if (sh.init(&pe) != HDS_OK || pe == NULL) {
+            fail("T7: init");
+        } else {
+            /* Before provision every operation is a usage error, not a blob error. */
+            if (sh.unwrap(pe, sweep_env, sweep_env_len, &ref) == HDS_ERR_NOT_PROVISIONED) ok++;
+            if (sh.import(pe, sweep_hds1, sweep_hds1_len, &ref) == HDS_ERR_NOT_PROVISIONED) ok++;
+            /* A wrong-root, a bit-flipped, a key-header (alg≠0x10) and a Model-A-sized envelope are
+             * all rejected as bad input, leaving the engine unprovisioned. */
+            if (sh.provision(pe, wrong, wl) == HDS_ERR_INVALID_BLOB) ok++;
+            if (sh.provision(pe, flip, fl) == HDS_ERR_INVALID_BLOB) ok++;
+            if (sh.provision(pe, khdr, kl) == HDS_ERR_INVALID_BLOB) ok++;
+            if (sh.provision(pe, sweep_env, sweep_env_len) == HDS_ERR_INVALID_BLOB) ok++;
+            if (sh.unwrap(pe, sweep_env, sweep_env_len, &ref) == HDS_ERR_NOT_PROVISIONED) ok++;
+            /* The good envelope provisions; then the ops work. */
+            if (sh.provision(pe, prov_env, prov_env_len) == HDS_OK) ok++;
+            if (sh.unwrap(pe, sweep_env, sweep_env_len, &ref) == HDS_OK) {
+                if (decrypts(&sh, pe, ref, sweep_case)) ok++;
+                sh.release(pe, ref);
+            }
+            /* An env_dom (192 B) fed to the Model-A path is rejected now that the gate is open. */
+            if (sh.unwrap(pe, prov_env, prov_env_len, &ref) == HDS_ERR_INVALID_BLOB) ok++;
+            sh.free_engine(pe);
+        }
+        printf("T7 provisioning: %u/10 (NOT_PROVISIONED gate; wrong-root / bit-flip / key-header / "
+               "Model-A envelope rejected; good env_dom provisions and decrypts)\n", ok);
+        if (ok != 10) fail("T7: provisioning gate / env_dom negative controls");
     }
 
     /* T4: each KAT corrupted (hooks library). */
