@@ -741,11 +741,26 @@ def capture(driver, lib, unwrap_line, ivs, zero_rng, tools_dir, workdir, deadlin
             except OSError:
                 pass
             tpar = time.time()
-            tail = _read_tail(txtfile, eff_tail)
             # Keep only [M] lines (newest first), then split into the last len(batch) decrypt
             # segments in script order. Each is parsed exactly as a single-decrypt trace was in 4.5.
-            mlines = [ln for ln in reversed(tail) if ln[:3] == "[M]"]
-            segs = _segment_reversed(mlines, len(batch))
+            # A longer block (5.6: per-round tables, dummy rounds) needs a longer tail than the 8 MB
+            # per decrypt estimate: on a short segmentation the window doubles, up to 4 GiB, before
+            # the capture is abandoned. The window used is logged once so the budget can be tuned.
+            while True:
+                tail = _read_tail(txtfile, eff_tail)
+                mlines = [ln for ln in reversed(tail) if ln[:3] == "[M]"]
+                del tail
+                segs = _segment_reversed(mlines, len(batch))
+                if len(segs) == len(batch) or eff_tail == 0 or eff_tail >= 4 * 1024 ** 3:
+                    break
+                if os.path.getsize(txtfile) <= eff_tail:
+                    break  # the whole file was already read: a longer window cannot help
+                eff_tail *= 2
+                print("[dca] segmentation short (%d of %d): tail window raised to %d MiB"
+                      % (len(segs), len(batch), eff_tail >> 20), file=sys.stderr)
+            if first_proc:
+                print("[dca] tail window %d MiB for %d decrypts per process"
+                      % (eff_tail >> 20, len(batch)), file=sys.stderr)
             cost["parse_s"] += time.time() - tpar
             for junk in (raw, txtfile, script):
                 try:
