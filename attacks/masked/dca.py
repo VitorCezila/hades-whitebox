@@ -640,7 +640,7 @@ def _parse_samples(txt, modes=MODES, seg_maxlen=4, seg_cap=0):
 
 
 def capture(driver, lib, unwrap_line, ivs, zero_rng, tools_dir, workdir, deadline_s, seg_maxlen,
-            seg_cap, filt, tail_bytes, decrypts_per_proc=1):
+            seg_cap, filt, tail_bytes, decrypts_per_proc=1, env_dom=None):
     """Trace the masked core and return one sample dict per IV, in IV order.
 
     Each traced process runs `unwrap` once then up to `decrypts_per_proc` wrong-tag `decrypt` lines
@@ -723,6 +723,8 @@ def capture(driver, lib, unwrap_line, ivs, zero_rng, tools_dir, workdir, deadlin
             cmd += ["--output=%s" % raw, driver, lib]
             if zero_rng:
                 cmd += ["--test-rng", "zero"]
+            if env_dom:
+                cmd += ["--env-dom", env_dom]  # provision the domain over the root (Phase 5)
             cmd += ["--script", script]
             tvg = time.time()
             subprocess.run(cmd, capture_output=True, check=True, timeout=600)
@@ -925,7 +927,7 @@ def run(args, workdir):
         filt = os.path.basename(args.library) if args.filter is None else args.filter
         cap = capture(args.driver, args.library, unwrap_line, ivs, args.zero_rng,
                       args.tools_dir, workdir, deadline, args.seg_maxlen, args.seg_cap, filt,
-                      args.tail_bytes, args.decrypts_per_proc)
+                      args.tail_bytes, args.decrypts_per_proc, args.env_dom)
         if cap:
             traces, flags, cost = cap
             _save_cache(cache, traces, flags)
@@ -1008,6 +1010,8 @@ def main():
     ap.add_argument("--library", required=True, help="target .so to attack")
     ap.add_argument("--driver", default=os.environ.get("HADES_DRIVER"),
                     help="hades_driver (live TracerGrind path; required to capture)")
+    ap.add_argument("--env-dom", dest="env_dom",
+                    help="domain envelope (docs/harden.md 3): the driver provisions the engine with it")
     ap.add_argument("--masked-script", required=True,
                     help="masked.script (holds the k_A1 unwrap line)")
     ap.add_argument("--keycheck", required=True, help="hds_keycheck binary")

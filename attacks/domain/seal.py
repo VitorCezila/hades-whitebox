@@ -85,7 +85,10 @@ OUT5 = _H("070a16b46b4d4144f79bdd9dd04a287c")                                   
 OUT6 = _H("93fe7d9e9bfd10348a5606e5cafa7354") + _H("0032a1dc85f1c9786925a2e71d8272dd")  # GCM enc Count=0
 PUB_KAT = OUT1 + OUT2 + OUT3 + OUT4 + OUT5 + OUT6  # 200 B; + out_7 (16 B) = 216
 
-SEAL_LABEL = b"hades/seal/v1"
+SEAL_LABEL = b"hades/seal/v2"  # Phase 5 (docs/android.md 5.3, docs/harden.md 3): W is now a PURE
+                               # mask KDF(M_exp||D_exp, ...), no HDSE XOR'd in, so on the untouched
+                               # file W XOR KDF(M||D) == 0 and no HDSE magic appears: E has left the
+                               # image. The joint HDSE-magic search below therefore fails by design.
 SEAL_LEN = 176            # HDSE v2 file = 16 B header + 160 B body; L = 8*176
 HDSE_MAGIC = b"HDSE"
 PF_W, PF_X = 0x2, 0x1

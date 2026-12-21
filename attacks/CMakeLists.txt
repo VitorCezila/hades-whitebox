@@ -43,6 +43,12 @@ endforeach()
 if(NOT EXISTS ${HADES_TEST_BLOB_DIR}/sealed/root_key.hex)
   message(FATAL_ERROR "HADES_TEST_BLOB_DIR must hold sealed/root_key.hex (./gradlew :generator:exportTestBlobs)")
 endif()
+# Phase 5 (docs/harden.md §3): the backend's domain envelope. The driver provisions the domain over
+# the root with it (the libraries are unprovisioned at load). It is a published example (C.1 key, data seed 1).
+set(_env_dom ${HADES_TEST_BLOB_DIR}/sealed/env_dom.bin)
+if(NOT EXISTS ${_env_dom})
+  message(FATAL_ERROR "${_env_dom} missing (./gradlew :generator:exportTestBlobs)")
+endif()
 
 # The driver sees the public header only, built against the same constants and symbol names as the
 # target (plain, or one code seed's generated headers).
@@ -69,7 +75,7 @@ set(_lib ${HADES_ATTACK_LIB_DIR})
 set(_script ${CMAKE_CURRENT_BINARY_DIR}/harness.script)
 set(_expect ${CMAKE_CURRENT_BINARY_DIR}/harness.expect)
 set(_run ${CMAKE_COMMAND} -DDRIVER=$<TARGET_FILE:hades_driver> -DCHECKER=$<TARGET_FILE:harness_selftest>
-         -DSCRIPT=${_script} -DEXPECT=${_expect})
+         -DSCRIPT=${_script} -DEXPECT=${_expect} -DENV_DOM=${_env_dom})
 
 # Inputs made by the reference side (C.1 root key, CAVP gcmDecrypt128/256).
 add_test(NAME harness_gen COMMAND harness_selftest gen ${_ref_dir}/vectors ${_script} ${_expect})
@@ -103,7 +109,7 @@ set_tests_properties(driver_control_unsealed_silent PROPERTIES
 # reference-made C||T. A "not recovered" on the masked DCA then means the mask held, not a dead handle.
 add_test(NAME masked_envelope_check COMMAND ${CMAKE_COMMAND}
          -DDRIVER=$<TARGET_FILE:hades_driver> -DCHECKER=$<TARGET_FILE:harness_selftest>
-         -DSCRIPT=${_mscript} -DEXPECT=${_mexpect} -DLIB=${_lib}/libhades_sealed.so
+         -DSCRIPT=${_mscript} -DEXPECT=${_mexpect} -DLIB=${_lib}/libhades_sealed.so -DENV_DOM=${_env_dom}
          -DOUT=${CMAKE_CURRENT_BINARY_DIR}/out_masked.txt -DMODE=check
          -P ${CMAKE_CURRENT_SOURCE_DIR}/common/run_driver.cmake)
 set_tests_properties(masked_envelope_check PROPERTIES FIXTURES_REQUIRED masked_script
@@ -224,6 +230,7 @@ set(_mdca_common --driver $<TARGET_FILE:hades_driver> --masked-script ${_mscript
                  --keycheck $<TARGET_FILE:hds_keycheck> --expect-key wk_a1
                  --report-py ${CMAKE_CURRENT_SOURCE_DIR}/common/report.py
                  --tools-env ${CMAKE_CURRENT_SOURCE_DIR}/tools/pins.env
+                 --env-dom ${_env_dom}
                  --code-seed ${_code_seed_label})
 
 # 5.2 DCA acquisition baseline (docs/harden.md section 5). The KW-256 unwrap is ~99.8% of a trace,
@@ -309,12 +316,18 @@ set_tests_properties(masked_dca_target_ho PROPERTIES LABELS needs_tools TIMEOUT 
 # docs/android.md §5 (seal), docs/key-domain.md §3 (E). Same adversarial separation as 4.3-4.5:
 # the attack code reads only the compiled libraries, the public header and the published format.
 #
-# No tables are drawn at runtime here and no tracer is needed: the seal (W) and E are reconstructed
-# OFFLINE from the untouched file (M = HMAC over the non-writable segments, D = SHA-256 of the KAT
-# outputs, HDSE = W XOR KDF(M||D)). So these run in the main tool-free ctest step (-LE needs_tools),
-# not the needs_tools lane. The attack verifies two things, both CHECKED (never self-reported):
+# No tables are drawn at runtime here and no tracer is needed: on the seal-v1 build the seal (W) and
+# E were reconstructed OFFLINE from the untouched file (M = HMAC over the non-writable segments,
+# D = SHA-256 of the KAT outputs, HDSE = W XOR KDF(M||D)). So these run in the main tool-free ctest
+# step (-LE needs_tools), not the needs_tools lane.
+#
+# STEP 5.4 (docs/harden.md §3) moved the domain OFF the image: W is now a PURE mask, HDSE is never
+# in the .so, so (a) below no longer succeeds -- the target test records "E not recoverable". The
+# re-seal demonstration (b) is now unreachable on the sealed target (find_seal returns first). The
+# attack still verifies, CHECKED (never self-reported):
 #   (a) E rebuild: the rebuilt E^-1 decodes a PUBLISHED HDS1 fixture e^ (hds1/manifest.txt, under
 #       data seed 1 which the library embeds) back to its published key -> hds_keycheck KEY MATCH;
+#       on the seal-v2 target this now FAILS (E is not in the image) and is recorded, not gated;
 #   (b) re-seal: a code-patched copy with W recomputed (libhades_resealed.so) passes the driver
 #       harness (HARNESS OK), while the same patch WITHOUT re-sealing goes silent (SILENT OK) --
 #       the concrete "the seal is obfuscation, not a MAC against a reverse engineer" demonstration
@@ -329,17 +342,20 @@ set(_seal_common --keycheck $<TARGET_FILE:hds_keycheck>
                  --tools-env ${CMAKE_CURRENT_SOURCE_DIR}/tools/pins.env
                  --code-seed ${_code_seed_label})
 
-# GATE (oracle, §7 row 4.6): E rebuilt from the sealed target decodes the fixture e^ to its
-# published key (hds_keycheck KEY MATCH), AND the patched + re-sealed copy passes its KATs
-# (HARNESS OK) while patched-not-resealed is silent. A predicted, documented break (docs/android.md
-# §5.4): a failure here means the attack pipeline is wrong, not that E is strong (PROGRESS caution).
-# Red on failure. Needs the harness script fixture (harness_gen).
+# RECORDED (non-gating), re-measured for step 5.4 (docs/harden.md §3): the domain has LEFT the
+# image. The sealer now writes W = KDF(M_exp‖D_exp, "hades/seal/v2") as a PURE mask (no HDSE XOR'd
+# in), so on the untouched file W ⊕ KDF(M‖D) == 0 and no HDSE magic ever appears: the offline
+# E-rebuild that recovered E in ~74 s on the seal-v1 root-v3 build (step 4.6) can no longer find E
+# in the .so at all. This records that outcome (seal.py prints "could not reconstruct HDSE"); it no
+# longer gates. The authoritative before/after cost is measured by the wbc-attacker run and recorded
+# in docs/attack-report.md. A quick budget is enough: there is nothing to find, and the HDSE-magic
+# oracle has no false positive.
 add_test(NAME domain_seal_rebuild_target COMMAND ${PYTHON3} ${_seal}
-         --library ${_lib}/libhades_sealed.so ${_seal_common} --reseal
+         --library ${_lib}/libhades_sealed.so ${_seal_common}
          --out ${CMAKE_CURRENT_BINARY_DIR}/reports/domain_seal_target.json
-         --budget-cpu-s 1800 --gate)
+         --budget-cpu-s 300)
 set_tests_properties(domain_seal_rebuild_target PROPERTIES FIXTURES_REQUIRED harness_script
-  PASS_REGULAR_EXPRESSION "KEY MATCH: (root_c1|c3_256)" FAIL_REGULAR_EXPRESSION "GATE FAILED")
+  PASS_REGULAR_EXPRESSION "could not reconstruct HDSE" FAIL_REGULAR_EXPRESSION "KEY MATCH")
 
 # NEGATIVE CONTROL (§7 row 4.6): the same measurement against the pre-seal image. The cost
 # COLLAPSES -- the marker is still in .data and no seal is applied, so E is recovered without
@@ -372,6 +388,7 @@ set(_forge_common --keycheck $<TARGET_FILE:hds_keycheck>
                   --blob-dir ${HADES_TEST_BLOB_DIR}
                   --report-py ${CMAKE_CURRENT_SOURCE_DIR}/common/report.py
                   --tools-env ${CMAKE_CURRENT_SOURCE_DIR}/tools/pins.env
+                  --env-dom ${_env_dom}
                   --code-seed ${_code_seed_label})
 
 # GATE (oracle, §7 row 4.7): the never-issued forged blob is ACCEPTED after the oracle recovers its

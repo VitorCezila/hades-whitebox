@@ -401,7 +401,7 @@ def candidate_tags(keys, vecs, recency, zblobs, window_margin, max_groups, max_c
 
 # -------------------------------------------------------------------- live capture
 def capture(driver, lib, base, zblobs, tools_dir, workdir, deadline_s, seg_maxlen, seg_cap, filt,
-            tail_bytes, verbose):
+            tail_bytes, verbose, env_dom=None):
     """One TracerGrind process per chosen tag Z_j: import the forged (base || Z_j) blob (rejected,
     but the CMAC + fold still run). Returns (keys, vecs, trace_bytes) or None if the tools/driver
     are unavailable or no trace parsed."""
@@ -430,6 +430,8 @@ def capture(driver, lib, base, zblobs, tools_dir, workdir, deadline_s, seg_maxle
             if filt:
                 cmd += ["--filter=%s" % filt]
             cmd += ["--output=%s" % raw, driver, lib, "--script", script]
+            if env_dom:
+                cmd += ["--env-dom", env_dom]  # provision the domain over the root (Phase 5)
             subprocess.run(cmd, capture_output=True, check=True, timeout=600)
             subprocess.run([texttrace, raw, txt], capture_output=True, check=True, timeout=600)
             tb = os.path.getsize(txt)
@@ -463,16 +465,18 @@ def capture(driver, lib, base, zblobs, tools_dir, workdir, deadline_s, seg_maxle
 
 
 # -------------------------------------------------------------------- driver / harness
-def _run_driver(driver, lib, script_lines, out_path):
+def _run_driver(driver, lib, script_lines, out_path, env_dom=None):
     """Run the driver on a one-off script and return its output lines, or None if the driver
     cannot be executed (missing, not an ELF, timeout)."""
     script = out_path + ".script"
     try:
         with open(script, "w") as f:
             f.write("\n".join(script_lines) + "\n")
+        cmd = [driver, lib, "--script", script]
+        if env_dom:
+            cmd += ["--env-dom", env_dom]  # provision the domain over the root (Phase 5)
         with open(out_path, "w") as o:
-            subprocess.run([driver, lib, "--script", script], stdout=o,
-                           stderr=subprocess.DEVNULL, timeout=120)
+            subprocess.run(cmd, stdout=o, stderr=subprocess.DEVNULL, timeout=120)
         with open(out_path, encoding="utf-8") as f:
             return [ln.rstrip("\n") for ln in f]
     except (OSError, subprocess.SubprocessError):
@@ -487,7 +491,7 @@ def gate_check(a, base, T, workdir):
     blob = (base + bytes(T)).hex()
     script_lines = ["import %s" % blob, "encrypt k0 - %s" % pt.hex(), "release k0"]
     out_path = os.path.join(workdir, "forge_gate.out")
-    out = _run_driver(a.driver, a.library, script_lines, out_path)
+    out = _run_driver(a.driver, a.library, script_lines, out_path, a.env_dom)
     expect_path = os.path.join(workdir, "forge_gate.expect")
     with open(expect_path, "w") as f:
         f.write("= ok k0\n")
@@ -515,7 +519,7 @@ def import_batch(a, base, cands, workdir):
     if not cands:
         return None, 0
     lines = ["import %s" % (base + bytes(c)).hex() for c in cands]
-    out = _run_driver(a.driver, a.library, lines, os.path.join(workdir, "forge_probe.out"))
+    out = _run_driver(a.driver, a.library, lines, os.path.join(workdir, "forge_probe.out"), a.env_dom)
     if out is None:
         return None, 0
     n_ok = 0
@@ -534,7 +538,7 @@ def negctl_check(a, base, workdir):
     guess = bytes(16)  # a guessed tag; without the oracle it is wrong
     blob = (base + guess).hex()
     out_path = os.path.join(workdir, "forge_negctl.out")
-    out = _run_driver(a.driver, a.library, ["import %s" % blob], out_path)
+    out = _run_driver(a.driver, a.library, ["import %s" % blob], out_path, a.env_dom)
     if out is None:
         return None, "driver could not be executed"
     first = out[0] if out else ""
@@ -699,7 +703,7 @@ def run(a, workdir):
     t0 = time.time()
     deadline = max(30.0, a.acq_budget_frac * a.budget_cpu_s)
     cap = capture(a.driver, a.library, base, zblobs, a.tools_dir, workdir, deadline,
-                  a.seg_maxlen, a.seg_cap, os.path.basename(a.library), a.tail_bytes, True)
+                  a.seg_maxlen, a.seg_cap, os.path.basename(a.library), a.tail_bytes, True, a.env_dom)
     res["acq_s"] = round(time.time() - t0, 3)
     if not cap:
         res["note"] = "capture produced no usable traces"
@@ -742,6 +746,8 @@ def main():
     ap = argparse.ArgumentParser(description="T4 HDS1 import-verify forgery oracle")
     ap.add_argument("--library", help="target .so to attack")
     ap.add_argument("--driver", default=os.environ.get("HADES_DRIVER"), help="hades_driver")
+    ap.add_argument("--env-dom", dest="env_dom",
+                    help="domain envelope (docs/harden.md 3): the driver provisions the engine with it")
     ap.add_argument("--harness-selftest", help="harness_selftest binary (GCM verifier)")
     ap.add_argument("--blob-dir", help="HADES_TEST_BLOB_DIR (has hds1/manifest.txt)")
     ap.add_argument("--keycheck", help="hds_keycheck (passed through; may be unused)")
