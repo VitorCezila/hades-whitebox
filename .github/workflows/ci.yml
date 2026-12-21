@@ -354,7 +354,7 @@ jobs:
           cmake -S runtime -B build/runtime-rel -DCMAKE_BUILD_TYPE=Release -DHADES_ATTACK_CONTROLS=ON \
             -DHADES_TEST_BLOB_DIR="$PWD/generator/build/test-blobs" \
             -DHADES_GENERATOR="$PWD/generator/build/install/generator/bin/generator"
-          cmake --build build/runtime-rel --target hades_sealed hades_sealed_th hades_sealed_stagea hades_sealed_m52
+          cmake --build build/runtime-rel --target hades_sealed hades_sealed_th hades_sealed_stagea hades_sealed_m52 hades_sealed_m52_th
           ls -l build/runtime-rel/sealed/*.so
 
       # 5.6 latency (docs/harden.md section 6 "Fixing D"): the masked core per block, 5.2 core vs the
@@ -542,6 +542,7 @@ jobs:
             build/runtime-rel/sealed/libhades_sealed_th.so
             build/runtime-rel/sealed/libhades_unsealed.so
             build/runtime-rel/sealed/libhades_sealed_m52.so
+            build/runtime-rel/sealed/libhades_sealed_m52_th.so
             build/attacks/hades_driver
             build/attacks/harness.script
             build/attacks/reports/

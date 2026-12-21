@@ -273,12 +273,12 @@ ctest --test-dir build/runtime --output-on-failure --verbose
 # attack suite (security; docs/attacks.md, report in docs/attack-report.md). Linux only; CI job `attacks`.
 # The measured build is Release (no sanitizer), sealed, example secrets; the controls (stage A tables,
 # G-off root = the 5.3 "before", hooks lib with the zero-mask RNG, pre-seal image) are built only with
-# HADES_ATTACK_CONTROLS=ON. The 5.6 "before" is hades_sealed_m52 (the 5.2 masked core + libc getrandom); the
+# HADES_ATTACK_CONTROLS=ON. The 5.6 "before" is hades_sealed_m52 (the 5.2 masked core + libc getrandom; _m52_th adds the hooks for the zero-mask gate); the
 # LD_PRELOAD shim attacks/rng/zero_getrandom.c measures RNG neutralization (rng_preload_* tests).
 ./gradlew :generator:exportTestBlobs :generator:installDist
 cmake -S runtime -B build/runtime-rel -DCMAKE_BUILD_TYPE=Release -DHADES_ATTACK_CONTROLS=ON \
   -DHADES_TEST_BLOB_DIR=$PWD/generator/build/test-blobs -DHADES_GENERATOR=$PWD/generator/build/install/generator/bin/generator
-cmake --build build/runtime-rel --target hades_sealed hades_sealed_th hades_sealed_stagea hades_sealed_gid hades_sealed_m52
+cmake --build build/runtime-rel --target hades_sealed hades_sealed_th hades_sealed_stagea hades_sealed_gid hades_sealed_m52 hades_sealed_m52_th
 cmake -S attacks -B build/attacks -DHADES_ATTACK_LIB_DIR=$PWD/build/runtime-rel/sealed \
   -DHADES_TEST_BLOB_DIR=$PWD/generator/build/test-blobs
 cmake --build build/attacks

@@ -104,7 +104,12 @@ void hds_test_set_probe(hds_test_probe_fn fn, void *user) {
         if (probe_fn != NULL) probe_fn(probe_user, ctx, where); \
     } while (0)
 
-static int cfg_v52 = 0, cfg_dummy = HDS_MAES_DUMMY, cfg_period = HDS_MAES_TABLE_PERIOD;
+#if defined(HADES_MAES_CTL_V52)
+#define V52_DEFAULT 1 /* hades_sealed_m52_th: the 5.2 core with the test hooks */
+#else
+#define V52_DEFAULT 0
+#endif
+static int cfg_v52 = V52_DEFAULT, cfg_dummy = HDS_MAES_DUMMY, cfg_period = HDS_MAES_TABLE_PERIOD;
 static unsigned cfg_flags = 0;
 
 int hds_test_maes_config(int v52, int dummies, int table_period, unsigned flags) {
@@ -116,7 +121,7 @@ int hds_test_maes_config(int v52, int dummies, int table_period, unsigned flags)
     return 0;
 }
 void hds_test_maes_default(void) {
-    cfg_v52 = 0;
+    cfg_v52 = V52_DEFAULT;
     cfg_dummy = HDS_MAES_DUMMY;
     cfg_period = HDS_MAES_TABLE_PERIOD;
     cfg_flags = 0;

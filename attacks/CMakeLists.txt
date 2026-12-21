@@ -310,21 +310,22 @@ set_tests_properties(masked_dca_selftest_detects_no_tie_rule PROPERTIES
 
 # GATE (oracle, §7 row 4.5; 5.6 decision 6): first-order DCA recovers k_A1 from the zero-mask
 # control, checked by hds_keycheck. This proves the trace capture, alignment and the key check all
-# work, so a non-recovery on the target means something. Since 5.6 the zero-mask control is the
-# "before" library libhades_sealed_m52.so (the 5.2 masked core, libc getrandom) with getrandom
-# zeroed by the LD_PRELOAD shim (libzero_getrandom.so): the same zero-mask 5.2 core the gate measured
-# before 5.6 (the hooks library now runs the hardened core, whose block the 5.2 segmentation does not
-# split even with zero masks, CI run 50906637244; that library stays available to wbc-attacker).
+# work, so a non-recovery on the target means something. Since 5.6 the zero-mask control is
+# libhades_sealed_m52_th.so: the "before" 5.2 masked core with the test hooks, under --test-rng zero,
+# i.e. the same zero-mask 5.2 core the gate measured before 5.6. The hooks library
+# libhades_sealed_th.so now runs the hardened core, whose block the 5.2 segmentation does not split
+# even with zero masks (CI run 50906637244); it stays available to wbc-attacker. (An LD_PRELOAD of
+# getrandom zeroes the control outside TracerGrind -- rng_preload_control_m52 -- but did not take
+# under it: the gate correlations stayed at ~0.6, CI run 50911432726.)
 # The 48 clear-gate traces are captured in ONE batched process (--decrypts-per-proc 48). The
 # acquisition deadline (--acq-budget-frac x --budget-cpu-s = 3000 s) only stops a runaway capture.
 # Both tests carry it: whichever runs first captures, the other reuses the shared cache.
-if(EXISTS ${_lib}/libhades_sealed_m52.so)
-  set(_mdca_gate_lib ${_lib}/libhades_sealed_m52.so)
-  set(_mdca_gate_zero --preload $<TARGET_FILE:zero_getrandom>)
+if(EXISTS ${_lib}/libhades_sealed_m52_th.so)
+  set(_mdca_gate_lib ${_lib}/libhades_sealed_m52_th.so)
 else()
   set(_mdca_gate_lib ${_lib}/libhades_sealed_th.so)
-  set(_mdca_gate_zero --zero-rng)
 endif()
+set(_mdca_gate_zero --zero-rng)
 add_test(NAME masked_dca_gate_zerorng COMMAND ${PYTHON3} ${_mdca}
          --library ${_mdca_gate_lib} ${_mdca_gate_zero} --order 1 ${_mdca_common}
          --out ${CMAKE_CURRENT_BINARY_DIR}/reports/masked_dca_gate_zerorng.json

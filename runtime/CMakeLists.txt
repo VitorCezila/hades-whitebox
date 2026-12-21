@@ -784,6 +784,24 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
               --out $<TARGET_FILE:hades_sealed_m52>
       COMMENT "Hades: sealing libhades_sealed_m52.so (attack control, 5.2 masked core)"
       VERBATIM)
+
+    # hades_sealed_m52_th: the same 5.2 core with the test hooks (exports hds_test_set_rng), so the
+    # masked-DCA gate runs on the zero-mask 5.2 core exactly as it did before 5.6 (driver
+    # --test-rng zero). Never shipped.
+    add_library(hades_sealed_m52_th SHARED ${_runtime_sources} src/hds_selfcheck.c src/hds_engine_embedded.c ${_emb_c})
+    add_dependencies(hades_sealed_m52_th hades_embedded_data)
+    target_include_directories(hades_sealed_m52_th PRIVATE include)
+    target_compile_definitions(hades_sealed_m52_th PRIVATE HADES_EMBEDDED HADES_EXPORT_API HADES_MAES_CTL_V52
+                                                           HADES_RNG_LIBC HADES_TEST_HOOKS)
+    set_target_properties(hades_sealed_m52_th PROPERTIES C_VISIBILITY_PRESET hidden POSITION_INDEPENDENT_CODE ON
+                                                         LIBRARY_OUTPUT_DIRECTORY ${_sealed_dir})
+    target_link_options(hades_sealed_m52_th PRIVATE -Wl,-z,text -s)
+    target_link_libraries(hades_sealed_m52_th PRIVATE Threads::Threads)
+    add_custom_command(TARGET hades_sealed_m52_th POST_BUILD
+      COMMAND ${HADES_GENERATOR} seal ${_secret_args} --so $<TARGET_FILE:hades_sealed_m52_th>
+              --out $<TARGET_FILE:hades_sealed_m52_th>
+      COMMENT "Hades: sealing libhades_sealed_m52_th.so (attack control, 5.2 core + test hooks)"
+      VERBATIM)
   endif()
 
   add_custom_command(TARGET hades_sealed POST_BUILD
