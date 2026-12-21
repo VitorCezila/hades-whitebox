@@ -446,8 +446,12 @@ jobs:
           cd build/attacks
           grep -v '^#' harness.script | head -n 2 > smoke.script
           head -n 2 harness.expect > smoke.expect
+          # The domain lives off the image (5.4): provision before the scripted ops, same env_dom
+          # fixture the ctest harness uses.
           ../tools/prefix/bin/valgrind --tool=tracergrind --filter=hades_driver --output=smoke.trace \
-            ./hades_driver ../runtime-rel/sealed/libhades_sealed.so --script smoke.script > out_smoke.txt
+            ./hades_driver ../runtime-rel/sealed/libhades_sealed.so \
+            --env-dom "$GITHUB_WORKSPACE/generator/build/test-blobs/sealed/env_dom.bin" \
+            --script smoke.script > out_smoke.txt
           ./harness_selftest check smoke.expect out_smoke.txt
           ../tools/prefix/bin/texttrace smoke.trace smoke.txt
           ls -l smoke.trace smoke.txt

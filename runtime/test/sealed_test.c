@@ -592,7 +592,8 @@ static unsigned sweep(const char *label, const char *path, unsigned flips) {
 /* ---- T3: exported symbols of the shipped library ------------------------------------------------ */
 
 static void check_exports(const char *path) {
-    static const char *const api[] = {SYM(HDS_Engine_Init), SYM(HDS_Engine_Free), SYM(HDS_Key_Unwrap),
+    static const char *const api[] = {SYM(HDS_Engine_Init), SYM(HDS_Engine_Provision),
+                                      SYM(HDS_Engine_Free), SYM(HDS_Key_Unwrap),
                                       SYM(HDS_Key_Wrap), SYM(HDS_Key_UnwrapWith), SYM(HDS_Key_Import),
                                       SYM(HDS_Key_Export), SYM(HDS_Key_Release),
                                       SYM(HDS_Cipher_Encrypt), SYM(HDS_Cipher_Decrypt)};
