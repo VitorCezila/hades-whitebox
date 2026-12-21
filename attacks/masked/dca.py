@@ -518,6 +518,16 @@ def _detect_period(ins, window=120000, min_occ=3, min_gap=256, tol=50):
     return best if autocorr(best) > 0.5 else None
 
 
+def _periodic_reps(ins, p):
+    """How many whole periods of length p the reversed instruction stream repeats from its start
+    (the end of the trace): 1 + the length of the run where ins[i] == ins[i + p], over p."""
+    n = len(ins) - p
+    i = 0
+    while i < n and ins[i] == ins[i + p]:
+        i += 1
+    return 1 + i // p
+
+
 def _segment_reversed(mlines, k):
     """Split the REVERSED (end-of-file first) [M] lines of a batched trace into the last `k` decrypt
     segments, returned in SCRIPT order (so they line up with the IVs). Each segment is a list of [M]
@@ -533,7 +543,21 @@ def _segment_reversed(mlines, k):
         return [mlines]
     ins = [_m_ins(ln) for ln in mlines]
     rpd = _detect_period(ins)
-    if not rpd or len(mlines) < k * rpd:
+    if not rpd:
+        return []
+    # The detected period can be a sub-period of the decrypt: when two AES blocks of one decrypt
+    # (GCM's H and E(J0)) leave identical instruction sequences, the stream is exactly periodic at
+    # half the decrypt, and cutting there pairs traces with the wrong IVs. The decrypts all run
+    # the same sequence, so the periodic run from the end covers about k decrypts (plus whatever of
+    # the unwrap happens to match): if it holds m >= 2 whole sub-periods per decrypt, the block
+    # period is m times the detected one.
+    reps = _periodic_reps(ins, rpd)
+    m = reps // k
+    print("[dca] period %d records, periodic run %d periods for %d decrypts -> %d per decrypt"
+          % (rpd, reps, k, max(m, 1)), file=sys.stderr)
+    if m >= 2:
+        rpd *= m
+    if len(mlines) < k * rpd:
         return []
     segs = [mlines[j * rpd:(j + 1) * rpd] for j in range(k)]
     segs.reverse()  # newest-first -> script order (segs[0] == the first decrypt of the batch)
