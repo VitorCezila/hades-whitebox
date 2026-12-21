@@ -21,6 +21,9 @@
  *   encrypt k<n> <aad> <pt>            AES-GCM, engine IV     -> ok <iv> <ct||tag> | err <CODE>
  *   decrypt k<n> <iv> <aad> <ct||tag>                         -> ok <pt> | err <CODE>
  *   release k<n>                                              -> ok | err <CODE>
+ *   export  k<n> persistent|session|device   HDS1 blob        -> ok <blob> | err <CODE>
+ *   device-bind <d_sec>                 bind the DEVICE secret (32 B) -> ok | err <CODE>
+ *   device-new                          draw + bind a fresh one; it is NOT printed -> ok | err <CODE>
  * Blank lines and lines starting with '#' are skipped and produce no output. Every other line
  * produces exactly one output line. k<n> are driver-local names (the n-th key created), not the
  * engine's refs. A malformed line prints "err SYNTAX" and continues.
@@ -55,6 +58,9 @@ static struct {
     HDS_Result (*decrypt)(HDS_Engine *, HDS_KeyRef, const HDS_CipherParams *, const uint8_t *,
                           size_t, uint8_t *, size_t *);
     HDS_Result (*release)(HDS_Engine *, HDS_KeyRef);
+    HDS_Result (*export_blob)(HDS_Engine *, HDS_KeyRef, uint32_t, uint8_t *, size_t *);
+    HDS_Result (*bind_device)(HDS_Engine *, const uint8_t *, size_t);
+    HDS_Result (*new_device)(HDS_Engine *, uint8_t *, size_t);
     void (*set_rng)(rng_fn, void *);
 } api;
 
@@ -222,6 +228,43 @@ static void run(HDS_Engine *e, char *line) {
         } else {
             print_err(r);
         }
+    } else if (strcmp(argv[0], "export") == 0) {
+        uint32_t scope;
+        if (argc != 3) goto syntax;
+        if (strcmp(argv[2], "persistent") == 0) scope = HDS_SCOPE_PERSISTENT;
+        else if (strcmp(argv[2], "session") == 0) scope = HDS_SCOPE_SESSION;
+        else if (strcmp(argv[2], "device") == 0) scope = HDS_SCOPE_DEVICE;
+        else goto syntax;
+        ol = HDS_HDS1_DEV_LEN_256;
+        out = malloc(ol);
+        if (out == NULL) goto syntax;
+        r = api.export_blob(e, lookup(argv[1]), scope, out, &ol);
+        if (r == HDS_OK) {
+            fputs("ok ", stdout);
+            print_hex(out, ol);
+            fputs("\n", stdout);
+        } else {
+            print_err(r);
+        }
+    } else if (strcmp(argv[0], "device-bind") == 0) {
+        if (argc != 2 || parse_hex(argv[1], &a, &al) != 0) goto syntax;
+        r = api.bind_device(e, a, al);
+        if (r == HDS_OK) {
+            printf("ok\n");
+        } else {
+            print_err(r);
+        }
+        if (a != NULL) memset(a, 0, al);
+    } else if (strcmp(argv[0], "device-new") == 0) {
+        uint8_t d[HDS_DEVICE_SECRET_LEN];
+        if (argc != 1) goto syntax;
+        r = api.new_device(e, d, sizeof d);
+        memset(d, 0, sizeof d); /* never printed: the app would seal it under the Keystore */
+        if (r == HDS_OK) {
+            printf("ok\n");
+        } else {
+            print_err(r);
+        }
     } else if (strcmp(argv[0], "release") == 0) {
         if (argc != 2) goto syntax;
         r = api.release(e, lookup(argv[1]));
@@ -300,7 +343,8 @@ int main(int argc, char **argv) {
         BIND(free_engine, SYM(HDS_Engine_Free)) ||
         BIND(unwrap, SYM(HDS_Key_Unwrap)) || BIND(import, SYM(HDS_Key_Import)) ||
         BIND(encrypt, SYM(HDS_Cipher_Encrypt)) || BIND(decrypt, SYM(HDS_Cipher_Decrypt)) ||
-        BIND(release, SYM(HDS_Key_Release)))
+        BIND(release, SYM(HDS_Key_Release)) || BIND(export_blob, SYM(HDS_Key_Export)) ||
+        BIND(bind_device, SYM(HDS_Engine_BindDevice)) || BIND(new_device, SYM(HDS_Engine_NewDeviceSecret)))
         return 2;
     if (zero) {
         if (BIND(set_rng, SYM(hds_test_set_rng))) {

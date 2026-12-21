@@ -1,7 +1,16 @@
 # Runs the target driver on one library with the harness script, then the checker on its output.
 # cmake -DDRIVER= -DCHECKER= -DLIB= -DSCRIPT= -DEXPECT= -DOUT= -DMODE=check|check-silent
-#       [-DZERO_RNG=ON] [-DCORRUPT=ON] [-DENV_DOM=<env_dom.bin>] -P run_driver.cmake
-set(_args ${LIB} --script ${SCRIPT})
+#       [-DZERO_RNG=ON] [-DCORRUPT=ON] [-DWRONG_DSEC=ON] [-DENV_DOM=<env_dom.bin>] -P run_driver.cmake
+set(_script_used ${SCRIPT})
+if(WRONG_DSEC)
+  # Negative control (5.5): bind a different device secret than the expectations name (first byte
+  # of the device-bind hex flipped); the first DEVICE check must fail.
+  file(READ ${SCRIPT} _s)
+  string(REGEX REPLACE "device-bind 65" "device-bind 64" _s "${_s}")
+  set(_script_used ${OUT}.script)
+  file(WRITE ${_script_used} "${_s}")
+endif()
+set(_args ${LIB} --script ${_script_used})
 if(ZERO_RNG)
   list(APPEND _args --test-rng zero)
 endif()

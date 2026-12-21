@@ -67,7 +67,8 @@ endif()
 add_executable(hds_keycheck common/keycheck.c)
 
 add_executable(harness_selftest common/harness_selftest.c ${_ref_dir}/src/aes_ref.c ${_ref_dir}/src/kw_ref.c
-                                ${_ref_dir}/src/gcm_ref.c ${_ref_dir}/test/rsp_reader.c)
+                                ${_ref_dir}/src/gcm_ref.c ${_ref_dir}/src/cmac_ref.c ${_ref_dir}/src/kdf_ref.c
+                                ${_ref_dir}/src/hmac_ref.c ${_ref_dir}/src/sha256_ref.c ${_ref_dir}/test/rsp_reader.c)
 target_include_directories(harness_selftest PRIVATE ${_ref_dir}/include ${_ref_dir}/test)
 
 enable_testing()
@@ -114,6 +115,29 @@ add_test(NAME masked_envelope_check COMMAND ${CMAKE_COMMAND}
          -P ${CMAKE_CURRENT_SOURCE_DIR}/common/run_driver.cmake)
 set_tests_properties(masked_envelope_check PROPERTIES FIXTURES_REQUIRED masked_script
   PASS_REGULAR_EXPRESSION "HARNESS OK" FAIL_REGULAR_EXPRESSION "HARNESS FAILED")
+
+# 5.5 DEVICE harness (docs/harden.md §11 row 5.5): the driver's device-bind / export / device-new
+# through the shipped library, every DEVICE blob opened by the REFERENCE KDF + CMAC (header, MAC under
+# k_dev, field unpadded == the PERSISTENT ê, fresh nonce; after device-new the old secret no longer
+# verifies). Negative control: the same script against the expectations with a wrong device secret.
+set(_dscript ${CMAKE_CURRENT_BINARY_DIR}/device.script)
+set(_dexpect ${CMAKE_CURRENT_BINARY_DIR}/device.expect)
+add_test(NAME device_gen COMMAND harness_selftest gen-device ${_dscript} ${_dexpect})
+set_tests_properties(device_gen PROPERTIES FIXTURES_SETUP device_script)
+add_test(NAME driver_device_shipped COMMAND ${CMAKE_COMMAND}
+         -DDRIVER=$<TARGET_FILE:hades_driver> -DCHECKER=$<TARGET_FILE:harness_selftest>
+         -DSCRIPT=${_dscript} -DEXPECT=${_dexpect} -DLIB=${_lib}/libhades_sealed.so -DENV_DOM=${_env_dom}
+         -DOUT=${CMAKE_CURRENT_BINARY_DIR}/out_device.txt -DMODE=check
+         -P ${CMAKE_CURRENT_SOURCE_DIR}/common/run_driver.cmake)
+set_tests_properties(driver_device_shipped PROPERTIES FIXTURES_REQUIRED device_script
+  PASS_REGULAR_EXPRESSION "HARNESS OK" FAIL_REGULAR_EXPRESSION "HARNESS FAILED")
+add_test(NAME driver_device_detects_wrong_secret COMMAND ${CMAKE_COMMAND}
+         -DDRIVER=$<TARGET_FILE:hades_driver> -DCHECKER=$<TARGET_FILE:harness_selftest>
+         -DSCRIPT=${_dscript} -DEXPECT=${_dexpect} -DLIB=${_lib}/libhades_sealed.so -DENV_DOM=${_env_dom}
+         -DOUT=${CMAKE_CURRENT_BINARY_DIR}/out_device_wrong.txt -DMODE=check -DWRONG_DSEC=ON
+         -P ${CMAKE_CURRENT_SOURCE_DIR}/common/run_driver.cmake)
+set_tests_properties(driver_device_detects_wrong_secret PROPERTIES FIXTURES_REQUIRED device_script
+  PASS_REGULAR_EXPRESSION "HARNESS FAILED: line 4: DEV  check failed")
 
 # The shipped library must not export the RNG hook: the driver refuses the zero-mask switch on it.
 add_test(NAME driver_shipped_has_no_rng_hook

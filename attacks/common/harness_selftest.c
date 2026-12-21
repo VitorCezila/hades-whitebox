@@ -18,13 +18,21 @@
  *         root key), H usage DECRYPT|ENCRYPT. Unwrap it, encrypt a known 64-byte plaintext (checked
  *         with the reference GCM under k_A1), decrypt a reference-made case at a chosen IV, release.
  *         It proves the handle the attack traces holds k_A1.
+ *   gen-device <script-out> <expect-out>
+ *         The 5.5 DEVICE scope (docs/harden.md §11 row 5.5; format docs/key-domain.md §9.2): bind
+ *         an EXAMPLE device secret, unwrap a k_A1 envelope with EXPORT, export it PERSISTENT and
+ *         twice DEVICE. Each DEVICE blob is opened by the REFERENCE KDF + CMAC: header right, MAC
+ *         valid under k_dev, field unpadded equal to the PERSISTENT blob's ê, nonces differ. Then
+ *         device-new: a DEVICE export no longer verifies under the old secret. An encrypt proves
+ *         the handle holds k_A1; after release, export is BAD_HANDLE.
  *   check <expect> <driver-output>
  *         HARNESS OK, or HARNESS FAILED at the first diverging line.
  *   check-silent <expect> <driver-output>
  *         for a library that must not work (the pre-seal image): SILENT OK if no unwrap succeeded.
  *
  * The expect file has one line per driver output line: "= <exact text>", or
- * "ENC <key> <aad> <pt>" (an encrypt result to verify with the reference GCM).
+ * "ENC <key> <aad> <pt>" (an encrypt result to verify with the reference GCM), or
+ * "PER <usage>" / "DEV <d_sec> <usage>" / "DEVX <d_sec>" (the DEVICE checks of gen-device).
  * Example keys only: the root key is the published C.1 key; the working keys come from CAVP files.
  */
 #define _POSIX_C_SOURCE 200809L /* getline, strtok_r */
@@ -34,7 +42,9 @@
 #include <string.h>
 
 #include "aes_ref.h"
+#include "cmac_ref.h"
 #include "gcm_ref.h"
+#include "kdf_ref.h"
 #include "kw_ref.h"
 #include "rsp_reader.h"
 
@@ -127,14 +137,18 @@ static const uint8_t WK_A1[16] = {0x2b, 0x7e, 0x15, 0x16, 0x28, 0xae, 0xd2, 0xa6
                                   0xab, 0xf7, 0x15, 0x88, 0x09, 0xcf, 0x4f, 0x3c};
 
 /* Model A envelope of key by the reference KW under the C.1 root key. Returns its length. */
+static size_t envelope_key_usage(const uint8_t *key, size_t key_len, uint8_t usage, uint8_t out[48]);
 static size_t envelope_key(const uint8_t *key, size_t key_len, uint8_t out[48]) {
+    return envelope_key_usage(key, key_len, 0x02 | 0x04, out); /* HDS_USAGE_DECRYPT | HDS_USAGE_ENCRYPT */
+}
+static size_t envelope_key_usage(const uint8_t *key, size_t key_len, uint8_t usage, uint8_t out[48]) {
     aes_ref_ctx kek;
     uint8_t p[40];
     memset(p, 0, sizeof p);
     p[0] = 'H';
     p[1] = 0x01;
     p[2] = key_len == 16 ? 0x01 : 0x02; /* HDS_ALG_AES128 / HDS_ALG_AES256 (wire bytes) */
-    p[3] = 0x02 | 0x04;                 /* HDS_USAGE_DECRYPT | HDS_USAGE_ENCRYPT */
+    p[3] = usage;
     memcpy(p + 8, key, key_len);
     if (aes_ref_init(&kek, ROOT_KEY, 16) != 0 || kw_ref_wrap(&kek, p, 8 + key_len, out) != 0)
         die("reference KW");
@@ -269,6 +283,125 @@ static int gen_masked(const char *script_path, const char *expect_path) {
     return 0;
 }
 
+/* TEST-ONLY example device secrets (never a real device's). */
+static const uint8_t DSEC_A[32] = {0x65, 0x78, 0x61, 0x6d, 0x70, 0x6c, 0x65, 0x2d, 0x64, 0x65, 0x76,
+                                   0x69, 0x63, 0x65, 0x2d, 0x41, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66,
+                                   0x77, 0x88, 0x99, 0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff, 0x00};
+#define DEV_USAGE (0x02 | 0x04 | 0x10) /* DECRYPT | ENCRYPT | EXPORT */
+
+static int gen_device(const char *script_path, const char *expect_path) {
+    FILE *s = fopen(script_path, "w"), *x = fopen(expect_path, "w");
+    uint8_t env[48], pt[32];
+    size_t el, i;
+    if (s == NULL || x == NULL) die("cannot write the device script");
+    for (i = 0; i < sizeof pt; i++) pt[i] = (uint8_t)(0x30 + i);
+    fprintf(s, "# 5.5 DEVICE scope: EXAMPLE device secret, k_A1 (FIPS-197 A.1, EXAMPLE) with EXPORT\n");
+    fputs("device-bind ", s);
+    put_hex(s, DSEC_A, sizeof DSEC_A);
+    fputs("\n", s);
+    fputs("= ok\n", x);
+    el = envelope_key_usage(WK_A1, sizeof WK_A1, DEV_USAGE, env);
+    fputs("unwrap ", s);
+    put_hex(s, env, el);
+    fputs("\n", s);
+    fputs("= ok k0\n", x);
+    fputs("export k0 persistent\n", s);
+    fprintf(x, "PER %02x\n", DEV_USAGE);
+    for (i = 0; i < 2; i++) {
+        fputs("export k0 device\n", s);
+        fputs("DEV ", x);
+        put_hex(x, DSEC_A, sizeof DSEC_A);
+        fprintf(x, " %02x\n", DEV_USAGE);
+    }
+    fputs("device-new\n", s);
+    fputs("= ok\n", x);
+    fputs("export k0 device\n", s);
+    fputs("DEVX ", x);
+    put_hex(x, DSEC_A, sizeof DSEC_A);
+    fputs("\n", x);
+    fputs("encrypt k0 - ", s);
+    put_hex(s, pt, sizeof pt);
+    fputs("\n", s);
+    fputs("ENC ", x);
+    put_hex(x, WK_A1, sizeof WK_A1);
+    fputs(" - ", x);
+    put_hex(x, pt, sizeof pt);
+    fputs("\n", x);
+    fputs("release k0\n", s);
+    fputs("= ok\n", x);
+    fputs("export k0 device\n", s);
+    fputs("= err BAD_HANDLE\n", x);
+    if (fclose(s) != 0 || fclose(x) != 0) die("cannot write the device script");
+    printf("device script: bind, k_A1 unwrap, PERSISTENT + 2 DEVICE exports, device-new, encrypt, release\n");
+    return 0;
+}
+
+/* DEVICE checker state: the PERSISTENT blob's tag and ê, and the last DEVICE nonce. */
+static uint8_t per_tag[8], per_e[32], last_nonce[16];
+static size_t per_len = 0;
+static int have_nonce = 0;
+
+/* "ok <hex>" -> bytes; returns the length or 0. */
+static size_t ok_blob(const char *got, uint8_t *b, size_t cap) {
+    size_t n;
+    if (strncmp(got, "ok ", 3) != 0 || rsp_hex(got + 3, b, cap, &n) != 0) return 0;
+    return n;
+}
+
+static int per_ok(const char *spec, const char *got) {
+    uint8_t b[64];
+    size_t n = ok_blob(got, b, sizeof b);
+    unsigned usage = (unsigned)strtoul(spec, NULL, 16);
+    if (n != 48 || memcmp(b, "HDS1", 4) != 0 || b[12] != 0x01 || b[13] != usage || b[14] != 0x01 || b[15] != 0)
+        return 0;
+    memcpy(per_tag, b + 4, 8);
+    memcpy(per_e, b + 16, 16);
+    per_len = 16;
+    return 1;
+}
+
+/* Opens a DEVICE blob under d_sec with the reference: 1 if the MAC verifies (and *e_ok if the
+ * unpadded field equals the PERSISTENT ê). */
+static int dev_open(const uint8_t *b, size_t n, const uint8_t d[32], int *e_ok) {
+    static const char lmac[] = "hades/device-mac/v1", lpad[] = "hades/device-pad/v1";
+    uint8_t kdev[16], pad[32], t[16];
+    aes_ref_ctx k;
+    size_t i, kl = n - 48;
+    int mac;
+    if (kdf_hmac_sha256_ref(d, 32, (const uint8_t *)lmac, sizeof lmac - 1, NULL, 0, kdev, 16) != 0 ||
+        kdf_hmac_sha256_ref(d, 32, (const uint8_t *)lpad, sizeof lpad - 1, b + 16, 16, pad, kl) != 0 ||
+        aes_ref_init(&k, kdev, 16) != 0 || cmac_ref_generate(&k, b, n - 16, t, 16) != 0)
+        die("reference KDF / CMAC");
+    mac = memcmp(t, b + n - 16, 16) == 0;
+    *e_ok = kl == per_len;
+    for (i = 0; i < kl && *e_ok; i++) *e_ok = (uint8_t)(b[32 + i] ^ pad[i]) == per_e[i];
+    return mac;
+}
+
+static int dev_ok(const char *spec, const char *got, int expect_mac) {
+    char dh[80];
+    unsigned usage = 0;
+    uint8_t d[32], b[80];
+    size_t dl, n = ok_blob(got, b, sizeof b);
+    int e_ok = 0, mac;
+    if (per_len == 0 || n != 64) return 0;
+    if (expect_mac) {
+        if (sscanf(spec, "%79s %x", dh, &usage) != 2) return 0;
+    } else if (sscanf(spec, "%79s", dh) != 1) {
+        return 0;
+    }
+    if (rsp_hex(dh, d, sizeof d, &dl) != 0 || dl != 32) return 0;
+    if (memcmp(b, "HDS1", 4) != 0 || memcmp(b + 4, per_tag, 8) != 0 || b[12] != 0x01 || b[14] != 0x03 || b[15] != 0)
+        return 0;
+    if (expect_mac && b[13] != usage) return 0;
+    if (have_nonce && memcmp(b + 16, last_nonce, 16) == 0) return 0; /* a fresh nonce per export */
+    memcpy(last_nonce, b + 16, 16);
+    have_nonce = 1;
+    if (memcmp(b + 32, per_e, 16) == 0) return 0; /* the field must not be ê */
+    mac = dev_open(b, n, d, &e_ok);
+    return expect_mac ? (mac && e_ok) : !mac;
+}
+
 static int hex_field(const char *s, uint8_t *out, size_t cap, size_t *len) {
     if (strcmp(s, "-") == 0) {
         *len = 0;
@@ -327,6 +460,12 @@ static int check(const char *expect_path, const char *out_path, int silent) {
                 return 1;
             }
             n_enc++;
+        } else if (strncmp(xl, "PER ", 4) == 0 || strncmp(xl, "DEV ", 4) == 0 || strncmp(xl, "DEVX ", 5) == 0) {
+            int good = xl[1] == 'E' ? per_ok(xl + 4, ol) : xl[3] == 'X' ? dev_ok(xl + 5, ol, 0) : dev_ok(xl + 4, ol, 1);
+            if (!good) {
+                printf("HARNESS FAILED: line %u: %.4s check failed on \"%.60s\"\n", line, xl, ol);
+                return 1;
+            }
         } else if (strcmp(xl + 2, ol) != 0) {
             printf("HARNESS FAILED: line %u: expected \"%.60s\", got \"%.60s\"\n", line, xl + 2, ol);
             return 1;
@@ -356,8 +495,9 @@ static int check(const char *expect_path, const char *out_path, int silent) {
 int main(int argc, char **argv) {
     if (argc == 5 && strcmp(argv[1], "gen") == 0) return gen(argv[2], argv[3], argv[4]);
     if (argc == 4 && strcmp(argv[1], "gen-masked") == 0) return gen_masked(argv[2], argv[3]);
+    if (argc == 4 && strcmp(argv[1], "gen-device") == 0) return gen_device(argv[2], argv[3]);
     if (argc == 4 && strcmp(argv[1], "check") == 0) return check(argv[2], argv[3], 0);
     if (argc == 4 && strcmp(argv[1], "check-silent") == 0) return check(argv[2], argv[3], 1);
-    fprintf(stderr, "usage: harness_selftest gen <vectors-dir> <script> <expect> | gen-masked <script> <expect> | check[-silent] <expect> <output>\n");
+    fprintf(stderr, "usage: harness_selftest gen <vectors-dir> <script> <expect> | gen-masked <script> <expect> | gen-device <script> <expect> | check[-silent] <expect> <output>\n");
     return 2;
 }
