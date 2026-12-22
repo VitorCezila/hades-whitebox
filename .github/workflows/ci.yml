@@ -421,11 +421,15 @@ jobs:
 
       # 5.8b source-level obfuscation negative control (docs/harden.md §8b, §11 row 5.8b): the
       # flattening is semantics-preserving, so the shipped obfuscated library and the straight-line
-      # hades_sealed_noobf control MUST produce byte-identical driver outputs over the harness script
-      # (and both must pass the harness check). This is the correctness gate for the transform; the
-      # static time-to-locate number (shipped vs noobf) is the wbc-attacker's measurement on the
-      # uploaded binaries. Red on any divergence.
-      - name: 5.8b obfuscation byte-identical control (shipped vs noobf)
+      # hades_sealed_noobf control MUST produce output that conforms to the SAME harness oracle over
+      # the harness script -- i.e. identical input->output semantics. (Raw stdout is not byte-equal
+      # even for one library run twice: 28 of the 180 lines are GCM encrypts with a fresh random IV,
+      # which harness_selftest verifies by decrypting with the reference GCM rather than byte-matching.
+      # So the control is harness conformance of both libraries against one harness.expect, not a raw
+      # diff.) This is the correctness gate for the transform; the static time-to-locate number
+      # (shipped vs noobf) is the wbc-attacker's measurement on the uploaded binaries. Red if either
+      # library's output fails the harness check.
+      - name: 5.8b obfuscation semantics control (shipped vs noobf conform to one oracle)
         run: |
           cd build/attacks
           ENVD="$GITHUB_WORKSPACE/generator/build/test-blobs/sealed/env_dom.bin"
@@ -433,7 +437,7 @@ jobs:
           ./hades_driver ../runtime-rel/sealed/libhades_sealed_noobf.so --env-dom "$ENVD" --script harness.script > out_noobf.txt
           ./harness_selftest check harness.expect out_obf.txt
           ./harness_selftest check harness.expect out_noobf.txt
-          diff out_obf.txt out_noobf.txt && echo "5.8b OK: shipped and noobf driver outputs are byte-identical"
+          echo "5.8b OK: shipped and noobf driver outputs both conform to the harness oracle"
 
       # Negative control: a wrong pin must fail the fetch (one repo commit altered, then the Valgrind
       # SHA-256 altered), with the explicit TOOL PIN FAILED message.
