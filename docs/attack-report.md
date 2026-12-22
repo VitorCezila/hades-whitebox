@@ -4,8 +4,8 @@ _Status: Phase 4 complete. Steps 4.3 (BGE), 4.4 (DCA, DFA) on the root, 4.5 (DCA
 working-key core), 4.6 (E rebuild + re-seal, T3) and 4.7 (HDS1 forgery oracle, T4) measured.
 Phase 5 in progress: 5.3 (root external encoding G on the A half), 5.4 (domain off the image) and
 5.5 (`bindToDevice`, code lifting of an exported blob), 5.6 (masking), 5.7 (anti-DFA
-redundancy) and 5.8a (HDS1 verify decoys) measured in §5. Rewritten per release, not appended
-(`docs/attacks.md` §5)._
+redundancy), 5.8a (HDS1 verify decoys) and 5.8b (source-level obfuscation — no measured
+locate-cost gain) measured in §5. Rewritten per release, not appended (`docs/attacks.md` §5)._
 
 This report gives the measured cost of each attack on each layer of Hades. **It makes no security
 claim.** A recovered key is a measured break. A key that isn't recovered is a measured cost ("not
@@ -412,3 +412,42 @@ What this measures, and what it does not.
   constant-XOR); the decoy count `n`’s effect on the candidate list; ARM on-device traces.
 - **Cost.** The 7 decoy pairs add 7 genuine CMAC evaluations to every import. Latency/size deltas
   are the generator/runtime benchmark's to record, not measured here.
+
+### 5.8b Source-level obfuscation — static time-to-locate (no measured gain)
+
+The five critical routines (domain unmask, HDS1/`DEVICE` verify fold, ê→shares, the anti-DFA fold,
+the provision seal-KDF) are compiled through a per-build **flattened dispatcher** (a `switch`/`for(;;)`
+state machine over seed-shuffled, register-barriered state numbers, with never-produced dead-case
+labels and a split seal label), from the generator header `hds_obf_cf.h`. The transform is
+semantics-preserving (the shipped library and the straight-line `hades_sealed_noobf` control both
+conform to the one harness oracle; CI gate, run 51135778143). The measured property is the **static
+time to locate the domain unmask** in the stripped `.so`, shipped vs `noobf`. `wbc-attacker` worked
+from the two binaries and the public header only (not the design or source).
+
+| Attack (static RE: `readelf`/`nm` anchors → call graph → bit-density signature) | Before (`noobf`) | After (shipped) | Run |
+| --- | --- | --- | --- |
+| Locate the domain unmask (ê → masked shares, per-byte GF(2) affine decode under E) | **~10–15 min**, zero ambiguity: `sub_5810` (848 B), ranked by the GF(2) parity-fold signature, confirmed by its callers (cipher core + import helper) | **~10–15 min**, same method/confidence: `sub_5920` (1024 B, +20%), same routine | 51135778143 (artifacts) |
+
+**The number did not move — recorded as such (`CLAUDE.md` §1), not argued away.** Against a
+signature + call-graph attacker, source-level control-flow flattening gave no locate-cost gain, and
+arguably helped the attacker:
+- **The crypto leaf is untouched.** The flattening wraps only entry/exit and the RNG-failure handling;
+  the per-byte affine loop that the locating signature keys on is byte-for-byte identical (246 vs 248
+  instructions, trivial scheduling only), so the unmask ranked at the same position in both builds.
+- **The exported `HDS_*` entry points survive**, so the full call graph is recoverable in the shipped
+  build exactly as in `noobf`.
+- **The dispatcher is a new, louder anchor.** Its per-build magic constants in a `cmp eax` chain
+  fingerprint exactly the ~6 protected routines (`noobf` has 0 such functions). Flattening made the
+  protected set *enumerable* — narrowing the search, not widening it. No key material leaks through
+  the constants, but they flag where to look.
+
+What this means, and the decision taken.
+- **Correctness only.** 5.8b ships a correct, semantics-preserving transform and per-build
+  diversification of the control flow. It does **not**, by this measurement, raise the cost of
+  locating the critical routines.
+- **Not fixed in 5.8b (user decision, 2026-12-22):** beating a leaf-signature/call-graph attacker
+  needs data-flow obfuscation of the affine loop itself **and** defusing the dispatcher fingerprint
+  (e.g. applying the dispatcher shape to decoy routines, dropping the big-constant `cmp` chain) —
+  substantial generator work with its own measure loop. Recorded as a null result; revisited, if at
+  all, in 5.10 or a later obfuscation pass. The honest posture (`CLAUDE.md` §8) is to publish that
+  this layer, as built, does not move the attacker's number.

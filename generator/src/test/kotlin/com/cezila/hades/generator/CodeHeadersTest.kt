@@ -134,6 +134,52 @@ class CodeHeadersTest {
         }
     }
 
+    /** Control-flow obfuscation material (docs/harden.md §8b, 5.8b): per-seed dispatcher state
+     * numbers that are distinct and well-separated per routine, deterministic, diverse across seeds,
+     * with no seed leak, the active-header shape, and a seal label that reconstructs to its bytes. */
+    @Test
+    fun obfCfHeaderIsDeterministicDiverseWellSeparatedAndWellFormed() {
+        val headers = ExampleSeeds.ALL.map { CodeHeaders.emitObfCf(it) }
+        ExampleSeeds.ALL.forEachIndexed { i, seed ->
+            assertEquals(headers[i], CodeHeaders.emitObfCf(seed.copyOf()))
+            assertFalse(headers[i].lowercase().contains(seed.toHex()))
+        }
+        for (i in headers.indices) for (j in i + 1 until headers.size) assertNotEquals(headers[i], headers[j])
+
+        val h = headers[0]
+        assertTrue(h.contains("#define HDS_CF_ACTIVE 1"))
+        assertTrue(h.contains("#define HDS_CF_BARRIER(v)"))
+        assertTrue(h.contains("#define HDS_CF_DEAD(acc)"))
+        // Every routine's S<i> and D<j> are each defined exactly once.
+        for (r in CodeHeaders.OBF_CF_ROUTINES) {
+            for (i in 0 until r.states) {
+                assertEquals("${r.tag}_S$i", 1, Regex("""(?m)^#define HDS_CF_${r.tag}_S$i \(""").findAll(h).count())
+            }
+            for (j in 0 until r.dead) {
+                assertEquals("${r.tag}_D$j", 1, Regex("""(?m)^#define HDS_CF_${r.tag}_D$j \(""").findAll(h).count())
+            }
+        }
+
+        // Per routine: states + dead labels distinct and pairwise >= MIN_DISTANCE bits apart (so the
+        // dispatcher cases never collide), over many seeds. And the seal label reconstructs.
+        for (seed in seeds(64)) {
+            val labels = CodeHeaders.drawObfCf(seed)
+            for (r in CodeHeaders.OBF_CF_ROUTINES) {
+                val v = labels.getValue(r.tag)
+                assertEquals(r.states + r.dead, v.size)
+                assertEquals(v.size, v.toSet().size)
+                for (a in v.indices) for (b in a + 1 until v.size) {
+                    assertTrue("distance", Integer.bitCount(v[a] xor v[b]) >= CodeHeaders.MIN_DISTANCE)
+                }
+                for (c in v) assertTrue(c != 0 && c != -1)
+            }
+            val (a, b) = CodeHeaders.drawSealLabelSplit(seed)
+            val raw = ByteArray(a.size) { (a[it].toInt() xor b[it].toInt()).toByte() }
+            assertEquals("hades/seal/v2", String(raw, Charsets.US_ASCII))
+            assertFalse(a.contentEquals(b)) // the split actually mixes
+        }
+    }
+
     /** Negative control (§10 row 3.3): the acceptance rule can reject, and the draw redraws. */
     @Test
     fun hamming11CandidateIsRejectedAndRedrawn() {

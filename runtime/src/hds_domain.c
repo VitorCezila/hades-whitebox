@@ -3,6 +3,7 @@
 
 #include <string.h>
 
+#include "hds_obf_cf.h"
 #include "hds_rng.h"
 
 static void wipe(void *p, size_t n) {
@@ -74,40 +75,85 @@ void hds_domain_load_raw(hds_domain *d, const uint8_t body[HDS_DOMAIN_BODY_LEN])
     memcpy(d->e_mac, body + HDS_DOMAIN_E_LEN + HDS_DOMAIN_TAG_LEN, HDS_DOMAIN_MAC_KEY_LEN);
 }
 
+/* Flattened dispatcher (docs/harden.md §8b; states HDS_CF_DOM_*): S0 draws the second share,
+ * S1 unmasks every byte, S2 is the RNG-failure cleanup, S3 the success return. Identity header →
+ * straight line; per-seed header → the shuffled, barriered dispatcher of the shipped build. */
 int hds_domain_to_shares(const hds_domain *d, const uint8_t *e, size_t n, uint8_t *s0, uint8_t *s1) {
     size_t j;
-    if (hds_rng_fill(s1, n) != 0) {
-        wipe(s0, n);
-        wipe(s1, n);
-        return -1;
+    uint8_t cf_acc = 0;
+    uint32_t st = HDS_CF_BARRIER(HDS_CF_DOM_S0);
+    for (;;) {
+        switch (st) {
+        case HDS_CF_DOM_S0:
+            st = HDS_CF_BARRIER(hds_rng_fill(s1, n) != 0 ? HDS_CF_DOM_S2 : HDS_CF_DOM_S1);
+            break;
+        case HDS_CF_DOM_S1:
+            for (j = 0; j < n; j++) {
+                size_t p = j % HDS_DOMAIN_POSITIONS;
+                /* x = (ê ⊕ c) ⊕ A·r = A·(k ⊕ r); then m = A⁻¹·x = k ⊕ r. k itself is never formed. */
+                uint8_t x = (uint8_t)(e[j] ^ d->c[p]);
+                x = (uint8_t)(x ^ hds_gf2_mul8(d->a[p], s1[j]));
+                s0[j] = hds_gf2_mul8(d->a_inv[p], x);
+            }
+            st = HDS_CF_BARRIER(HDS_CF_DOM_S3);
+            break;
+        case HDS_CF_DOM_S2:
+            wipe(s0, n);
+            wipe(s1, n);
+            return -1;
+        case HDS_CF_DOM_S3:
+            return 0;
+        case HDS_CF_DOM_D0:
+        case HDS_CF_DOM_D1: /* never produced: labels the real flow never assigns to st */
+            HDS_CF_DEAD(cf_acc);
+            st = HDS_CF_BARRIER(HDS_CF_DOM_S2);
+            break;
+        default:
+            st = HDS_CF_BARRIER(HDS_CF_DOM_S2); /* fail-closed */
+            break;
+        }
     }
-    for (j = 0; j < n; j++) {
-        size_t p = j % HDS_DOMAIN_POSITIONS;
-        /* x = (ê ⊕ c) ⊕ A·r = A·(k ⊕ r); then m = A⁻¹·x = k ⊕ r. k itself is never formed. */
-        uint8_t x = (uint8_t)(e[j] ^ d->c[p]);
-        x = (uint8_t)(x ^ hds_gf2_mul8(d->a[p], s1[j]));
-        s0[j] = hds_gf2_mul8(d->a_inv[p], x);
-    }
-    return 0;
 }
 
+/* Flattened like hds_domain_to_shares (same HDS_CF_DOM_* states); the per-byte block additionally
+ * folds ρ into the second share. */
 int hds_domain_to_shares_rr(const hds_domain *d, const uint8_t *h, const uint8_t *rho, size_t n,
                             uint8_t *s0, uint8_t *s1) {
     size_t j;
-    if (hds_rng_fill(s1, n) != 0) {
-        wipe(s0, n);
-        wipe(s1, n);
-        return -1;
+    uint8_t cf_acc = 0;
+    uint32_t st = HDS_CF_BARRIER(HDS_CF_DOM_S0);
+    for (;;) {
+        switch (st) {
+        case HDS_CF_DOM_S0:
+            st = HDS_CF_BARRIER(hds_rng_fill(s1, n) != 0 ? HDS_CF_DOM_S2 : HDS_CF_DOM_S1);
+            break;
+        case HDS_CF_DOM_S1:
+            for (j = 0; j < n; j++) {
+                size_t p = j % HDS_DOMAIN_POSITIONS;
+                /* x = (h ⊕ c) ⊕ A·r = A·(k ⊕ ρ ⊕ r); m = A⁻¹·x; the second share absorbs ρ. */
+                uint8_t x = (uint8_t)(h[j] ^ d->c[p]);
+                x = (uint8_t)(x ^ hds_gf2_mul8(d->a[p], s1[j]));
+                s0[j] = hds_gf2_mul8(d->a_inv[p], x);
+                s1[j] = (uint8_t)(s1[j] ^ rho[j]);
+            }
+            st = HDS_CF_BARRIER(HDS_CF_DOM_S3);
+            break;
+        case HDS_CF_DOM_S2:
+            wipe(s0, n);
+            wipe(s1, n);
+            return -1;
+        case HDS_CF_DOM_S3:
+            return 0;
+        case HDS_CF_DOM_D0:
+        case HDS_CF_DOM_D1:
+            HDS_CF_DEAD(cf_acc);
+            st = HDS_CF_BARRIER(HDS_CF_DOM_S2);
+            break;
+        default:
+            st = HDS_CF_BARRIER(HDS_CF_DOM_S2);
+            break;
+        }
     }
-    for (j = 0; j < n; j++) {
-        size_t p = j % HDS_DOMAIN_POSITIONS;
-        /* x = (h ⊕ c) ⊕ A·r = A·(k ⊕ ρ ⊕ r); m = A⁻¹·x; the second share absorbs ρ. */
-        uint8_t x = (uint8_t)(h[j] ^ d->c[p]);
-        x = (uint8_t)(x ^ hds_gf2_mul8(d->a[p], s1[j]));
-        s0[j] = hds_gf2_mul8(d->a_inv[p], x);
-        s1[j] = (uint8_t)(s1[j] ^ rho[j]);
-    }
-    return 0;
 }
 
 void hds_domain_rr(const hds_domain *d, const uint8_t *in, const uint8_t *rho, size_t n, uint8_t *out) {
@@ -115,12 +161,30 @@ void hds_domain_rr(const hds_domain *d, const uint8_t *in, const uint8_t *rho, s
     for (j = 0; j < n; j++) out[j] = (uint8_t)(in[j] ^ hds_gf2_mul8(d->a[j % HDS_DOMAIN_POSITIONS], rho[j]));
 }
 
+/* Flattened dispatcher (states HDS_CF_DFS_*): S0 recombines every byte, S1 returns. */
 void hds_domain_from_shares(const hds_domain *d, const uint8_t *s0, const uint8_t *s1, size_t n,
                             uint8_t *e) {
     size_t j;
-    for (j = 0; j < n; j++) {
-        size_t p = j % HDS_DOMAIN_POSITIONS;
-        uint8_t x = (uint8_t)(hds_gf2_mul8(d->a[p], s0[j]) ^ d->c[p]);
-        e[j] = (uint8_t)(x ^ hds_gf2_mul8(d->a[p], s1[j]));
+    uint8_t cf_acc = 0;
+    uint32_t st = HDS_CF_BARRIER(HDS_CF_DFS_S0);
+    for (;;) {
+        switch (st) {
+        case HDS_CF_DFS_S0:
+            for (j = 0; j < n; j++) {
+                size_t p = j % HDS_DOMAIN_POSITIONS;
+                uint8_t x = (uint8_t)(hds_gf2_mul8(d->a[p], s0[j]) ^ d->c[p]);
+                e[j] = (uint8_t)(x ^ hds_gf2_mul8(d->a[p], s1[j]));
+            }
+            st = HDS_CF_BARRIER(HDS_CF_DFS_S1);
+            break;
+        case HDS_CF_DFS_S1:
+            return;
+        case HDS_CF_DFS_D0:
+            HDS_CF_DEAD(cf_acc);
+            st = HDS_CF_BARRIER(HDS_CF_DFS_S1);
+            break;
+        default:
+            return;
+        }
     }
 }

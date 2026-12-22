@@ -64,6 +64,7 @@
 #include "hds_domain.h"
 #include "hds_engine_internal.h"
 #include "hds_obf.h"
+#include "hds_obf_cf.h"
 #include "hds_gcm.h"
 #include "hds_kw.h"
 #include "hds_kwm.h"
@@ -285,19 +286,50 @@ HDS_Result hds_engine_set_provisioned(HDS_Engine *engine, const hds_domain *dom)
 
 /* ---- DEVICE scope (docs/harden.md §4) ---------------------------------------------------------- */
 
-/* ê = E(x) for n ≤ 32 clear bytes, via fresh shares (x ⊕ r, r); x itself is not copied. 0 or -1. */
+/* ê = E(x) for n ≤ 32 clear bytes, via fresh shares (x ⊕ r, r); x itself is not copied. 0 or -1.
+ * Flattened dispatcher (docs/harden.md §8b; states HDS_CF_ENC_*): S0 draws r (fail → S2), S1 masks
+ * and encodes through the domain, S2 is the failure cleanup, S3 the success return. */
 static int encode_via_shares(const hds_domain *d, const uint8_t *x, size_t n, uint8_t *e) {
     uint8_t r[HDS_DEVICE_SECRET_LEN], m[HDS_DEVICE_SECRET_LEN];
     size_t i;
-    if (n > sizeof r || hds_rng_fill(r, n) != 0) {
-        wipe(r, sizeof r);
-        return -1;
+    int cf_ret = 0;
+    uint8_t cf_acc = 0;
+    uint32_t st = HDS_CF_BARRIER(HDS_CF_ENC_S0);
+    for (;;) {
+        int cf_stop = 0;
+        switch (st) {
+        case HDS_CF_ENC_S0:
+            st = HDS_CF_BARRIER((n > sizeof r || hds_rng_fill(r, n) != 0) ? HDS_CF_ENC_S2
+                                                                          : HDS_CF_ENC_S1);
+            break;
+        case HDS_CF_ENC_S1:
+            for (i = 0; i < n; i++) m[i] = (uint8_t)(x[i] ^ r[i]);
+            hds_domain_from_shares(d, m, r, n, e);
+            wipe(r, sizeof r);
+            wipe(m, sizeof m);
+            st = HDS_CF_BARRIER(HDS_CF_ENC_S3);
+            break;
+        case HDS_CF_ENC_S2:
+            wipe(r, sizeof r);
+            cf_ret = -1;
+            cf_stop = 1;
+            break;
+        case HDS_CF_ENC_S3:
+            cf_ret = 0;
+            cf_stop = 1;
+            break;
+        case HDS_CF_ENC_D0:
+            HDS_CF_DEAD(cf_acc);
+            st = HDS_CF_BARRIER(HDS_CF_ENC_S2);
+            break;
+        default:
+            cf_ret = -1; /* fail-closed: never produced */
+            cf_stop = 1;
+            break;
+        }
+        if (cf_stop) break;
     }
-    for (i = 0; i < n; i++) m[i] = (uint8_t)(x[i] ^ r[i]);
-    hds_domain_from_shares(d, m, r, n, e);
-    wipe(r, sizeof r);
-    wipe(m, sizeof m);
-    return 0;
+    return cf_ret;
 }
 
 /* pad = KDF(d_sec, "hades/device-pad/v1", nonce, 8·n), d_sec recombined from E(d_sec) for this one
@@ -595,50 +627,85 @@ static int hds1_verify_decoyed(const HDS_Engine *engine, const uint8_t mac_e[HDS
     hds_maes_ctx ctx;
     uint8_t t0[N][16], t1[N][16];
     uint8_t order[N];
-    unsigned fold[N], real_fold;
-    int p, fail = 0;
+    unsigned fold[N], real_fold = 0;
+    int p, fail = 0, cf_ret = 0;
     unsigned i, k;
-
-    for (i = 0; i < (unsigned)N; i++) order[i] = (uint8_t)i;
+    uint8_t cf_acc = 0;
+    /* Flattened dispatcher (docs/harden.md §8b; states HDS_CF_VFY_*): S0 lays out the per-import
+     * random order, S1 runs the real + decoy CMAC pairs and folds each, S2 reduces only the real
+     * pair and wipes, S3 returns. The branch-free, no-early-exit fold of 5.8a is unchanged. */
+    uint32_t st = HDS_CF_BARRIER(HDS_CF_VFY_S0);
+    for (;;) {
+        int cf_stop = 0;
+        switch (st) {
+        case HDS_CF_VFY_S0:
+            for (i = 0; i < (unsigned)N; i++) order[i] = (uint8_t)i;
 #if HDS_OBF_DECOYS > 0
-    {
-        uint8_t rbyte[N];
-        if (hds_rng_fill(rbyte, N) == 0) { /* Fisher–Yates; the permutation hides position, not key */
-            for (i = N - 1u; i > 0u; i--) {
-                unsigned j = rbyte[i] % (i + 1u);
-                uint8_t t = order[i];
-                order[i] = order[j];
-                order[j] = t;
+            {
+                uint8_t rbyte[N];
+                if (hds_rng_fill(rbyte, N) == 0) { /* Fisher–Yates; hides position, not key */
+                    for (i = N - 1u; i > 0u; i--) {
+                        unsigned j = rbyte[i] % (i + 1u);
+                        uint8_t t = order[i];
+                        order[i] = order[j];
+                        order[j] = t;
+                    }
+                }
+                wipe(rbyte, sizeof rbyte);
             }
-        }
-        wipe(rbyte, sizeof rbyte);
-    }
 #endif
-    for (p = 0; p < N; p++) {
-        unsigned slot = order[p];
-        const uint8_t *keyE = slot == 0u ? mac_e : engine->dec_mac_e[slot - 1u];
-        unsigned d = 0;
-        if (hds_maes_init(&ctx, &engine->dom, keyE, HDS_DOMAIN_MAC_KEY_LEN) != 0 ||
-            hds_cmacm_shares(&ctx, msg, len, t0[slot], t1[slot]) != 0) {
-            fail = 1;
-        }
-        wipe(&ctx, sizeof ctx);
-        for (k = 0; k < tlen; k++) {
-            d |= (unsigned)(uint8_t)((uint8_t)(t0[slot][k] ^ tag[k]) ^ t1[slot][k]);
-        }
-        fold[slot] = d;
-    }
-    real_fold = fold[0];
-    for (i = 0; i < (unsigned)N; i++) {
-        wipe(t0[i], 16);
-        wipe(t1[i], 16);
-    }
-    wipe(fold, sizeof fold);
-    if (fail) return -1;
+            st = HDS_CF_BARRIER(HDS_CF_VFY_S1);
+            break;
+        case HDS_CF_VFY_S1:
+            for (p = 0; p < N; p++) {
+                unsigned slot = order[p];
+                const uint8_t *keyE = slot == 0u ? mac_e : engine->dec_mac_e[slot - 1u];
+                unsigned d = 0;
+                if (hds_maes_init(&ctx, &engine->dom, keyE, HDS_DOMAIN_MAC_KEY_LEN) != 0 ||
+                    hds_cmacm_shares(&ctx, msg, len, t0[slot], t1[slot]) != 0) {
+                    fail = 1;
+                }
+                wipe(&ctx, sizeof ctx);
+                for (k = 0; k < tlen; k++) {
+                    d |= (unsigned)(uint8_t)((uint8_t)(t0[slot][k] ^ tag[k]) ^ t1[slot][k]);
+                }
+                fold[slot] = d;
+            }
+            st = HDS_CF_BARRIER(HDS_CF_VFY_S2);
+            break;
+        case HDS_CF_VFY_S2:
+            real_fold = fold[0];
+            for (i = 0; i < (unsigned)N; i++) {
+                wipe(t0[i], 16);
+                wipe(t1[i], 16);
+            }
+            wipe(fold, sizeof fold);
+            if (fail) {
+                cf_ret = -1;
+            } else {
 #ifdef HADES_TEST_HOOKS
-    if (hds_test_cmacm_skip_compare_active()) real_fold = 0; /* same control as hds_cmacm_verify */
+                if (hds_test_cmacm_skip_compare_active()) real_fold = 0; /* control, as hds_cmacm_verify */
 #endif
-    return real_fold != 0 ? 1 : 0;
+                cf_ret = real_fold != 0 ? 1 : 0;
+            }
+            st = HDS_CF_BARRIER(HDS_CF_VFY_S3);
+            break;
+        case HDS_CF_VFY_S3:
+            cf_stop = 1;
+            break;
+        case HDS_CF_VFY_D0:
+        case HDS_CF_VFY_D1:
+            HDS_CF_DEAD(cf_acc);
+            st = HDS_CF_BARRIER(HDS_CF_VFY_S2);
+            break;
+        default:
+            cf_ret = -1; /* fail-closed: never produced */
+            cf_stop = 1;
+            break;
+        }
+        if (cf_stop) break;
+    }
+    return cf_ret;
 }
 
 HDS_Result HDS_Key_Import(HDS_Engine *engine, const uint8_t *blob, size_t len, HDS_KeyRef *out) {

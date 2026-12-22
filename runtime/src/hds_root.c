@@ -13,6 +13,8 @@
  */
 #include "hds_root.h"
 
+#include "hds_obf_cf.h"
+
 #include <string.h>
 
 #include "hds_rng.h"
@@ -242,7 +244,11 @@ void hds_root_decrypt_block(const hds_root *root, const uint8_t in[HDS_ROOT_BLOC
                             uint8_t out[HDS_ROOT_BLOCK]) {
     uint8_t s[16], r1[16], r2[16], rnd[16];
     unsigned i, j;
-    uint8_t d, mu;
+    /* Initialized at the declaration: the flattened anti-DFA dispatcher below (states
+     * HDS_CF_DFA_*) hides the straight-line order from the compiler's flow analysis, which would
+     * otherwise warn (and under -Werror=maybe-uninitialized, fail) that d/mu may be read before the
+     * state that sets them. The real flow always assigns both before use. */
+    uint8_t d = 0, mu = 0;
 
     memcpy(s, in, 16);
     /* Input layer (docs/harden.md §2): bytes 0..7 (= G(A)) become clear A under the round-1 input
@@ -268,17 +274,47 @@ void hds_root_decrypt_block(const hds_root *root, const uint8_t in[HDS_ROOT_BLOC
     /* d = OR of the 16 differences; mu = 0xFF iff d != 0, by arithmetic: (d + 0xFF) >> 8 is 1 iff
      * d >= 1. A divergence XORs fresh random bytes into the result. A failed RNG leaves rnd zeroed
      * (hds_rng_fill), which is a stated limit (docs/harden.md §7), not an error path. */
-    d = 0;
-    for (j = 0; j < 16u; j++) d |= (uint8_t)(r1[j] ^ r2[j]);
-    d = root_vbarrier(d);
-    mu = root_vbarrier((uint8_t)(0u - ((((unsigned)d) + 0xFFu) >> 8)));
+    /* Flattened dispatcher (docs/harden.md §8b; states HDS_CF_DFA_*): S0 ORs the 16 differences,
+     * S1 turns the OR into the mask µ, S2 contaminates r1 with fresh randomness under µ. The
+     * value barriers on d/µ (root_vbarrier) keep the fold branch-free as before; HDS_CF_BARRIER
+     * on st only hides the control flow (identity in the noobf control). */
+    {
+        uint8_t cf_acc = 0;
+        uint32_t st = HDS_CF_BARRIER(HDS_CF_DFA_S0);
+        for (;;) {
+            int cf_stop = 0;
+            switch (st) {
+            case HDS_CF_DFA_S0:
+                d = 0;
+                for (j = 0; j < 16u; j++) d |= (uint8_t)(r1[j] ^ r2[j]);
+                d = root_vbarrier(d);
+                st = HDS_CF_BARRIER(HDS_CF_DFA_S1);
+                break;
+            case HDS_CF_DFA_S1:
+                mu = root_vbarrier((uint8_t)(0u - ((((unsigned)d) + 0xFFu) >> 8)));
 #ifdef HADES_ROOT_CTL_NO_ANTIDFA
-    /* Attack control only (hades_sealed_nodfa, never shipped): both paths still run, the
-     * divergence is computed, and it is ignored. */
-    mu = 0u;
+                /* Attack control only (hades_sealed_nodfa, never shipped): both paths still run,
+                 * the divergence is computed, and it is ignored. */
+                mu = 0u;
 #endif
-    (void)hds_rng_fill(rnd, sizeof rnd);
-    for (j = 0; j < 16u; j++) r1[j] = (uint8_t)(r1[j] ^ (mu & rnd[j]));
+                st = HDS_CF_BARRIER(HDS_CF_DFA_S2);
+                break;
+            case HDS_CF_DFA_S2:
+                (void)hds_rng_fill(rnd, sizeof rnd);
+                for (j = 0; j < 16u; j++) r1[j] = (uint8_t)(r1[j] ^ (mu & rnd[j]));
+                cf_stop = 1;
+                break;
+            case HDS_CF_DFA_D0:
+                HDS_CF_DEAD(cf_acc);
+                st = HDS_CF_BARRIER(HDS_CF_DFA_S2);
+                break;
+            default:
+                cf_stop = 1;
+                break;
+            }
+            if (cf_stop) break;
+        }
+    }
     /* Output layer (docs/harden.md §2): T10's A-half bytes (under D_out) become raw G(pt_A); bytes
      * 8..15 (= Ê(pt)) pass through. */
     {
