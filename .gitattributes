@@ -18,3 +18,4 @@ attacks/tools/pins.env text eol=lf
 # so their SHA-256 matches reference/vectors/README.md.
 *.rsp   -text
 reference/vectors/*.txt -text
+attacks/frida/pins.env text eol=lf
