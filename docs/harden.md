@@ -1,6 +1,6 @@
 # Harden — Phase 5 plan (external encodings, domain off the image, bindToDevice, countermeasures)
 
-_Status: plan for review. Last updated: 2026-12-22 (§8 split into 5.8a decoys / 5.8b obfuscation; `n = 7` pinned)._
+_Status: plan for review. Last updated: 2026-12-22 (§8b: material-driven obfuscation refinement + harness-conformance control, as implemented in 5.8b)._
 
 This is the specification for Phase 5 of the roadmap (`design.md` §10). Phase 5 is done when
 **each countermeasure has a before/after attack number**. Each sub-step listed in `PROGRESS.md`
@@ -409,7 +409,31 @@ It will also emit obfuscated C for the critical routines:
   - dead-but-plausible blocks.
   The transforms are semantics-preserving. Every output is checked by the existing suites under the
   three example code seeds. The **before** is `hades_sealed_noobf` (the straight-line build), which
-  must give byte-identical outputs and is the static time-to-locate baseline.
+  is the static time-to-locate baseline.
+
+**Refinement as implemented (5.8b, decided 2026-12-22): material-driven, not codegen.** "The
+generator emits obfuscated C for the critical routines" reads literally as the generator producing
+whole routine bodies. Instead the crypto **stays single-source in `runtime/src`**: each routine is
+written **once** as a flattened dispatcher over explicit basic blocks, and the generator emits only
+the per-seed **material** in a fourth code-seed header, `hds_obf_cf.h` (the same shadow-the-committed-
+default mechanism as `hds_obf.h`, `android.md` §3). This keeps the crypto diff reviewable
+(`CLAUDE.md` §5) and avoids two sources of truth. The material is: shuffled dispatcher state numbers
+(distinct, pairwise ≥ `MIN_DISTANCE` bits apart), a register value barrier on the state word
+(`HDS_CF_BARRIER`, the device of `root_vbarrier`), never-produced dead-case labels, and the seal
+label split into XOR halves joined at its point of use. The committed default
+`runtime/obf/hds_obf_cf.h` is the identity (`HDS_CF_ACTIVE 0`): the barrier is a no-op and the state
+numbers are the block indices, so the dispatcher collapses to the original straight line — this is
+what `hades_sealed_noobf` compiles. Opaque predicates reduce, in this first cut, to the
+barrier-hidden state word itself: the compiler cannot prove `st` never reaches a dead label, so the
+dead cases survive without a separately fabricated predicate.
+
+**Negative control (as implemented): harness conformance, not a raw diff.** The driver emits GCM
+encrypts under a fresh random IV, so raw stdout is not byte-equal even for one library run twice
+(28 of 180 lines differ). The semantics-preserving property is therefore checked by driving **both**
+the shipped obfuscated library and `hades_sealed_noobf` through the harness script and asserting
+both conform to the one `harness.expect` (`harness_selftest` verifies the random-IV encrypts by
+decrypting with the reference GCM). Identical input→output semantics, which is what "byte-identical
+outputs" was shorthand for.
 
 ## 9. Anti-instrumentation (5.9)
 
@@ -449,7 +473,7 @@ decision 5. Commits carry `Vectors:` and `Attack: <attack> - <after> (before: <b
 | 5.6 | Masking: per-round masks, per-byte remask, shuffling, dummy rounds, slot re-randomization, inline RNG | Every masked-core suite (maes_kat, gcm, kwm, cmacm, hds1, session, device, BoringSSL differential) unchanged; same output under 3 RNG streams + OS RNG; permutation/dummy χ²; slot `h ≠ ê`, exports unchanged; leak scans 0 hits | Zero-mask: DCA recovers, leak scan trips; remask off: pairwise probe trips; ρ = 0: slot equals ê; biased permutation: χ² fails | Best attack on `hades_sealed_m52` (5.2 core) vs shipped, N ≥ 5000; getrandom → 0 on the shipped `.so` | yes |
 | 5.7 | Anti-DFA redundancy (rounds 7–10, root v4) | All root vectors (C.1, §11 differential, KW) unchanged; v4 body = v3 body + P′; JVM evaluator P = P′ on every block; `root_fault_test` (faults in rounds 7–10 of either path and a patched table byte contaminate, KW → `INVALID_BLOB`) | Contamination off (`root_fault_test_nodfa`): the same fault gives a deterministic 4-byte DFA differential; v3 rejected by the v4 loader | Share of phoenixAES-exploitable faults injected into the live library, `hades_sealed_nodfa` → `hades_sealed` (Phase 4: 200/200 effective in the clear half) | yes |
 | 5.8a | Verify decoys (`n = 7`) | Whole runtime suite under code seeds s1..s3 (hds1 T9: 8 constant pairs, real present, shares fresh), sealed tests, plugin test | Decoys off (`hades_sealed_nodecoy`): forged as in 4.7 | HDS1 forgery candidates and queries per blob (before: 118 / 1 observation, run 50144852209) | yes |
-| 5.8b | Source-level obfuscation | Whole runtime suite under code seeds s1..s3, sealed tests, plugin test | Unobfuscated build (`hades_sealed_noobf`) gives byte-identical outputs | Static time-to-locate the domain unmask (shipped vs `hades_sealed_noobf`) | yes |
+| 5.8b | Source-level obfuscation | Whole runtime suite under code seeds s1..s3, sealed tests, plugin test | `hades_sealed_noobf` (identity header) and the shipped library both conform to the one `harness.expect` (semantics preserved; raw diff precluded by random IVs) | Static time-to-locate the domain unmask (shipped vs `hades_sealed_noobf`) | yes |
 | 5.9 | Anti-instrumentation | `HadesApiTest` and `DemoPayloadTest` green on the emulator with no instrumentation | Detection off (test-only): the Frida hook reads its target and the op stays correct | Pinned `frida-server` hook (before: works; after: op output is garbage) | yes |
 | 5.10 | **Phase 5 close:** re-run all attacks, `attack-report.md` v2 | — | Each attack's control recovers in the same run | Every Phase 4 row, before and after | no |
 
