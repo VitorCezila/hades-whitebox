@@ -20,7 +20,8 @@ object JceAes {
 
 /**
  * Test-only model of the C runtime: evaluates the white-box round function of docs/chow-math.md §8
- * over tables PARSED FROM A BLOB, so it exercises docs/table-format.md too.
+ * over tables PARSED FROM A BLOB, so it exercises docs/table-format.md too. For v4 it also runs the
+ * anti-DFA duplicate P′ and fails the test if its output differs from P's (docs/harden.md §7).
  */
 class ChowEvaluator internal constructor(private val t: ChowTables) {
     companion object {
@@ -65,6 +66,28 @@ class ChowEvaluator internal constructor(private val t: ChowTables) {
         return v[6]
     }
 
+    /** One Chow round (chow-math §8). */
+    private fun round(
+        tyi: Array<IntArray>,
+        x1: Array<Array<Array<IntArray>>>,
+        mbl: Array<Array<IntArray>>,
+        x2: Array<Array<Array<IntArray>>>,
+        s: IntArray,
+    ): IntArray {
+        val next = IntArray(16)
+        for (c in 0 until 4) {
+            val a = IntArray(4) { r -> tyi[r + 4 * c][s[Aes.src(r + 4 * c)]] }
+            val u = xorTree(x1[c], a)
+            val m = IntArray(4) { tt -> mbl[c][tt][(u ushr (8 * tt)) and 0xff] }
+            val v = xorTree(x2[c], m)
+            for (k in 0 until 4) next[k + 4 * c] = (v ushr (8 * k)) and 0xff
+        }
+        return next
+    }
+
+    /** The anti-DFA duplicate (format v4), or null. */
+    internal val dup: PathTables? get() = t.dup
+
     /** Decrypts one block; [roundStates] (optional) receives the (encoded) state after rounds 1..9. */
     fun decrypt(ct: ByteArray, roundStates: MutableList<ByteArray>? = null): ByteArray {
         require(ct.size == 16)
@@ -75,19 +98,22 @@ class ChowEvaluator internal constructor(private val t: ChowTables) {
             val dIn = gTree(e.inTree, leaf)
             for (p in 0 until 8) s[p] = ((dIn ushr (8 * p)) and 0xff).toInt()
         }
+        var s6: IntArray? = null
         for (i in 0 until 9) {
-            val next = IntArray(16)
-            for (c in 0 until 4) {
-                val a = IntArray(4) { r -> t.tyi[i][r + 4 * c][s[Aes.src(r + 4 * c)]] }
-                val u = xorTree(t.x1[i][c], a)
-                val m = IntArray(4) { tt -> t.mbl[i][c][tt][(u ushr (8 * tt)) and 0xff] }
-                val v = xorTree(t.x2[i][c], m)
-                for (k in 0 until 4) next[k + 4 * c] = (v ushr (8 * k)) and 0xff
-            }
-            s = next
+            s = round(t.tyi[i], t.x1[i], t.mbl[i], t.x2[i], s)
             roundStates?.add(ByteArray(16) { s[it].toByte() })
+            if (i == ChowGenerator.DUP_FIRST_ROUND - 2) s6 = s
         }
         val out = IntArray(16) { j -> t.t10[j][s[Aes.src(j)]] }
+        t.dup?.let { d ->
+            // v4 (docs/harden.md §7): P′ runs rounds 7..9 and T10′ from the shared round-6 state;
+            // its T10′ output is under the same encoding as T10's, so it must equal [out] exactly.
+            // A test-only model: the runtime contaminates on divergence, here it is a test failure.
+            var q = s6!!
+            for (n in 0 until ChowGenerator.DUP_ROUNDS) q = round(d.tyi[n], d.x1[n], d.mbl[n], d.x2[n], q)
+            val out2 = IntArray(16) { j -> d.t10[j][q[Aes.src(j)]] }
+            if (!out.contentEquals(out2)) throw AssertionError("anti-DFA paths P and P′ diverge")
+        }
         t.ext?.let { e ->
             // Output layer: T10's A-half bytes (under D_out) → raw G(pt_A); bytes 8..15 pass through.
             val leaf = LongArray(8) { j -> e.go[j][out[j]] }
