@@ -30,6 +30,25 @@ internal object CodeHeaders {
     private val CONST_PERSONALIZATION = "hades/constants/v1".toByteArray(Charsets.US_ASCII)
     private val SYMBOL_PERSONALIZATION = "hades/symbols/v1".toByteArray(Charsets.US_ASCII)
     private val OBF_DECOY_PERSONALIZATION = "hades/obf/decoy/v1".toByteArray(Charsets.US_ASCII)
+    private val OBF_CF_PERSONALIZATION = "hades/obf/v1".toByteArray(Charsets.US_ASCII)
+
+    /** The seal KDF label split at its point of use (docs/harden.md §8b; hds_engine_embedded.c). */
+    private val SEAL_LABEL = "hades/seal/v2".toByteArray(Charsets.US_ASCII)
+
+    /** One flattened critical routine (docs/harden.md §8b): its dispatcher has [states] live block
+     * states S0..S{states-1} and [dead] never-produced labels D0..D{dead-1}. Normative and
+     * append-only — matches the committed default runtime/obf/hds_obf_cf.h and the flattened bodies
+     * in runtime/src. */
+    class CfRoutine(val tag: String, val states: Int, val dead: Int)
+
+    val OBF_CF_ROUTINES: List<CfRoutine> = listOf(
+        CfRoutine("DOM", 4, 2),  // hds_domain_to_shares / _rr
+        CfRoutine("DFS", 2, 1),  // hds_domain_from_shares
+        CfRoutine("VFY", 4, 2),  // hds1_verify_decoyed
+        CfRoutine("ENC", 4, 1),  // encode_via_shares
+        CfRoutine("DFA", 3, 1),  // hds_root anti-DFA fold
+        CfRoutine("SEAL", 5, 1), // HDS_Engine_Provision unmask
+    )
 
     /** One set of constants that must be pairwise far apart; [cType] is the C cast in the define. */
     class ConstSet(val tag: String, val cType: String, val names: List<String>)
@@ -203,11 +222,80 @@ internal object CodeHeaders {
         return sb.toString()
     }
 
-    /** Writes all three headers for [codeSeed] into [outDir], scanning [runtimeInclude]. */
+    /**
+     * Per-routine dispatcher state numbers for the control-flow obfuscation (docs/harden.md §8b),
+     * from `DRBG(code_seed, "hades/obf/v1")`. For each routine in [OBF_CF_ROUTINES], `states + dead`
+     * distinct u32 labels, pairwise ≥ [MIN_DISTANCE] bits apart (reusing [accept]/[drawSet]): the
+     * first `states` are S0.., the rest the never-produced dead labels D0.. . Keyed by routine tag.
+     */
+    fun drawObfCf(codeSeed: ByteArray): Map<String, List<Int>> {
+        val s = DrbgStream.fromSeed(codeSeed, OBF_CF_PERSONALIZATION)
+        try {
+            val next = { s.nextByte() or (s.nextByte() shl 8) or (s.nextByte() shl 16) or (s.nextByte() shl 24) }
+            val out = LinkedHashMap<String, List<Int>>()
+            for (r in OBF_CF_ROUTINES) out[r.tag] = drawSet(r.states + r.dead, next)
+            return out
+        } finally {
+            s.wipe()
+        }
+    }
+
+    /** The seal-label split halves (a, b) with a ⊕ b = [SEAL_LABEL], a drawn from the obf-cf stream
+     * continued after the state numbers so no stream is reused. Returns (a, b). */
+    fun drawSealLabelSplit(codeSeed: ByteArray): Pair<ByteArray, ByteArray> {
+        val s = DrbgStream.fromSeed(codeSeed, OBF_CF_PERSONALIZATION)
+        try {
+            // advance past the state-number draws so the split is an independent slice of the stream
+            val next = { s.nextByte() or (s.nextByte() shl 8) or (s.nextByte() shl 16) or (s.nextByte() shl 24) }
+            for (r in OBF_CF_ROUTINES) drawSet(r.states + r.dead, next)
+            val a = ByteArray(SEAL_LABEL.size) { s.nextByte().toByte() }
+            val b = ByteArray(SEAL_LABEL.size) { (a[it].toInt() xor SEAL_LABEL[it].toInt()).toByte() }
+            return a to b
+        } finally {
+            s.wipe()
+        }
+    }
+
+    private fun appendByteArray(sb: StringBuilder, name: String, len: Int, row: ByteArray) {
+        sb.append("__attribute__((unused)) static const uint8_t $name[$len] = {")
+        sb.append(row.joinToString(", ") { "0x%02x".format(it.toInt() and 0xff) })
+        sb.append("};\n")
+    }
+
+    /** `hds_obf_cf.h` for [codeSeed]: HDS_CF_ACTIVE 1, the same primitive macros as the committed
+     * default runtime/obf/hds_obf_cf.h, per-routine shuffled state numbers and the split seal
+     * label. Overrides the identity default when on the include path before it. */
+    fun emitObfCf(codeSeed: ByteArray): String {
+        val labels = drawObfCf(codeSeed)
+        val (la, lb) = drawSealLabelSplit(codeSeed)
+        val sb = StringBuilder(BANNER)
+        sb.append("#ifndef HADES_HDS_OBF_CF_H\n#define HADES_HDS_OBF_CF_H\n\n#include <stdint.h>\n\n")
+        sb.append("#define HDS_CF_ACTIVE 1\n\n")
+        sb.append("#if HDS_CF_ACTIVE && (defined(__GNUC__) || defined(__clang__))\n")
+        sb.append("static inline uint32_t hds_cf_barrier(uint32_t v) {\n")
+        sb.append("    __asm__ __volatile__(\"\" : \"+r\"(v));\n    return v;\n}\n")
+        sb.append("#else\nstatic inline uint32_t hds_cf_barrier(uint32_t v) { return v; }\n#endif\n")
+        sb.append("#define HDS_CF_BARRIER(v) hds_cf_barrier((uint32_t)(v))\n\n")
+        sb.append("#define HDS_CF_DEAD(acc) ((acc) = (uint8_t)(((acc) << 1) ^ ((acc) >> 3) ^ 0x6bu))\n\n")
+        for (r in OBF_CF_ROUTINES) {
+            val v = labels.getValue(r.tag)
+            for (i in 0 until r.states) sb.append("#define HDS_CF_${r.tag}_S$i ((uint32_t)0x%08Xu)\n".format(v[i]))
+            for (j in 0 until r.dead) sb.append("#define HDS_CF_${r.tag}_D$j ((uint32_t)0x%08Xu)\n".format(v[r.states + j]))
+            sb.append('\n')
+        }
+        sb.append("#define HDS_CF_SEAL_LABEL_LEN ${SEAL_LABEL.size}\n")
+        appendByteArray(sb, "hds_cf_seal_label_a", SEAL_LABEL.size, la)
+        appendByteArray(sb, "hds_cf_seal_label_b", SEAL_LABEL.size, lb)
+        sb.append("\n#endif /* HADES_HDS_OBF_CF_H */\n")
+        return sb.toString()
+    }
+
+    /** Writes all four code-seed headers into [outDir], scanning [runtimeInclude]. */
     fun writeHeaders(codeSeed: ByteArray, runtimeInclude: File, outDir: File) {
         outDir.mkdirs()
         File(outDir, "hds_consts.h").writeText(emitConsts(drawConstants(codeSeed)))
         File(outDir, "hds_symbols.h").writeText(emitSymbols(drawSymbols(codeSeed, scanSymbols(runtimeInclude))))
         File(outDir, "hds_obf.h").writeText(emitObf(codeSeed))
+        File(outDir, "hds_obf_cf.h").writeText(emitObfCf(codeSeed))
     }
 }
