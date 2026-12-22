@@ -65,9 +65,17 @@ How T is extracted from the trace (candidate_tags) -- CORRECTED MODEL (step 4.7)
   only disambiguate the trace columns, so the reported query count is the trace cost, not the
   oracle's information cost.
 
+Before/after (step 5.8a). A verify-side countermeasure was added to HDS1 import. --gate runs the
+oracle against the pre-countermeasure control libhades_sealed_nodecoy.so (the decoys off): the
+blob must still forge and GCM-verify live -> FORGERY ACCEPTED (this proves the oracle works, §7
+decision 6). --target runs the SAME oracle against the shipped libhades_sealed.so and expects it
+to be DEFEATED: the candidate tags collapse and none imports -> FORGERY NOT RECOVERED; a FORGERY
+ACCEPTED on the shipped target would be a real break of the countermeasure. The oracle itself is
+unchanged across the two modes -- only the measured library and the expected verdict differ.
+
 Authoritative numbers come from CI (the ctests in attacks/CMakeLists.txt). The extraction math
 is validated here against a synthetic trace (--self-test). No security claim is made (CLAUDE.md
-section 1): this is a measured, documented break (key-domain.md section 9.2).
+section 1): this is a measured, documented break/cost (key-domain.md section 9.2).
 """
 import argparse
 import collections
@@ -672,7 +680,7 @@ def selftest():
 
 # -------------------------------------------------------------------- main
 def run(a, workdir):
-    res = {"queries": 0, "trace_bytes": 0, "acq_s": 0.0, "note": ""}
+    res = {"queries": 0, "trace_bytes": 0, "acq_s": 0.0, "note": "", "candidates": 0, "imported": 0}
     try:
         fixture = pick_fixture(a.blob_dir)
     except (OSError, ValueError) as e:
@@ -715,12 +723,14 @@ def run(a, workdir):
                            a.max_cols, a.max_cands, verbose=True)
     print("[forge] share recombination produced %d candidate tags; selecting by live import"
           % len(cands))
+    res["candidates"] = len(cands)
     if not cands:
         res["note"] = ("no share-pair candidate found in the verify window across %d traces "
                        "(expected two masked-CMAC tag shares t0, t1 with t0 XOR t1 constant)"
                        % len(vecs))
         return ("gate_nokey", None), None, res
     T, n_ok = import_batch(a, base, cands, workdir)
+    res["imported"] = n_ok
     print("[forge] live import of %d candidates: %d accepted" % (len(cands), n_ok))
     if T is None:
         res["note"] = ("none of the %d share-recombination candidates imported; the two shares "
@@ -759,6 +769,10 @@ def main():
     ap.add_argument("--tools-dir", default=os.environ.get("HADES_TOOLS_DIR"),
                     help="built SCM tools: <dir>/prefix/bin/{valgrind,texttrace}")
     ap.add_argument("--gate", action="store_true", help="gate mode: use the oracle, expect ACCEPTANCE")
+    ap.add_argument("--target", action="store_true",
+                    help="target mode (after): run the oracle but EXPECT it to be DEFEATED (the "
+                         "verify-side countermeasure holds -> FORGERY NOT RECOVERED); a FORGERY "
+                         "ACCEPTED here is a real break of the countermeasure")
     ap.add_argument("--no-oracle", action="store_true",
                     help="negative control: skip the oracle (guess the tag), expect REJECTION")
     # Tractability / acquisition knobs.
@@ -807,12 +821,14 @@ def main():
     cpu = round(time.process_time() - cpu0, 3)
     wall = round(time.time() - wall0, 3)
 
+    mode = "no-oracle" if a.no_oracle else ("target" if a.target else "gate")
     print("[forge] T4 HDS1 forgery: mode=%s queries=%d acq=%.3fs cpu=%.3fs"
-          % ("no-oracle" if a.no_oracle else "gate", res["queries"], res["acq_s"], cpu))
+          % (mode, res["queries"], res["acq_s"], cpu))
     print("[forge] note:", res["note"])
 
     costs = {"queries": res["queries"], "oracle_observations_min": 1, "wall_s": wall,
-             "cpu_s": cpu, "acquisition_s": res["acq_s"], "trace_bytes": res["trace_bytes"]}
+             "cpu_s": cpu, "acquisition_s": res["acq_s"], "trace_bytes": res["trace_bytes"],
+             "candidates": res["candidates"], "imported": res["imported"]}
 
     # ---- negative control ----
     if a.no_oracle:
@@ -833,6 +849,32 @@ def main():
         print("NEGATIVE CONTROL FAILED: the engine accepted a forged blob WITHOUT the oracle",
               file=sys.stderr)
         write_report(a, False, None, costs, res["note"] + " -- UNEXPECTED acceptance", None)
+        return 1
+
+    # ---- target (after): the verify-side countermeasure is expected to DEFEAT the oracle ----
+    if a.target:
+        kind, accepted = outcome if outcome else ("gate", False)
+        if kind == "gate" and accepted:
+            T, check_cmd = keyinfo
+            print("FORGERY ACCEPTED: the shipped library did NOT defeat the forgery oracle -- a "
+                  "generator-never-issued HDS1 blob imported and GCM-verified under the C.1 key. "
+                  "That is a real break of the verify-side countermeasure, not the expected hold.",
+                  file=sys.stderr)
+            write_report(a, True, T, costs, res["note"], check_cmd)
+            return 1
+        if kind in ("gate", "gate_nokey"):
+            # The oracle ran (traces captured) but produced no importable tag: the decoys defeated
+            # share recombination. This is the expected hold (not recovered within budget).
+            print("FORGERY NOT RECOVERED: the forgery oracle ran against the shipped library but no "
+                  "share-recombination candidate imported (%d candidate tags, %d imported from %d "
+                  "live queries); the verify-side countermeasure defeated the extractor. %s"
+                  % (res["candidates"], res["imported"], res["queries"], res["note"]))
+            write_report(a, False, None, costs, res["note"], None)
+            return 0
+        # tools / capture / fixture unavailable: the attack could not run, so nothing is measured
+        # (needs_tools guarantees the tracer is present in the measured lane).
+        print("TARGET COULD NOT RUN: %s" % res["note"], file=sys.stderr)
+        write_report(a, False, None, costs, res["note"], None)
         return 1
 
     # ---- gate ----
