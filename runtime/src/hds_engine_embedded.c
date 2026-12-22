@@ -32,11 +32,14 @@
 #include "hds_embedded.h"
 #include "hds_engine.h"
 #include "hds_engine_internal.h"
+#include "hds_obf_cf.h"
 #include "hds_root.h"
 #include "hds_selfcheck.h"
 #include "hds_sha256.h"
 
-static const uint8_t SEAL_LABEL[13] = {'h', 'a', 'd', 'e', 's', '/', 's', 'e', 'a', 'l', '/', 'v', '2'};
+/* The seal KDF label "hades/seal/v2" is reconstructed at its point of use from the split halves of
+ * hds_obf_cf.h, so the per-seed image holds no contiguous copy (docs/harden.md §8b). The identity
+ * default halves give exactly these bytes. */
 
 static void wipe(void *p, size_t n) {
     volatile uint8_t *v = (volatile uint8_t *)p;
@@ -54,29 +57,68 @@ HDS_Result HDS_Engine_Init(HDS_Engine **engine) {
 HDS_Result HDS_Engine_Provision(HDS_Engine *engine, const uint8_t *env, size_t len) {
     uint8_t hdse_deliv[HDS_DOMAIN_FILE_LEN]; /* the clear HDSE the backend delivered (176 B) */
     uint8_t md[HDS_SELFCHECK_MD_LEN], mask[HDS_SEAL_LEN], hdse_used[HDS_SEAL_LEN];
+    uint8_t seal_label[HDS_CF_SEAL_LABEL_LEN];
     hds_domain dom;
-    HDS_Result res;
+    HDS_Result res = HDS_ERR_INTERNAL;
     size_t i;
+    uint8_t cf_acc = 0;
+    uint32_t st;
 
     if (engine == NULL || env == NULL) return HDS_ERR_ARG;
 
-    res = hds_engine_unwrap_domain(engine, env, len, hdse_deliv);
-    if (res != HDS_OK) return res; /* bad env_dom: the engine stays unprovisioned */
-
-    hds_selfcheck_md(md);
-    if (hds_kdf_hmac_sha256(md, sizeof md, SEAL_LABEL, sizeof SEAL_LABEL, NULL, 0, mask, sizeof mask) != 0) {
-        memset(mask, 0, sizeof mask); /* unreachable for these fixed lengths */
+    /* Flattened dispatcher (docs/harden.md §8b; states HDS_CF_SEAL_*): S0 unwraps the delivered
+     * HDSE, S1 recomputes the seal mask (KDF over the self-check digest, label joined from its
+     * split halves), S2 unmasks HDSE, S3 loads E and provisions, S4 wipes and returns. */
+    st = HDS_CF_BARRIER(HDS_CF_SEAL_S0);
+    for (;;) {
+        int cf_stop = 0;
+        switch (st) {
+        case HDS_CF_SEAL_S0:
+            res = hds_engine_unwrap_domain(engine, env, len, hdse_deliv);
+            if (res != HDS_OK) return res; /* bad env_dom: the engine stays unprovisioned, no wipe */
+            st = HDS_CF_BARRIER(HDS_CF_SEAL_S1);
+            break;
+        case HDS_CF_SEAL_S1:
+            hds_selfcheck_md(md);
+            for (i = 0; i < HDS_CF_SEAL_LABEL_LEN; i++) {
+                seal_label[i] = (uint8_t)(hds_cf_seal_label_a[i] ^ hds_cf_seal_label_b[i]);
+            }
+            if (hds_kdf_hmac_sha256(md, sizeof md, seal_label, sizeof seal_label, NULL, 0, mask,
+                                    sizeof mask) != 0) {
+                memset(mask, 0, sizeof mask); /* unreachable for these fixed lengths */
+            }
+            st = HDS_CF_BARRIER(HDS_CF_SEAL_S2);
+            break;
+        case HDS_CF_SEAL_S2:
+            for (i = 0; i < HDS_SEAL_LEN; i++) {
+                hdse_used[i] = (uint8_t)(hdse_deliv[i] ^ hds_emb_seal[i] ^ mask[i]);
+            }
+            st = HDS_CF_BARRIER(HDS_CF_SEAL_S3);
+            break;
+        case HDS_CF_SEAL_S3:
+            hds_domain_load_raw(&dom, hdse_used + HDS_DOMAIN_HEADER_LEN);
+            res = hds_engine_set_provisioned(engine, &dom);
+            st = HDS_CF_BARRIER(HDS_CF_SEAL_S4);
+            break;
+        case HDS_CF_SEAL_S4:
+            cf_stop = 1;
+            break;
+        case HDS_CF_SEAL_D0:
+            HDS_CF_DEAD(cf_acc);
+            st = HDS_CF_BARRIER(HDS_CF_SEAL_S4);
+            break;
+        default:
+            st = HDS_CF_BARRIER(HDS_CF_SEAL_S4); /* fail-closed */
+            break;
+        }
+        if (cf_stop) break;
     }
-    for (i = 0; i < HDS_SEAL_LEN; i++) {
-        hdse_used[i] = (uint8_t)(hdse_deliv[i] ^ hds_emb_seal[i] ^ mask[i]);
-    }
-    hds_domain_load_raw(&dom, hdse_used + HDS_DOMAIN_HEADER_LEN);
-    res = hds_engine_set_provisioned(engine, &dom);
 
     wipe(hdse_deliv, sizeof hdse_deliv);
     wipe(md, sizeof md);
     wipe(mask, sizeof mask);
     wipe(hdse_used, sizeof hdse_used);
+    wipe(seal_label, sizeof seal_label);
     wipe(&dom, sizeof dom);
     return res;
 }
