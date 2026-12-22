@@ -349,13 +349,14 @@ jobs:
       # (libhades_sealed_stagea.so), test hooks incl. the zero-mask RNG (libhades_sealed_th.so), the
       # pre-seal image (libhades_unsealed.so), the 5.2 masked core + libc getrandom
       # (libhades_sealed_m52.so, the 5.6 "before"), the anti-DFA contamination off
-      # (libhades_sealed_nodfa.so, the 5.7 "before").
+      # (libhades_sealed_nodfa.so, the 5.7 "before"), the HDS1 verify decoys off
+      # (libhades_sealed_nodecoy.so, the 5.8a "before").
       - name: Release sealed library + attack controls (example secrets)
         run: |
           cmake -S runtime -B build/runtime-rel -DCMAKE_BUILD_TYPE=Release -DHADES_ATTACK_CONTROLS=ON \
             -DHADES_TEST_BLOB_DIR="$PWD/generator/build/test-blobs" \
             -DHADES_GENERATOR="$PWD/generator/build/install/generator/bin/generator"
-          cmake --build build/runtime-rel --target hades_sealed hades_sealed_th hades_sealed_stagea hades_sealed_m52 hades_sealed_m52_th hades_sealed_nodfa
+          cmake --build build/runtime-rel --target hades_sealed hades_sealed_th hades_sealed_stagea hades_sealed_m52 hades_sealed_m52_th hades_sealed_nodfa hades_sealed_nodecoy
           ls -l build/runtime-rel/sealed/*.so
 
       # 5.6 latency (docs/harden.md section 6 "Fixing D"): the masked core per block, 5.2 core vs the
@@ -558,6 +559,7 @@ jobs:
             build/runtime-rel/sealed/libhades_sealed_m52.so
             build/runtime-rel/sealed/libhades_sealed_m52_th.so
             build/runtime-rel/sealed/libhades_sealed_nodfa.so
+            build/runtime-rel/sealed/libhades_sealed_nodecoy.so
             build/attacks/hades_driver
             build/attacks/harness.script
             build/attacks/reports/
