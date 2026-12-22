@@ -7,23 +7,25 @@ import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/** docs/table-format.md HDSR v3: layout, round trip, C emitter, determinism, no-leak sanity. */
+/** docs/table-format.md HDSR v4: layout, round trip, C emitter, determinism, no-leak sanity. */
 class TableBlobTest {
     private val key = hex(Fips197Vectors.C1_KEY)
     private val e1 = DomainEncoding.sample(ExampleDataSeeds.EXAMPLE_DATA_SEED_1)
 
     @Test
-    fun sizeAndHeaderMatchFormatV3() {
+    fun sizeAndHeaderMatchFormatV4() {
         val blob = TableBlob.write(ChowGenerator.generate(key, ExampleSeeds.EXAMPLE_SEED_1, e1))
         assertEquals(520_192, TableBlob.BODY_V12_LEN) // docs/chow-math.md §9 (packed XOR tables)
         assertEquals(61_952, TableBlob.EXT_LEN) // docs/harden.md §2 root external-encoding layers
         assertEquals(582_144, TableBlob.BODY_V3_LEN)
-        assertEquals(16 + 582_144, blob.size)
+        assertEquals(176_128, TableBlob.DUP_LEN) // docs/harden.md §7: rounds 7..9 + T10′
+        assertEquals(758_272, TableBlob.BODY_V4_LEN)
+        assertEquals(16 + 758_272, blob.size)
         assertEquals("HDSR", String(blob, 0, 4, Charsets.US_ASCII))
-        assertEquals(3, blob[4].toInt()) // version, LE u16
+        assertEquals(4, blob[4].toInt()) // version, LE u16
         assertEquals(0, blob[5].toInt())
         assertEquals(Stage.C.code, blob[6].toInt())
-        println("Chow root blob v3: ${blob.size} bytes (body ${TableBlob.BODY_V3_LEN})")
+        println("Chow root blob v4: ${blob.size} bytes (body ${TableBlob.BODY_V4_LEN})")
     }
 
     @Test

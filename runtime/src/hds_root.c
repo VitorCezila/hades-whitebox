@@ -1,7 +1,8 @@
 /*
- * hds_root.c — evaluator for the Chow decryption root, blob format v3 (v2 body + the root
+ * hds_root.c — evaluator for the Chow decryption root, blob format v4 (v2 body + the root
  * external-encoding layers of docs/harden.md §2: the matrix L, an input layer that removes G before
- * round 1, and an output layer that re-applies G after T10).
+ * round 1, and an output layer that re-applies G after T10; plus the anti-DFA duplicate of rounds
+ * 7..10 of docs/harden.md §7, whose divergence contaminates the output branch-free).
  *
  * Spec: docs/chow-math.md §8 (pipeline), docs/harden.md §2 (G) and docs/table-format.md (layout).
  * The executable model is the test-only ChowEvaluator (generator/src/test/.../ChowTestSupport.kt).
@@ -13,6 +14,8 @@
 #include "hds_root.h"
 
 #include <string.h>
+
+#include "hds_rng.h"
 
 /* ---- Layout (docs/table-format.md "Body") ---- */
 #define TYI_LEN (16u * 256u * 4u)                /* 16,384 */
@@ -30,6 +33,9 @@
 
 #if OFF_T10 + T10_LEN != HDS_ROOT_BODY_V12_LEN
 #error "table layout does not add up to the v1/v2 body length"
+#endif
+#if ROUND_LEN != HDS_ROOT_ROUND_LEN || T10_LEN != HDS_ROOT_T10_LEN
+#error "round / T10 lengths disagree with hds_root.h"
 #endif
 
 /* InvShiftRows source index, chow-math §2: src(r + 4c) = r + 4((c - r) mod 4). Read as SRC[j] & 15:
@@ -145,11 +151,98 @@ void hds_root_apply_g(const hds_root *root, const uint8_t in8[8], uint8_t out8[8
     store_le64(y, out8);
 }
 
+/*
+ * Value barrier: the compiler can no longer reason about `v`, so the fold below stays arithmetic
+ * (no compare-and-branch on the divergence) and the duplicate path is never dead code.
+ */
+static uint8_t root_vbarrier(uint8_t v) {
+#if defined(__GNUC__) || defined(__clang__)
+    __asm__ __volatile__("" : "+r"(v));
+#endif
+    return v;
+}
+
+#ifdef HADES_TEST_HOOKS
+static unsigned fault_path, fault_round, fault_byte;
+static uint8_t fault_val;
+
+void hds_test_root_fault(unsigned path, unsigned round, unsigned byte, uint8_t xor_val) {
+    fault_path = path;
+    fault_round = round;
+    fault_byte = byte & 15u;
+    fault_val = xor_val;
+}
+
+/* Round `round` (1..10) of path `path` is about to read `s`. Rounds 1..6 are shared; fault_path 2
+ * hits both paths alike (the shared round-7 input of the stated limit, docs/harden.md §7). */
+static void root_fault(unsigned path, unsigned round, uint8_t s[16]) {
+    if (fault_val != 0u && fault_round == round &&
+        (round < HDS_ROOT_DUP_FIRST_ROUND || fault_path == path || fault_path == 2u)) {
+        s[fault_byte] ^= fault_val;
+    }
+}
+#define ROOT_FAULT(path, round, s) root_fault((path), (round), (s))
+#else
+#define ROOT_FAULT(path, round, s) ((void)(path), (void)(round), (void)(s))
+#endif
+
+/* One Chow round (chow-math §8) over the tables at `round`, state `s` updated in place. */
+static void root_round(const uint8_t *round, uint8_t s[16]) {
+    const uint8_t *tyi = round + OFF_TYI;
+    const uint8_t *x1 = round + OFF_X1;
+    const uint8_t *mbl = round + OFF_MBL;
+    const uint8_t *x2 = round + OFF_X2;
+    uint8_t next[16];
+    uint32_t a[4], m[4];
+    unsigned c, r, t, k, j;
+    for (c = 0; c < 4u; c++) {
+        uint32_t u, v;
+        for (r = 0; r < 4u; r++) {
+            j = r + 4u * c;
+            a[r] = load_le32(tyi + 4u * (256u * j + s[SRC[j] & 15u]));
+        }
+        u = xor_tree(x1, c, a);
+        for (t = 0; t < 4u; t++) {
+            m[t] = load_le32(mbl + 4u * (256u * (4u * c + t) + ((u >> (8u * t)) & 0xFFu)));
+        }
+        v = xor_tree(x2, c, m);
+        for (k = 0; k < 4u; k++) next[k + 4u * c] = (uint8_t)(v >> (8u * k));
+    }
+    memcpy(s, next, 16);
+    root_memzero(next, sizeof next);
+    root_memzero(a, sizeof a);
+    root_memzero(m, sizeof m);
+}
+
+/* T10 (byte-wise final T-boxes, chow-math §8) over the tables at `t10`. */
+static void root_t10(const uint8_t *t10, const uint8_t s[16], uint8_t out[16]) {
+    unsigned j;
+    for (j = 0; j < 16u; j++) out[j] = t10[256u * j + s[SRC[j] & 15u]];
+}
+
+/*
+ * Rounds 7..9 and T10 of one path from the shared round-6 state. `rounds` points at that path's
+ * round-7 tables (consecutive rounds, ROUND_LEN apart), `t10` at its final T-boxes.
+ */
+static void root_tail(const uint8_t *rounds, const uint8_t *t10, unsigned path,
+                      const uint8_t s6[16], uint8_t out[16]) {
+    uint8_t s[16];
+    unsigned i;
+    memcpy(s, s6, 16);
+    for (i = 0; i < HDS_ROOT_DUP_ROUNDS; i++) {
+        ROOT_FAULT(path, HDS_ROOT_DUP_FIRST_ROUND + i, s);
+        root_round(rounds + i * ROUND_LEN, s);
+    }
+    ROOT_FAULT(path, 10u, s);
+    root_t10(t10, s, out);
+    root_memzero(s, sizeof s);
+}
+
 void hds_root_decrypt_block(const hds_root *root, const uint8_t in[HDS_ROOT_BLOCK],
                             uint8_t out[HDS_ROOT_BLOCK]) {
-    uint8_t s[16], next[16];
-    uint32_t a[4], m[4];
-    unsigned i, c, r, t, k, j;
+    uint8_t s[16], r1[16], r2[16], rnd[16];
+    unsigned i, j;
+    uint8_t d, mu;
 
     memcpy(s, in, 16);
     /* Input layer (docs/harden.md §2): bytes 0..7 (= G(A)) become clear A under the round-1 input
@@ -163,31 +256,29 @@ void hds_root_decrypt_block(const hds_root *root, const uint8_t in[HDS_ROOT_BLOC
         din = gtree64(intree, leaf);
         for (b = 0; b < 8u; b++) s[b] = (uint8_t)(din >> (8u * b));
     }
-    for (i = 0; i < 9u; i++) {
-        const uint8_t *round = root->body + i * ROUND_LEN;
-        const uint8_t *tyi = round + OFF_TYI;
-        const uint8_t *x1 = round + OFF_X1;
-        const uint8_t *mbl = round + OFF_MBL;
-        const uint8_t *x2 = round + OFF_X2;
-        for (c = 0; c < 4u; c++) {
-            uint32_t u, v;
-            for (r = 0; r < 4u; r++) {
-                j = r + 4u * c;
-                a[r] = load_le32(tyi + 4u * (256u * j + s[SRC[j] & 15u]));
-            }
-            u = xor_tree(x1, c, a);
-            for (t = 0; t < 4u; t++) {
-                m[t] = load_le32(mbl + 4u * (256u * (4u * c + t) + ((u >> (8u * t)) & 0xFFu)));
-            }
-            v = xor_tree(x2, c, m);
-            for (k = 0; k < 4u; k++) next[k + 4u * c] = (uint8_t)(v >> (8u * k));
-        }
-        memcpy(s, next, 16);
+    /* Rounds 1..6, shared by both paths. */
+    for (i = 0; i < HDS_ROOT_DUP_FIRST_ROUND - 1u; i++) {
+        ROOT_FAULT(0u, i + 1u, s);
+        root_round(root->body + i * ROUND_LEN, s);
     }
-    {
-        const uint8_t *t10 = root->body + OFF_T10;
-        for (j = 0; j < 16u; j++) next[j] = t10[256u * j + s[SRC[j] & 15u]];
-    }
+    /* Anti-DFA (docs/harden.md §7): rounds 7..10 over P (the main tables) and over P' (the
+     * duplicate, independently encoded); both T10 outputs are under the same external encoding. */
+    root_tail(root->body + (HDS_ROOT_DUP_FIRST_ROUND - 1u) * ROUND_LEN, root->body + OFF_T10, 0u, s, r1);
+    root_tail(root->body + HDS_ROOT_OFF_DUP, root->body + HDS_ROOT_OFF_DUP_T10, 1u, s, r2);
+    /* d = OR of the 16 differences; mu = 0xFF iff d != 0, by arithmetic: (d + 0xFF) >> 8 is 1 iff
+     * d >= 1. A divergence XORs fresh random bytes into the result. A failed RNG leaves rnd zeroed
+     * (hds_rng_fill), which is a stated limit (docs/harden.md §7), not an error path. */
+    d = 0;
+    for (j = 0; j < 16u; j++) d |= (uint8_t)(r1[j] ^ r2[j]);
+    d = root_vbarrier(d);
+    mu = root_vbarrier((uint8_t)(0u - ((((unsigned)d) + 0xFFu) >> 8)));
+#ifdef HADES_ROOT_CTL_NO_ANTIDFA
+    /* Attack control only (hades_sealed_nodfa, never shipped): both paths still run, the
+     * divergence is computed, and it is ignored. */
+    mu = 0u;
+#endif
+    (void)hds_rng_fill(rnd, sizeof rnd);
+    for (j = 0; j < 16u; j++) r1[j] = (uint8_t)(r1[j] ^ (mu & rnd[j]));
     /* Output layer (docs/harden.md §2): T10's A-half bytes (under D_out) become raw G(pt_A); bytes
      * 8..15 (= Ê(pt)) pass through. */
     {
@@ -195,14 +286,14 @@ void hds_root_decrypt_block(const hds_root *root, const uint8_t in[HDS_ROOT_BLOC
         const uint8_t *outtree = root->body + HDS_ROOT_OFF_OUTTREE;
         uint64_t leaf[8], graw;
         unsigned b;
-        for (b = 0; b < 8u; b++) leaf[b] = load_le64(go + 8u * (256u * b + next[b]));
+        for (b = 0; b < 8u; b++) leaf[b] = load_le64(go + 8u * (256u * b + r1[b]));
         graw = gtree64(outtree, leaf);
-        for (b = 0; b < 8u; b++) next[b] = (uint8_t)(graw >> (8u * b));
+        for (b = 0; b < 8u; b++) r1[b] = (uint8_t)(graw >> (8u * b));
     }
-    memcpy(out, next, 16); /* `out` written last, so in/out may alias */
+    memcpy(out, r1, 16); /* `out` written last, so in/out may alias */
 
     root_memzero(s, sizeof s);
-    root_memzero(next, sizeof next);
-    root_memzero(a, sizeof a);
-    root_memzero(m, sizeof m);
+    root_memzero(r1, sizeof r1);
+    root_memzero(r2, sizeof r2);
+    root_memzero(rnd, sizeof rnd);
 }

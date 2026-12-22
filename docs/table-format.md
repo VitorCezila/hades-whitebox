@@ -1,7 +1,8 @@
-# Chow root table blob — format v3
+# Chow root table blob — format v4
 
-_Status: implemented by `generator/` (`TableBlob.kt`, `RootExt.kt`, `CEmitter.kt`) and `runtime/`
-(`hds_root.c`). Last updated: 2026-12-20 (v3: the root external encoding G of `docs/harden.md` §2)._
+_Status: implemented by `generator/` (`TableBlob.kt`, `RootExt.kt`, `ChowGenerator.kt`, `CEmitter.kt`)
+and `runtime/` (`hds_root.c`). Last updated: 2026-12-22 (v4: the anti-DFA duplicate of rounds 7–10,
+`docs/harden.md` §7; v3: the root external encoding G of §2)._
 
 This is the generator → runtime hand-off for the white-box AES-128 decryption root specified in
 `docs/chow-math.md`, with the domain encoding of `docs/key-domain.md` §4 and the root external
@@ -25,8 +26,15 @@ takes the code seed (tables, G) and the data seed (E).
 The nine-round body and T10 are otherwise the v2 tables for the same (code seed, key): a v3 blob's
 main-table body (its first `520,192` bytes) equals the v2 blob's except the A-half round-1
 TyiTables and A-half T10 (which carry `D_in`/`D_out`), and with `G` forced to the identity it
-equals them byte for byte (checked by `RootV3Test`). **v2** (Ê only, no G) and **v1** (Phase 1, no
-Ê) are retired: the runtime rejects both, and the generator writes them only in tests.
+equals them byte for byte (checked by `RootV3Test`). **v3** (G, no duplicate), **v2** (Ê only, no G)
+and **v1** (Phase 1, no Ê) are retired: the runtime rejects all three, and the generator writes
+them only in tests.
+
+**v4 semantics.** The same function as v3. v4 appends the anti-DFA duplicate P′ (`docs/harden.md`
+§7): a second, independently encoded copy of rounds 7, 8, 9 and T10. The runtime runs rounds 7..10
+over both copies from the shared round-6 state, compares the two T10 outputs (same `D_out`/`Ê`
+encoding), and contaminates the result on any difference. The v3 body is a byte-exact prefix of the
+v4 body for the same (code seed, data seed, key) (`RootV4Test`).
 
 ## Principles
 
@@ -34,9 +42,10 @@ equals them byte for byte (checked by `RootV3Test`). **v2** (Ê only, no G) and 
   `key-domain.md` §4; `L` serves the KW glue and the test harness). It carries no seed, no root key,
   no round key and no hash. The key exists only as folded into the tables (chow-math §10).
 - All multi-byte integers are **little-endian**.
-- Size is fixed for v3: a 16-byte header plus a **582,144-byte** body, 582,160 B in total — the
-  v1/v2 body of **520,192** B (chow-math §9) plus **61,952** B of root external-encoding layers
-  (below). All measured by the generator tests.
+- Size is fixed for v4: a 16-byte header plus a **758,272-byte** body, 758,288 B in total. That is
+  the v1/v2 body of **520,192** B (chow-math §9), plus **61,952** B of root external-encoding layers
+  (v3), plus **176,128** B of the anti-DFA duplicate (v4, below). All measured by the generator
+  tests.
 - Generated blobs are build outputs. They are never committed (`.gitignore`: `*.hdsr`,
   `hades_root_blob.c`).
 
@@ -45,10 +54,10 @@ equals them byte for byte (checked by `RootV3Test`). **v2** (Ê only, no G) and 
 | Offset | Size | Field | Value |
 | --- | --- | --- | --- |
 | 0 | 4 | magic | ASCII `HDSR` |
-| 4 | 2 | version | `3` |
+| 4 | 2 | version | `4` |
 | 6 | 1 | stage | `3` (= C, full Chow) in anything the CLI emits. `1`/`2` (stages A/B, chow-math §11) exist only in tests |
 | 7 | 1 | reserved | `0` |
-| 8 | 4 | body_len | `582144` |
+| 8 | 4 | body_len | `758272` |
 | 12 | 4 | reserved | `0` |
 
 A reader must reject a blob with the wrong magic, version, length or non-zero reserved fields.
@@ -73,7 +82,7 @@ Each round is 57,344 B. After the nine rounds comes:
 `9 × 57,344 + 4,096 = 520,192`. This part is the same in v1, v2 and v3 (only the A-half round-1
 TyiTables and A-half T10 differ between versions, per the semantics above).
 
-### Root external-encoding layers (v3 only, `docs/harden.md` §2)
+### Root external-encoding layers (v3 and v4, `docs/harden.md` §2)
 
 After T10, a v3 blob appends `61,952` B, in this order:
 
@@ -105,6 +114,25 @@ node output encodings in node order (node 6 = `D_in`); `D_out` (16 nibbles, byte
 `2j,2j+1`); `go_a[j]` for `j = 0..7`; the 6 non-final output-tree node encodings (node 6 is the
 identity, not drawn).
 
+### Anti-DFA duplicate P′ (v4 only, `docs/harden.md` §7)
+
+After the output tree, a v4 blob appends `176,128` B:
+
+| Section | Layout | Bytes |
+| --- | --- | --- |
+| P′ rounds 7, 8, 9 | each round Tyi, X1, MBL, X2, exactly as a main round | 3 × 57,344 = 172,032 |
+| T10′ | `[j 0..15][x 0..255]`, u8 | 4,096 |
+
+- P′'s round-7 Tyi tables read the main path's round-6 output: their input decoding is `(L₇ᵖ)⁻¹ ·
+  V₆⁻¹`, as for P's round 7. All of P′'s other internal encodings are its own.
+- T10′ outputs bytes 0..7 under `D_out` and bytes 8..15 under `Ê`, exactly as T10. For a correct
+  evaluation T10′(s′) = T10(s) on every block.
+- **Draw order of `DRBG(code_seed, "hades/root-dup/v1")`** (normative; a stream distinct from the
+  main and root-ext streams, so the v3 bytes are untouched): for each P′ round 7, 8, 9, the
+  chow-math §10 per-round order (`MB`, `L_next`, `a`, the A/B/U encodings, `m`, the A′/B′/V
+  encodings). Round 9's `L_next` is `L′₁₀`, which T10′ removes. Stages A/B substitute identities
+  exactly as for the main path, so at stage A, P′ equals P table for table.
+
 ### Indexing (chow-math §8)
 
 - **Tyi / T10**, position `j = r + 4c`: index with the state byte `s[src(j)]`, where
@@ -134,8 +162,8 @@ value = (blob_table[e >> 1] >> (4 * (e & 1))) & 0xF     // even e: low nibble, o
 `--emit-c <file.c>` writes the same bytes, header included, as
 
 ```c
-const uint8_t hades_root_blob[582160] = { 0x48, 0x44, 0x53, 0x52, ... };
-const size_t hades_root_blob_len = 582160;
+const uint8_t hades_root_blob[758288] = { 0x48, 0x44, 0x53, 0x52, ... };
+const size_t hades_root_blob_len = 758288;
 ```
 
 so the runtime can link the tables as read-only data, which the self-check on load covers in
@@ -147,7 +175,7 @@ Any change to the layout, the table semantics or the DRBG draw order (chow-math 
 the bytes for a given (seed, key) bumps `version`. v1 → v2 folded the domain encoding onto bytes
 8..15 (`key-domain.md` §4). v2 → v3 added the root external encoding G on bytes 0..7
 (`harden.md` §2): the two layers and the `L` matrix, and the A-half round-1/T10 tables now carry
-`D_in`/`D_out`.
+`D_in`/`D_out`. v3 → v4 appended the anti-DFA duplicate P′ of rounds 7–10 (`harden.md` §7).
 
 ---
 

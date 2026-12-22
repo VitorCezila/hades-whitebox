@@ -348,13 +348,14 @@ jobs:
       # The measured target (libhades_sealed.so) and the controls: stage A tables
       # (libhades_sealed_stagea.so), test hooks incl. the zero-mask RNG (libhades_sealed_th.so), the
       # pre-seal image (libhades_unsealed.so), the 5.2 masked core + libc getrandom
-      # (libhades_sealed_m52.so, the 5.6 "before").
+      # (libhades_sealed_m52.so, the 5.6 "before"), the anti-DFA contamination off
+      # (libhades_sealed_nodfa.so, the 5.7 "before").
       - name: Release sealed library + attack controls (example secrets)
         run: |
           cmake -S runtime -B build/runtime-rel -DCMAKE_BUILD_TYPE=Release -DHADES_ATTACK_CONTROLS=ON \
             -DHADES_TEST_BLOB_DIR="$PWD/generator/build/test-blobs" \
             -DHADES_GENERATOR="$PWD/generator/build/install/generator/bin/generator"
-          cmake --build build/runtime-rel --target hades_sealed hades_sealed_th hades_sealed_stagea hades_sealed_m52 hades_sealed_m52_th
+          cmake --build build/runtime-rel --target hades_sealed hades_sealed_th hades_sealed_stagea hades_sealed_m52 hades_sealed_m52_th hades_sealed_nodfa
           ls -l build/runtime-rel/sealed/*.so
 
       # 5.6 latency (docs/harden.md section 6 "Fixing D"): the masked core per block, 5.2 core vs the
@@ -364,6 +365,12 @@ jobs:
         run: |
           cmake --build build/runtime-rel --target maes_bench
           build/runtime-rel/maes_bench "$PWD/generator/build/test-blobs/domain"
+
+      # 5.7 root latency (docs/harden.md section 7): the v4 root, both anti-DFA paths. Informative.
+      - name: Root latency (Release, 5.7)
+        run: |
+          cmake --build build/runtime-rel --target root_bench
+          build/runtime-rel/root_bench "$PWD/generator/build/test-blobs"
 
       # 4.2 oracle (docs/attacks.md §7): the driver through the shipped library unwraps reference-made
       # C.1 Model A envelopes and decrypts/encrypts CAVP gcmDecrypt128/256 cases (FAIL -> AUTH);
@@ -550,6 +557,7 @@ jobs:
             build/runtime-rel/sealed/libhades_unsealed.so
             build/runtime-rel/sealed/libhades_sealed_m52.so
             build/runtime-rel/sealed/libhades_sealed_m52_th.so
+            build/runtime-rel/sealed/libhades_sealed_nodfa.so
             build/attacks/hades_driver
             build/attacks/harness.script
             build/attacks/reports/

@@ -63,11 +63,17 @@ SRC = [0, 13, 10, 7, 4, 1, 14, 11, 8, 5, 2, 15, 12, 9, 6, 3]
 # prefix (520192 bytes). v3 (root external encoding on the "A half", the feat/runtime-
 # root-v3-ext-g build) KEEPS that prefix unchanged -- rounds 1..8 are byte-for-byte
 # identical between the shipped lib and its G-identity control -- and APPENDS a 61952-byte
-# tail (the external-encoding layer) after it. The per-column round evaluator reads only
-# the prefix, so it is version-agnostic; the tail is exposed separately for analysis.
+# tail (the external-encoding layer) after it. v4 (docs/table-format.md, the anti-DFA
+# duplicate Pp of rounds 7..10) KEEPS the v3 body (prefix + 61952-byte ext tail) byte-for-
+# byte and APPENDS a further 176128-byte Pp section; the v3 body is a byte-exact prefix of
+# the v4 body for the same (seed, key). The per-column round evaluator reads only the first
+# prefix, so it is version-agnostic; the ext tail is exposed separately, and Pp is carved but
+# never needed to evaluate Root''(y) -- a redundant copy the live runtime compares, not a
+# new transform.
 HDSR_PREFIX_LEN = 520192          # rounds 0..8 (9*57344) + T10 (4096); the evaluated region
 HDSR_V2_BODY_LEN = 520192
-HDSR_V3_BODY_LEN = 582144
+HDSR_V3_BODY_LEN = 582144         # prefix + 61952-byte external-encoding tail
+HDSR_V4_BODY_LEN = 758272         # v3 body + 176128-byte anti-DFA duplicate Pp (rounds 7..10)
 HDSR_BODY_LEN = HDSR_PREFIX_LEN   # back-compat alias (the evaluated prefix length)
 STAGE_A, STAGE_B, STAGE_C = 1, 2, 3
 
@@ -76,8 +82,9 @@ def _nib(w, n):
     return (w >> (4 * n)) & 0xF
 
 
-# version -> full body length of a valid HDSR blob.
-HDSR_BODY_LEN_BY_VER = {2: HDSR_V2_BODY_LEN, 3: HDSR_V3_BODY_LEN}
+# version -> full body length of a valid HDSR blob (v4 is the shipped format; v2/v3 remain
+# accepted because the stage controls and older fixtures still carry them).
+HDSR_BODY_LEN_BY_VER = {2: HDSR_V2_BODY_LEN, 3: HDSR_V3_BODY_LEN, 4: HDSR_V4_BODY_LEN}
 
 # v3 external-encoding tail layout (docs/table-format.md "Root external-encoding
 # layers"), the 61,952 B that follow the evaluated prefix. Offsets are into the tail.
@@ -92,9 +99,10 @@ EXT_TAIL_LEN = EXT_OTREE_OFF + 14336  # == 61952 == HDSR_V3_BODY_LEN - HDSR_PREF
 def carve_hdsr(data):
     """Locate the HDSR blob by magic, validate the header, return (prefix, stage).
 
-    Accepts v2 and v3. The returned `prefix` is always the evaluated region
-    (HDSR_PREFIX_LEN bytes: rounds 0..8 + T10); on v3 the 61952-byte external-encoding
-    tail that follows it is dropped from the Root (reachable via carve_hdsr_full)."""
+    Accepts v2, v3 and v4. The returned `prefix` is always the evaluated region
+    (HDSR_PREFIX_LEN bytes: rounds 0..8 + T10); on v3/v4 the external-encoding tail (and,
+    on v4, the Pp duplicate) that follow it are dropped from the Root (reachable via
+    carve_hdsr_full)."""
     i = data.find(b"HDSR")
     while i != -1:
         if i + 16 <= len(data):
@@ -109,12 +117,13 @@ def carve_hdsr(data):
                     and i + 16 + body_len <= len(data)):
                 return data[i + 16:i + 16 + HDSR_PREFIX_LEN], stage
         i = data.find(b"HDSR", i + 1)
-    raise ValueError("no valid HDSR (v2/v3) blob found in input")
+    raise ValueError("no valid HDSR (v2/v3/v4) blob found in input")
 
 
 def carve_hdsr_full(data):
     """Like carve_hdsr but returns (full_body, stage, ver): the full blob body including
-    the v3 external-encoding tail. Used to analyse the tail, not to evaluate rounds."""
+    the v3/v4 external-encoding tail (and the v4 Pp duplicate). Used to analyse them, not
+    to evaluate rounds."""
     i = data.find(b"HDSR")
     while i != -1:
         if i + 16 <= len(data):
@@ -129,7 +138,7 @@ def carve_hdsr_full(data):
                     and i + 16 + body_len <= len(data)):
                 return data[i + 16:i + 16 + body_len], stage, ver
         i = data.find(b"HDSR", i + 1)
-    raise ValueError("no valid HDSR (v2/v3) blob found in input")
+    raise ValueError("no valid HDSR (v2/v3/v4) blob found in input")
 
 
 class Root:
@@ -290,12 +299,16 @@ class RootExt:
 
 def carve_root(data):
     """Carve the HDSR blob and build a Root with the v3 external-encoding tail
-    attached (ext=None on v1/v2). Returns (Root, stage, ver). Use Root.decrypt_full
-    for the G-aware root output Root''(y)."""
+    attached (v3 and v4; ext=None on v1/v2). Returns (Root, stage, ver). Use
+    Root.decrypt_full for the G-aware root output Root''(y). The v4 Pp duplicate is not
+    attached: Root''(y) is defined by the main-path prefix + ext tail alone."""
     full, stage, ver = carve_hdsr_full(data)
     root = Root(full)
-    if ver == 3:
-        root.ext = RootExt(full[HDSR_PREFIX_LEN:])
+    if ver in (3, 4):
+        # Both carry the 61952-byte external-encoding tail right after the evaluated prefix;
+        # RootExt reads only EXT_TAIL_LEN of it, so slicing it out works for v3 and v4 alike
+        # (on v4 the Pp duplicate follows the tail and is ignored here -- see carve_root docs).
+        root.ext = RootExt(full[HDSR_PREFIX_LEN:HDSR_PREFIX_LEN + EXT_TAIL_LEN])
     return root, stage, ver
 
 

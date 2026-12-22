@@ -1,6 +1,6 @@
 # Harden — Phase 5 plan (external encodings, domain off the image, bindToDevice, countermeasures)
 
-_Status: plan for review. Last updated: 2026-12-18._
+_Status: plan for review. Last updated: 2026-12-22 (§7 forms pinned)._
 
 This is the specification for Phase 5 of the roadmap (`design.md` §10). Phase 5 is done when
 **each countermeasure has a before/after attack number**. Each sub-step listed in `PROGRESS.md`
@@ -316,24 +316,57 @@ The state byte `i` is row `i mod 4`, column `i div 4`. Shares `(s0, s1)` with `s
 ## 7. Anti-DFA redundancy (5.7)
 
 4.4's DFA patched table bytes and faulted the last rounds. Following `design.md` §8 ("duplicated
-computation of the last rounds; divergence contaminates the output"):
+computation of the last rounds; divergence contaminates the output"). Forms pinned on 2026-12-22,
+with the user's decisions on the fork point and the metric.
 
-- **Duplicate rounds 8–10** with a second, independently encoded table set: fresh internal
-  encodings from `DRBG(code_seed, "hades/root-dup/v1")`, entered from the round-7 output's
-  encodings. A static patch of one table copy then faults only one path. Size is an estimated +150 KB,
-  measured in the step.
+Rounds are numbered in processing order (`chow-math.md` §8): rounds 1..9 carry TyiTables, and T10
+is round 10.
+
+- **Duplicate rounds 7–10.** A second table set P′ runs rounds 7, 8, 9 and T10 next to the main set
+  P, both starting from the shared round-6 output `s₆`.
+  - P′'s round-7 tables decode P's round-6 output encodings (`V₆`, `L₇`). Every other encoding of
+    P′ (MB′, L′₈..L′₁₀, the nibble encodings) is fresh, from `DRBG(code_seed, "hades/root-dup/v1")`
+    in the chow-math §10 per-round order.
+  - P′'s T10 ends under the **same** external output encoding as P's (`D_out` on bytes 0..7, `Ê` on
+    8..15), so the two results compare byte for byte.
+  - Root format v4 (`table-format.md`) appends P′ after the v3 layers: +176,128 B. A static patch of
+    one table copy faults only one path.
+  - **Why 7, not 8 (decision of 2026-12-22).** The first draft forked at round 8. The round-8 input
+    state was then shared, so a one-byte transient fault there reached both copies, gave δ = 0 and
+    passed. That is exactly the Piret–Quisquater fault model. Forking at round 7 leaves the round-7
+    input as the only shared point. A fault there has spread over the whole state by round 9, where
+    only multi-round DFA applies, not phoenixAES.
 - **Contamination, branch-free:**
   ```
-  δ   = R₁ ⊕ R₂                    (both outputs under the same Ĝ/Ê external encoding)
-  z   = OR-fold of all bits of δ   (0 or 1, no branch)
-  out = R₁ ⊕ ((0 − z) & r)         r fresh 128 bits from the RNG per call
+  δ   = R₁ ⊕ R₂                    (both T10 outputs, same D_out/Ê encoding)
+  d   = OR of the 16 bytes of δ
+  μ   = 0 − ((d + 0xFF) >> 8)      (0x00 or 0xFF, behind a compiler value barrier: no branch)
+  R   = R₁ ⊕ (μ & r)               r: 16 fresh bytes from the RNG (§6 item 6) per block call
+  out = output layer of §2 on R
   ```
-  - A single fault gives a non-deterministic garbage output. It doesn't give a faulty output with a
-    usable differential, and it doesn't produce an error.
+  - A single fault in rounds 7–10 of either path gives a non-deterministic garbage output. It
+    doesn't give a faulty output with a usable differential, and it doesn't produce an error.
   - In KW the A check then fails like any bad input (`INVALID_BLOB`). That is the ordinary result,
     not a tamper signal (`CLAUDE.md` §2).
-- **Honest limit:** a fault injected identically into both copies, or after the fold, is not
-  detected. The metric says how much harder that is to find.
+  - The test-only control `HADES_ROOT_CTL_NO_ANTIDFA` (`hades_sealed_nodfa`, and the hooks library
+    of `root_fault_test_nodfa`) still runs both paths and computes δ, then forces μ = 0.
+- **Metric (decision of 2026-12-22): faults into the live library.**
+  - The *before* is `hades_sealed_nodfa`. The *after* is the shipped `hades_sealed`.
+  - Any fault method within budget counts: a patched table byte plus a re-seal (4.6), or a transient
+    fault through a debugger.
+  - Measured: the share of faulty outputs that phoenixAES can exploit, and key-checked recovery.
+  - The 4.4 DFA, which re-executes the extracted tables, is recorded as well. It never runs P′, so it
+    is a declared bypass, not an "after".
+- **Honest limits:**
+  - a fault at the shared round-7 input, or earlier, is not detected (`root_fault_test` L1 asserts
+    it);
+  - a fault after the fold (μ, r, the output layer, which holds no key) is not detected;
+  - the same fault in both copies, which needs both paths' encodings, is not detected;
+  - emulating the extracted tables bypasses the check entirely;
+  - a neutralized RNG (r = 0) turns contamination into a no-op. 5.6 measured `getrandom → 0` on the
+    shipped `.so` within budget. A ptrace or kernel hook is 5.9's ground.
+
+  The metric says how much harder the remaining routes are.
 
 ## 8. Source-level obfuscation and verify hardening (5.8)
 
@@ -397,7 +430,7 @@ decision 5. Commits carry `Vectors:` and `Attack: <attack> - <after> (before: <b
 | 5.4 | Domain off the image + `provision` | HDS1 fixtures import only after provisioning; Model A + GCM, sealed tests T1–T6, `HadesApiTest`, demo payload on the emulator | Wrong-root and bit-flipped `env_dom` → `INVALID_BLOB`, not provisioned; key envelope as domain and domain as key rejected; tampered `.so` silent | E rebuild offline (Phase 4: 67.56 s) | yes |
 | 5.5 | `DEVICE` scope | Host: DEVICE round-trip with an injected `d_sec`, every bit flip rejected; emulator: export → restart → import → GCM | Wrong `d_sec` (host) and a deleted Keystore alias (emulator, standing in for another device) → rejected with no slot | Offline decode of a lifted DEVICE blob (before: a PERSISTENT blob decodes with E) | yes |
 | 5.6 | Masking: per-round masks, per-byte remask, shuffling, dummy rounds, slot re-randomization, inline RNG | Every masked-core suite (maes_kat, gcm, kwm, cmacm, hds1, session, device, BoringSSL differential) unchanged; same output under 3 RNG streams + OS RNG; permutation/dummy χ²; slot `h ≠ ê`, exports unchanged; leak scans 0 hits | Zero-mask: DCA recovers, leak scan trips; remask off: pairwise probe trips; ρ = 0: slot equals ê; biased permutation: χ² fails | Best attack on `hades_sealed_m52` (5.2 core) vs shipped, N ≥ 5000; getrandom → 0 on the shipped `.so` | yes |
-| 5.7 | Anti-DFA redundancy | All root vectors (C.1, §11 differential, KW) unchanged | Contamination off (test-only): a patched fault passes through with a usable differential | Share of phoenixAES-exploitable faults (Phase 4: 200/200 effective in the clear half) | yes |
+| 5.7 | Anti-DFA redundancy (rounds 7–10, root v4) | All root vectors (C.1, §11 differential, KW) unchanged; v4 body = v3 body + P′; JVM evaluator P = P′ on every block; `root_fault_test` (faults in rounds 7–10 of either path and a patched table byte contaminate, KW → `INVALID_BLOB`) | Contamination off (`root_fault_test_nodfa`): the same fault gives a deterministic 4-byte DFA differential; v3 rejected by the v4 loader | Share of phoenixAES-exploitable faults injected into the live library, `hades_sealed_nodfa` → `hades_sealed` (Phase 4: 200/200 effective in the clear half) | yes |
 | 5.8 | Source-level obfuscation + verify decoys | Whole runtime suite under code seeds s1..s3, sealed tests, plugin test | Unobfuscated build gives identical outputs; decoys off: forged as in 4.7 | HDS1 forgery candidates and queries per blob (Phase 4: 118 / 1 observation); static time-to-locate the domain unmask | yes |
 | 5.9 | Anti-instrumentation | `HadesApiTest` and `DemoPayloadTest` green on the emulator with no instrumentation | Detection off (test-only): the Frida hook reads its target and the op stays correct | Pinned `frida-server` hook (before: works; after: op output is garbage) | yes |
 | 5.10 | **Phase 5 close:** re-run all attacks, `attack-report.md` v2 | — | Each attack's control recovers in the same run | Every Phase 4 row, before and after | no |

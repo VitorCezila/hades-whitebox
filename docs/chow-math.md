@@ -307,6 +307,11 @@ If XOR tables are stored one entry per byte, they take 442,368 B and the total i
 block: 144 + 144 + 1,728 + 16 = 2,032 lookups. The generator step measures the real size; only that
 number goes into PROGRESS.md.
 
+Later formats add to this body: the root external-encoding layers (v3, +61,952 B, `harden.md` §2)
+and the anti-DFA duplicate of rounds 7–10 (v4, +176,128 B, `harden.md` §7). The shipped v4 blob is
+758,288 B (`table-format.md`). Per block, v4 runs rounds 7–10 twice: 144 + 144 + 1,728 + 16 plus
+48 + 48 + 576 + 16 = 2,720 lookups, before the external layers.
+
 ## 10. Randomness and determinism
 
 - **Single source:** HMAC_DRBG with SHA-256 (NIST SP 800-90A Rev.1 §10.1.2), instantiated from the

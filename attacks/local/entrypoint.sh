@@ -28,7 +28,7 @@ build_suite() {
   cmake -S runtime -B build/runtime-rel -DCMAKE_BUILD_TYPE=Release -DHADES_ATTACK_CONTROLS=ON \
     -DHADES_TEST_BLOB_DIR="$repo/generator/build/test-blobs" \
     -DHADES_GENERATOR="$repo/generator/build/install/generator/bin/generator" > /dev/null
-  cmake --build build/runtime-rel -j "$(nproc)" --target hades_sealed hades_sealed_th hades_sealed_stagea
+  cmake --build build/runtime-rel -j "$(nproc)" --target hades_sealed hades_sealed_th hades_sealed_stagea hades_sealed_nodfa
   cmake -S attacks -B build/attacks -DHADES_ATTACK_LIB_DIR="$repo/build/runtime-rel/sealed" \
     -DHADES_TEST_BLOB_DIR="$repo/generator/build/test-blobs" > /dev/null
   cmake --build build/attacks -j "$(nproc)"

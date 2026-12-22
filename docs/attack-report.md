@@ -3,7 +3,8 @@
 _Status: Phase 4 complete. Steps 4.3 (BGE), 4.4 (DCA, DFA) on the root, 4.5 (DCA on the masked
 working-key core), 4.6 (E rebuild + re-seal, T3) and 4.7 (HDS1 forgery oracle, T4) measured.
 Phase 5 in progress: 5.3 (root external encoding G on the A half), 5.4 (domain off the image) and
-5.5 (`bindToDevice`, code lifting of an exported blob) measured in §5. Rewritten per release, not appended (`docs/attacks.md` §5)._
+5.5 (`bindToDevice`, code lifting of an exported blob), 5.6 (masking) and 5.7 (anti-DFA
+redundancy) measured in §5. Rewritten per release, not appended (`docs/attacks.md` §5)._
 
 This report gives the measured cost of each attack on each layer of Hades. **It makes no security
 claim.** A recovered key is a measured break. A key that isn't recovered is a measured cost ("not
@@ -316,3 +317,47 @@ What this measures, and what it does not.
   - ARM on-device traces.
 
   These go to 5.8 (obfuscation) and 5.10 (re-run).
+
+### 5.7 Anti-DFA redundancy on the root (format v4)
+
+The root now runs rounds 7–10 twice, over the main tables and over an independently encoded
+duplicate, and contaminates its output with fresh random bytes when the two disagree. The *before*
+is `libhades_sealed_nodfa.so`: a test-only control in which both copies still run but the
+contamination is off. The *after* is the shipped `libhades_sealed.so`. `wbc-attacker` worked from the
+published blob format, the driver, the attack harness and the compiled `.so` files. It was not given
+the countermeasure's design or source. Example secrets only; the target is the root key (`root_c1`),
+checked by `hds_keycheck`.
+
+| Attack | Before (`nodfa`) | After (shipped) | Run |
+| --- | --- | --- | --- |
+| Live DFA: one table byte faulted in round 9 of the real `.so`, 4.6 re-seal attempted, driven through `hades_driver` twice per fault (`dfa_live.py`) | **not recovered**: 200 faults, 200 deterministic, 0 re-sealed, 0 phoenixAES-exploitable (silent ×110, `INVALID_BLOB` ×90), 0.23 s CPU | **not recovered**: 200 faults, 200 deterministic, 0 re-sealed, 0 exploitable (silent ×112, `INVALID_BLOB` ×88), 0.23 s CPU | [51055437464](https://github.com/VitorCezila/hades-whitebox/actions/runs/51055437464) |
+| Emulation DFA (4.4): faults while re-executing the extracted tables | — | **not recovered**: 200 faults, 200 effective in the clear half, bounded to 8/16 by E, ~1.5 s solve. Unchanged from v3 | 51055437464 |
+
+What this measures, and what it does not.
+- **Decision 6 is not met.** The control is not recovered either, so the live rows cannot tell before
+  from after. They are **not** a measured gain from the duplicate.
+- **What blocks the live route on both builds** is older than 5.7. The root runs only inside AES-KW
+  unwrap and `provision`, which reject a faulted output before any plaintext exists. A patched table
+  also fails the load-time self-check. The seal v2 re-seal (4.6) no longer works: 0 of 200 were
+  re-sealed.
+- **The contamination does fire.** In an extra probe that faults the duplicate's tables, the shipped
+  build rejects 113 of 200 during `provision`, while the control rejects none (it ignores the
+  duplicate). That shows the mechanism acting, not a raised attack cost.
+- **Not measured:**
+  - a transient ptrace fault at round 9 that reads the root output buffer before the KW check. That
+    is the route that would separate the builds, and it was not built within budget without the
+    source;
+  - faults at the shared round-7 input, which is a stated limit (`root_fault_test` L1);
+  - a neutralized RNG, which makes the contamination a no-op;
+  - ARM on-device faults.
+
+  These go to 5.9 (anti-instrumentation) and 5.10 (re-run).
+- **The emulation DFA bypasses the duplicate** by construction, because it re-executes only the main
+  tables. It stays bounded by E, as in Phase 4.
+- **Cost.**
+  - The root blob grows by 176,128 B (v4: 758,288 B).
+  - `root_bench` (CI Release, x86-64) reads 4,878 ns/block in run 51047913526 and 6,254 ns/block in
+    run 51055437464, which is runner noise.
+  - The duplicate adds 688 table lookups to the 2,032 per block (chow-math §9, derived).
+  - The host `libhades_sealed.so` is 842,072 B.
+

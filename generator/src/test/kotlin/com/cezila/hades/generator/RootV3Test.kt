@@ -53,7 +53,7 @@ class RootV3Test {
             val e = DomainEncoding.sample(ExampleDataSeeds.ALL[i])
             val v2 = TableBlob.write(ChowGenerator.generate(key, codeSeed, e, ext = ExtMode.NONE))
             val gid = TableBlob.write(ChowGenerator.generate(key, codeSeed, e, ext = ExtMode.G_IDENTITY))
-            assertEquals(3, gid[4].toInt())
+            assertEquals(4, gid[4].toInt()) // v4: the G-off control also carries the anti-DFA duplicate
             // The main-table body (the first BODY_V12_LEN bytes after the header) is byte-identical.
             val main2 = v2.copyOfRange(TableBlob.HEADER_LEN, TableBlob.HEADER_LEN + TableBlob.BODY_V12_LEN)
             val mainG = gid.copyOfRange(TableBlob.HEADER_LEN, TableBlob.HEADER_LEN + TableBlob.BODY_V12_LEN)

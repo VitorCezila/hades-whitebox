@@ -2,7 +2,7 @@
  * hds_root.h — the white-box AES-128 decryption root (Chow, equivalent inverse cipher).
  *
  * Internal runtime API, not part of the public HDS_ surface (docs/design.md §6). It evaluates
- * Root''(y) = Ĝ(InvCipher_K(Ĝ⁻¹(y))) over the tables of a blob in format v3 (docs/table-format.md),
+ * Root''(y) = Ĝ(InvCipher_K(Ĝ⁻¹(y))) over the tables of a blob in format v4 (docs/table-format.md),
  * following the pipeline of docs/chow-math.md §8 with the root external-encoding layers of
  * docs/harden.md §2 around it: bytes 0..7 of the input and output are under G = L·x (the input
  * layer removes it before round 1, the output layer re-applies it after T10), bytes 8..15 are under
@@ -43,9 +43,21 @@ extern "C" {
 #define HDS_ROOT_OFF_GO (HDS_ROOT_OFF_INTREE + HDS_ROOT_G_TREE_LEN)
 #define HDS_ROOT_OFF_OUTTREE (HDS_ROOT_OFF_GO + HDS_ROOT_G_SLICE_LEN)
 
-#define HDS_ROOT_BODY_LEN (HDS_ROOT_OFF_OUTTREE + HDS_ROOT_G_TREE_LEN) /* 582,144 */
-#define HDS_ROOT_BLOB_LEN (HDS_ROOT_HEADER_LEN + HDS_ROOT_BODY_LEN)    /* 582,160 */
-#define HDS_ROOT_VERSION 3u /* v1 (no Ê) and v2 (Ê only, no G) are rejected */
+#define HDS_ROOT_BODY_V3_LEN (HDS_ROOT_OFF_OUTTREE + HDS_ROOT_G_TREE_LEN) /* 582,144 */
+
+/* Anti-DFA duplicate P' (v4, docs/harden.md §7): rounds 7..9 (same layout as the main rounds),
+ * then T10'. Appended after the v3 layers. */
+#define HDS_ROOT_ROUND_LEN 57344u                /* Tyi + X1 + MBL + X2 */
+#define HDS_ROOT_T10_LEN 4096u
+#define HDS_ROOT_DUP_FIRST_ROUND 7u              /* P and P' share rounds 1..6 */
+#define HDS_ROOT_DUP_ROUNDS 3u
+#define HDS_ROOT_OFF_DUP HDS_ROOT_BODY_V3_LEN
+#define HDS_ROOT_OFF_DUP_T10 (HDS_ROOT_OFF_DUP + HDS_ROOT_DUP_ROUNDS * HDS_ROOT_ROUND_LEN)
+#define HDS_ROOT_DUP_LEN (HDS_ROOT_DUP_ROUNDS * HDS_ROOT_ROUND_LEN + HDS_ROOT_T10_LEN) /* 176,128 */
+
+#define HDS_ROOT_BODY_LEN (HDS_ROOT_BODY_V3_LEN + HDS_ROOT_DUP_LEN)   /* 758,272 */
+#define HDS_ROOT_BLOB_LEN (HDS_ROOT_HEADER_LEN + HDS_ROOT_BODY_LEN)   /* 758,288 */
+#define HDS_ROOT_VERSION 4u /* v1 (no Ê), v2 (no G) and v3 (no anti-DFA duplicate) are rejected */
 
 /* Blob stage codes (docs/table-format.md). Only stage C ships; A/B exist for tests. */
 #define HDS_ROOT_STAGE_A 1
@@ -73,9 +85,25 @@ int hds_root_init(hds_root *root, const uint8_t *blob, size_t len);
  */
 void hds_root_bind_unchecked(hds_root *root, const uint8_t *body);
 
-/* One block through Root'' (bytes 0..7 under G, bytes 8..15 under Ê). `in` and `out` may alias. */
+/*
+ * One block through Root'' (bytes 0..7 under G, bytes 8..15 under Ê). `in` and `out` may alias.
+ * Anti-DFA (docs/harden.md §7): rounds 7..10 run twice, over the main tables (P) and the duplicate
+ * (P'), from the shared round-6 state. Both T10 outputs sit under the same external encoding; any
+ * difference contaminates the result with fresh random bytes, branch-free. A fault therefore gives
+ * a non-deterministic wrong output, never an error (CLAUDE.md §2). No security claim: the number is
+ * the 5.7 attack measurement.
+ */
 void hds_root_decrypt_block(const hds_root *root, const uint8_t in[HDS_ROOT_BLOCK],
                             uint8_t out[HDS_ROOT_BLOCK]);
+
+#ifdef HADES_TEST_HOOKS
+/*
+ * Test-only transient fault (root_fault_test): on the next block calls, XOR `xor_val` into state
+ * byte `byte` at the INPUT of round `round` (1..10, 10 = T10) of path `path` (0 = P, 1 = P',
+ * 2 = both alike; for round <= 6 the state is shared and `path` is ignored). xor_val = 0 clears it.
+ */
+void hds_test_root_fault(unsigned path, unsigned round, unsigned byte, uint8_t xor_val);
+#endif
 
 /*
  * Applies the external encoding G = L·x to an 8-byte value: out8 = L · in8, with in8/out8 the A
