@@ -7,7 +7,7 @@
 
 ## Current focus
 
-**Phase 5 — Harden: step 5.6, masking (per-round masks, shuffling, dummy rounds, slot re-randomization).**
+**Phase 5 — Harden: step 5.7, anti-DFA (duplicated rounds 8–10, branch-free contamination).**
 The plan is `docs/harden.md`, decided 2026-12-18:
 - the domain (HDSE) leaves the `.so` and is provisioned by the backend under the root — done in 5.4;
 - `bindToDevice` = the `DEVICE` scope over an Android Keystore key — done in 5.5;
@@ -16,11 +16,10 @@ The plan is `docs/harden.md`, decided 2026-12-18:
 - large DCA acquisitions run nightly or on dispatch.
 
 Every countermeasure PR measures before (a test-only control with that countermeasure off) and after
-(the shipped build) in the same CI run. Phase 4 + the 5.3/5.4/5.5 results are in `docs/attack-report.md`.
-5.5 is done: `hades.bindToDevice()` binds a per-install `d_sec` sealed by an Android Keystore key, and
-DEVICE blobs (scope 0x03) are padded and MACed under it, so a lifted copy plus E no longer opens them.
-5.6 is next. Its *before* is the 5.2 masked-core DCA baseline. It is crypto, so it enters plan mode.
-**`harden.md` is never given to `wbc-attacker`.**
+(the shipped build) in the same CI run. Phase 4 + the 5.3–5.6 results are in `docs/attack-report.md`.
+5.6 is done (PR #45): the masked core has per-round tables, a per-byte remask, shuffled byte and
+column order, 8 branch-free dummy rounds, per-slot re-randomized ê and a raw-syscall RNG.
+5.7 is next. It is crypto, so it enters plan mode. **`harden.md` is never given to `wbc-attacker`.**
 
 ## Milestones
 
@@ -92,7 +91,7 @@ Each item is one PR; its oracle, negative control and before/after metric are in
 - [x] 5.3 Root v3: external encoding G (64-bit linear) on the A half (BGE A-half 8/16 → 0/16)
 - [x] 5.4 Domain off the image: backend `env_dom` under the root, `provision`, seal v2
 - [x] 5.5 `bindToDevice`: `DEVICE` scope over an Android Keystore key
-- [ ] 5.6 Masking: per-round masks, shuffling, dummy rounds, slot re-randomization
+- [x] 5.6 Masking: per-round masks, shuffling, dummy rounds, slot re-randomization
 - [ ] 5.7 Anti-DFA: duplicated rounds 8–10, branch-free contamination
 - [ ] 5.8 Source-level obfuscation + HDS1 verify decoys
 - [ ] 5.9 Anti-instrumentation (TracerPid, prologue checksums), Frida on the emulator
@@ -109,9 +108,14 @@ Each item is one PR; its oracle, negative control and before/after metric are in
   by the 4.6 tail reconstruction** (`RootExt`, ~74 s): it raises A-half carving cost, it is not a
   secret-key store. An external encoding whose material is outside the image (`bindToDevice` / backend
   secret) is still needed to make G cost a reverse engineer anything — 5.10.
-- Masked-core DCA baseline (5.2): order 1 and 2 both not recovered within 5000 traces on the shipped
-  core (gate recovers, shuffled control does not); order 2 still covers only bytes 0..11 (the J0
-  counter has no second-order share pair). The *before* of 5.6, which must raise this cost.
+- Masked core after 5.6: decision 6 is **not met** for DCA. The 5.2 control also resists generic DCA
+  at 5000 traces (order 1 and 2), so generic DCA cannot show before→after. What moved is acquisition:
+  the shipped core gives 0 alignable traces. An implementation-aware attacker (per-trace re-alignment,
+  mask/permutation recovery) and syscall-level RNG zeroing (seccomp/ptrace/patch + re-seal) are not
+  measured → 5.8 / 5.10.
+- Masked-core latency: `maes_bench` gates only AES-128 encrypt at 5×. AES-256 encrypt measured 3.91×
+  (run 50940321564) and **5.04×** (run 50935309465) on CI runners. Decide whether to gate the worst
+  mode and lower D (D = 8 now), or accept AES-256 above 5×.
 - E/seal: 5.4 moved HDSE off the image, so the 4.6 offline E-rebuild finds nothing in the untouched `.so`.
   E arrives at runtime via the backend's `env_dom` under the root. Honest limits (`harden.md` §3):
   env_dom is public and the same for every install, and a debugger still reads E from the heap after
@@ -168,6 +172,9 @@ _(One line per metric, latest only. Filled in as things get measured.)_
 - Attack harness (row 4.2, Release sealed host library, no sanitizer, example secrets, plain build): driver through the shipped library 180/180 output lines vs reference-made inputs (50 C.1 Model A envelopes + 1 bit-flipped, one case per IV96/Tag128 section of CAVP gcmDecrypt128/256: 50 cases, 22 FAIL → AUTH, 24 PASS with PT data, 28 encrypts verified by the reference GCM, bit flip → INVALID_BLOB, unknown handle → BAD_HANDLE); stage A and zero-RNG controls 180/180; unsealed image 0/51 unwraps; shipped library refuses the RNG hook; key check accepts C.1, rejects 130/130 (128-bit) and 257/257 (256-bit) altered candidates; report format 3/3 valid; tools build at pins (Valgrind 3.24.0 + TracerGrind, texttrace, Daredevil, JeanGrey), TracerGrind wraps the driver — pass in CI (run 48413534751); controls caught: corrupted output line reported, altered tool commit and altered Valgrind SHA-256 refused. Library 588,152 B
 - BGE on the Chow root — 5.3 before→after (Release sealed, example secrets, plain; `wbc-attacker`, BGE + Lepoint et al. affine-equivalence, tables carved from the `.so`): stage-A control still 16/16 → `root_c1` KEY MATCH (gate). Before = `libhades_sealed_gid.so` (G forced to identity): A-half **8/8** key bytes verified vs K10 (the v2 wall). After = shipped v3 (G on bytes 0..7): A-half **0/8** — the 8 affine-key candidates are all wrong; no master either way (E-half never completed). extract ~0.21 s + BGE ~5.1 s CPU — CI run 50682757307
 - DCA/DFA on the Chow root — unchanged by 5.3 at the verified level (`wbc-attacker`): DCA's only verified recovery is the stage-A round-2 gate (16/16, 32 traces); on stage C the round-1 CPA ranks 8 A-half candidates but 0 are correct (verified vs K10), on both the G-off control and v3. DFA (phoenixAES, 200 faults) recovers no master on either. The prior 4.4 "8/16" was that unverified candidate count — corrected in `attack-report.md` — CI run 50682757307
+- Masked core 5.6 before→after (Release sealed, example secrets, plain; `wbc-attacker` + recorded DCA at N = 5000): gate = zero-mask 5.2 control `m52_th` → `wk_a1` KEY MATCH 16/16 in 48 traces, shuffled control KEY MISMATCH. Before = `libhades_sealed_m52.so`: **not recovered** at order 1 (acq 4040 s, analysis 481 s CPU, 0.79 s/trace) or order 2 (377 s CPU) within 5000. After = shipped: **0 usable traces** at order 1 and 2 (no per-decrypt period; 4,132 MiB text per 48 decrypts). `LD_PRELOAD` getrandom: 5,795 calls zeroed on the control, **0** on the shipped `.so` (inline syscall). Generic DCA does not separate before from after (decision 6 not met) — CI runs 50940321564, 50935309465
+- Masked core 5.6 correctness (host, plain + 3 code seeds): maes_kat FIPS-197 C.1/C.3 + AESAVS 1,378 × 3 domains + 12,000-block differential; GCM/KW/CMAC/HDS1/SESSION/DEVICE/sealed/BoringSSL suites unchanged and passing; maes_shuffle χ² byte order 240.1 (crit 340.6), columns 11.8 (44.8), dummy positions 10.9 / 20.3 (60.1 / 67.1); leak scan 0/16,600 probes, pairwise shared masks 0/8,000; slot ρ: raw h ≠ ê 60/60, two imports differ 60/60, exports identical 60/60 — all pass in CI (run 50935309465, `vector-check` clean); controls caught (zero mask 1,183,600 hits, 5.2 core 4,800/4,800 shared masks, biased permutation 3/3, ρ = 0 60/60)
+- Masked core latency (5.6, `maes_bench`, CI Release x86-64, D = 8, ratio to the 5.2 core): AES-128 enc 2.91× / dec 2.88×, AES-256 enc 3.91× / dec 3.77× (run 50940321564); D sweep 2.14× (D = 0) to 2.91× (D = 8); another run read AES-128 enc 3.99× and AES-256 enc 5.04× (run 50935309465)
 - DCA on the masked working-key core (5.2, Release sealed, example secrets, plain; `wbc-attacker`, Bos et al. CHES 2016, live TracerGrind, batched capture + Walsh–Hadamard-folded order-1 CPA / POI-bounded order-2 combining): gate = zero-mask `libhades_sealed_th.so` → `wk_a1` (FIPS-197 A.1) KEY MATCH 16/16, shuffled control KEY MISMATCH; shipped masked `libhades_sealed.so` **not recovered at order 1 within 5000 traces** (candidate ≠ `wk_a1`; acq 4396 s, analysis 576 s CPU, 0.86 s/trace) nor **order 2 within 5000** (analysis 487 s CPU; bytes 0..11 only — the J0 counter bytes 12..15 have no second-order share pair, so order 2 never assembles a full master). A real baseline, no longer acquisition-bound (4.5 stopped at 31); the *before* of 5.6 — CI run 50391168172
 - E rebuild offline — 5.4 before→after (T3, Release sealed, example secrets, plain; `wbc-attacker`, offline from the untouched `.so`, docs/harden.md §3). Before (seal v1, root v3): `E` rebuilt as `HDSE = W ⊕ KDF(M‖D)` with `k_sc`/`y`/`W` pinned jointly by an HDSE-magic oracle in offline_cpu_s ≈74, decoding a published HDS1 fixture ê to `root_c1` (KEY MATCH; run 50682757307). After (seal v2): `W` is a pure mask, so `W ⊕ KDF(M‖D) = 0` on the untouched file — the HDSE-magic oracle exhausted the grid in **offline_cpu_s 186.15 with 0 hits** (budget 300), `not_recovered`, no key. `wbc-attacker` independently confirmed (static analysis of the shipped `.so`): the only `HDSE` ASCII is an opcode coincidence (`0f 85`) in the R-X segment, and the 176-B seal slot is 176/176 random bytes (a pure mask) — **E has left the image**. The 4.6 target test is now a recorded non-gating observation; the pre-seal negative control still COST COLLAPSED (run 50805959641). Honest limits unchanged: env_dom public, and E is still reachable via env_dom + a heap read after `provision` (runtime, not offline; `bindToDevice` in 5.5 raises that cost)
 - HDS1 forgery oracle (4.7, T4, Release sealed, example secrets, plain; `wbc-attacker`, live TracerGrind): the verify's `T ⊕ T_blob` is register-only, so the attack recombines the two masked-CMAC shares `t0`,`t1` (`t0 ⊕ t1 = T`) from the `[M]` trace of 6 live imports (118 candidate tags ranked, the engine imports and accepts 1); a generator-never-issued blob (fixture ê, usage 0x3f→0x06) then imports and GCM-verifies under `root_c1` (FORGERY ACCEPTED); negative control `hds1_forge_negctl_noracle` (guessed tag, no memory read) → INVALID_BLOB, no slot — gate + control pass in CI (run 50144852209); cost = 1 share observation per blob (debugger), wall_s 208 / cpu_s 16.1 / 2.70 GB per trace is the pipeline cost

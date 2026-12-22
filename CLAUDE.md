@@ -260,7 +260,7 @@ ctest --test-dir build/runtime --output-on-failure --verbose
 # applies the plugin (included via pluginManagement includeBuild("plugin")) with exampleSecrets().
 ./gradlew :hades:testDebugUnitTest                    # ApiShapeTest: reflection, no key bytes / serialization
 ./gradlew :hades-test:connectedDebugAndroidTest       # HadesApiTest on an emulator/device (x86_64 lib only)
-#   negative control: add -Phades.testOnly.perturbDecrypt=true -> the 5 decrypt tests must fail
+#   negative control: add -Phades.testOnly.perturbDecrypt=true -> the decrypt tests (6 since 5.5) must fail
 #   (.github/scripts/android-it-control.sh checks the JUnit XML; CI job android-it, API 34 emulator)
 
 # Demo + example backend (android.md §9, §10 row 3.8; closes Phase 3). :demo (debug only, exampleSecrets(),

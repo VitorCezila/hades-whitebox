@@ -272,3 +272,47 @@ Keystore acts as an oracle; `d_sec` crosses the Kotlin heap once per bind and li
 `E(d_sec)`), PERSISTENT/SESSION blobs (still `E`-only), key attestation (software Keystores still
 bind and report `SOFTWARE`), and a real second device (the emulator test deletes the Keystore alias
 instead).
+
+### 5.6 Masking hardening of the working-key core
+
+The step hardens the masked working-key core (`docs/key-domain.md` §5.2) that runs every operation
+over a key handle. It also re-randomizes each key slot's resting value and moves the RNG to a raw
+`getrandom` syscall on x86-64 and arm64. The *before* is `libhades_sealed_m52.so`: a test-only
+control with the 5.2 core, the same build otherwise, never shipped. The *after* is the shipped
+`libhades_sealed.so`. `wbc-attacker` worked from the public header, the driver, the attack harness
+and the compiled `.so` files. It was not given the countermeasure's design or source.
+Example secrets only; the target is `wk_a1` (FIPS-197 A.1), checked by `hds_keycheck`.
+
+| Attack | Before (`m52`, 5.2 core) | After (shipped) | Run |
+| --- | --- | --- | --- |
+| Gate: order-1 DCA on the zero-mask control (`m52_th`, `--test-rng zero`) | **recovered** 16/16, KEY MATCH, 48 traces (acq 39 s, 0.79 s/trace); shuffled control KEY MISMATCH | — | [50940321564](https://github.com/VitorCezila/hades-whitebox/actions/runs/50940321564) |
+| Generic DCA, order 1 | **not recovered** within 5000 traces (acq 4040 s, analysis 481 s CPU, 0.79 s/trace, 17,508 B/trace) | **0 usable traces**: no per-decrypt period, segmentation fails (acq 60 s, 4,132 MiB text per 48 decrypts) | 50940321564 |
+| Generic DCA, order 2 | **not recovered** within 5000 traces (analysis 377 s CPU) | **0 usable traces** (same) | 50940321564 |
+| RNG neutralization: `LD_PRELOAD` zeroing libc `getrandom` | **works**: 5,795 calls intercepted | **no effect**: 0 calls intercepted; the `.so` imports no `getrandom`, an inlined `syscall` (nr 318) with an EINTR retry is used instead (`wbc-attacker`, objdump) | [50935309465](https://github.com/VitorCezila/hades-whitebox/actions/runs/50935309465) |
+
+What this measures, and what it does not.
+- **Decision 6 is not met for the DCA rows.** A shipped-side "not recovered" counts only if the same
+  attack recovers the control in the same run. Here the unweakened 5.2 control also resists generic
+  DCA at 5000 traces, order 1 and 2. The only control that falls is the zero-mask one. So the DCA rows
+  show that generic DCA cannot tell before from after. They are **not** a measured gain in masking
+  strength.
+- **What did move is acquisition.** On the shipped core the per-decrypt instruction stream is no longer
+  identical from one decrypt to the next. The address-indexed alignment that 4.5 and 5.2 depend on
+  finds no period, so no trace can be aligned, at any N. It even fails on the hooks build with masks
+  zeroed (CI run 50906637244). That is a cost to *this* pipeline. An attacker who models the
+  implementation can try to re-align per trace, and that has not been measured.
+- **RNG.** `LD_PRELOAD` no longer reaches the shipped RNG. Zeroing at the syscall level (seccomp-BPF,
+  ptrace, or a binary patch plus re-seal, which 4.6 showed is possible) was reasoned about but not run.
+- **Static.** The shipped `.text` is 3,072 B (≈5%) larger than the control's. There are no static
+  masks or tables to lift.
+- **Latency (`maes_bench`, CI Release x86-64, ratio to the 5.2 core, D = 8).**
+  - Dispatch run 50940321564: AES-128 enc 2.91×, AES-128 dec 2.88×, AES-256 enc 3.91×, AES-256 dec 3.77×.
+  - PR run 50935309465: AES-128 enc 3.99×, AES-256 enc **5.04×**.
+  - The budget gate (5×) covers AES-128 encrypt only, so AES-256 can exceed it on a noisy runner.
+- **Not measured:**
+  - per-trace re-alignment or mask/permutation recovery by an implementation-aware attacker;
+  - syscall-level RNG neutralization;
+  - collision and template attacks;
+  - ARM on-device traces.
+
+  These go to 5.8 (obfuscation) and 5.10 (re-run).
