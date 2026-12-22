@@ -7,7 +7,12 @@
 
 ## Current focus
 
-**Phase 5 — Harden: step 5.8, source-level obfuscation + HDS1 verify decoys.**
+**Phase 5 — Harden: step 5.8b, source-level obfuscation.**
+5.8a (HDS1 verify decoys) is done (PR #47): import computes n=7 genuine CMAC decoy pairs beside the
+real tag, all with constant XOR per blob, folded in random order; the 4.7 memory-trace extractor
+collapsed from 118 candidate tags to 5, 0 imported — the shipped library is not recovered, the
+`nodecoy` control still forges. 5.8b (block-template → flattened-dispatcher obfuscation of the
+critical routines) is next; it is crypto, so it enters plan mode.
 The plan is `docs/harden.md`, decided 2026-12-18:
 - the domain (HDSE) leaves the `.so` and is provisioned by the backend under the root — done in 5.4;
 - `bindToDevice` = the `DEVICE` scope over an Android Keystore key — done in 5.5;
@@ -18,8 +23,10 @@ The plan is `docs/harden.md`, decided 2026-12-18:
 Every countermeasure PR measures before (a test-only control with that countermeasure off) and after
 (the shipped build) in the same CI run. Phase 4 + the 5.3–5.6 results are in `docs/attack-report.md`.
 5.7 is done (PR #46): root format v4 runs rounds 7–10 twice from the shared round-6 state, with an
-independently encoded duplicate. Divergence contaminates the output branch-free; the fork moved from
-8 to 7 (decision of 2026-12-22). 5.8 is next. It is crypto, so it enters plan mode.
+independently encoded duplicate, contaminating branch-free on divergence. 5.8 splits into 5.8a
+(verify decoys, done, PR #47) and 5.8b (source-level obfuscation, next); the obfuscation is a
+generator block-template → flattened-dispatcher codegen, kept in its own PR so the crypto diff stays
+reviewable (`CLAUDE.md` §5). It is crypto, so it enters plan mode.
 **`harden.md` is never given to `wbc-attacker`.** Run the `attacks/local` container before every push.
 
 ## Milestones
@@ -94,7 +101,8 @@ Each item is one PR; its oracle, negative control and before/after metric are in
 - [x] 5.5 `bindToDevice`: `DEVICE` scope over an Android Keystore key
 - [x] 5.6 Masking: per-round masks, shuffling, dummy rounds, slot re-randomization
 - [x] 5.7 Anti-DFA: duplicated rounds 7–10 (root v4), branch-free contamination
-- [ ] 5.8 Source-level obfuscation + HDS1 verify decoys
+- [x] 5.8a HDS1 verify decoys (n=7 genuine CMAC pairs; forgery 118→5 candidates, 0 imported)
+- [ ] 5.8b Source-level obfuscation (block-template → flattened dispatcher) + static time-to-locate
 - [ ] 5.9 Anti-instrumentation (TracerPid, prologue checksums), Frida on the emulator
 - [ ] 5.10 Re-run all attacks; `attack-report.md` with before/after (closes Phase 5)
 
@@ -140,7 +148,7 @@ _(One line per area, latest only. Full detail and run links: `docs/attack-report
 - RNG neutralization (5.6): `LD_PRELOAD` getrandom 5,795 calls on the control → **0** on shipped (run 50935309465)
 - E rebuild offline (5.4): before 74 s CPU → KEY MATCH; after 186 s, **0 hits** — E left the image (run 50805959641)
 - Code lifting (5.5): PERSISTENT + E → KEY MATCH; DEVICE without d_sec **not recovered** (run 50869788296)
-- HDS1 forgery (4.7): forged blob accepted after 1 share observation per blob (run 50144852209)
+- HDS1 forgery (5.8a), verify decoys n=7: `nodecoy` before forges (118 candidates, 1 imported); shipped after **not recovered** (5 candidates, 0 imported, 6 queries) — memory-trace extractor only; register read + E→k_mac lift unaffected (before run 50144852209; after to be pinned from PR #47's attacks run)
 
 **Cost / size:**
 - Masked-core latency (5.6, D = 8): AES-128 enc 2.91×, AES-256 enc 3.91× the 5.2 core (run 50940321564)
