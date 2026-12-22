@@ -768,6 +768,9 @@ def capture(driver, lib, unwrap_line, ivs, zero_rng, tools_dir, workdir, deadlin
                 cmd += ["--env-dom", env_dom]  # provision the domain over the root (Phase 5)
             cmd += ["--script", script]
             tvg = time.time()
+            if first_proc:
+                print("[dca] proc0: tracing unwrap + %d decrypts" % len(batch), file=sys.stderr)
+                sys.stderr.flush()
             env = None
             if preload:
                 # 5.6: an LD_PRELOAD shim for the traced driver (attacks/rng/zero_getrandom.c zeroes
@@ -781,6 +784,10 @@ def capture(driver, lib, unwrap_line, ivs, zero_rng, tools_dir, workdir, deadlin
             ttt = time.time()
             subprocess.run([texttrace, raw, txtfile], capture_output=True, check=True, timeout=600)
             cost["tt_s"] += time.time() - ttt
+            if first_proc:
+                print("[dca] proc0: tracergrind %.0fs, texttrace %.0fs, text %d MiB"
+                      % (cost["vg_s"], cost["tt_s"], os.path.getsize(txtfile) >> 20), file=sys.stderr)
+                sys.stderr.flush()
             try:
                 cost["raw_bytes"] += os.path.getsize(raw)
                 cost["txt_bytes"] += os.path.getsize(txtfile)
@@ -790,14 +797,16 @@ def capture(driver, lib, unwrap_line, ivs, zero_rng, tools_dir, workdir, deadlin
             # Keep only [M] lines (newest first), then split into the last len(batch) decrypt
             # segments in script order. Each is parsed exactly as a single-decrypt trace was in 4.5.
             # A longer block (5.6: per-round tables, dummy rounds) needs a longer tail than the 8 MB
-            # per decrypt estimate: on a short segmentation the window doubles, up to 4 GiB, before
+            # per decrypt estimate: on a short segmentation the window doubles, up to 1 GiB, before
             # the capture is abandoned. The window used is logged once so the budget can be tuned.
             while True:
                 tail = _read_tail(txtfile, eff_tail)
                 mlines = [ln for ln in reversed(tail) if ln[:3] == "[M]"]
                 del tail
                 segs = _segment_reversed(mlines, len(batch))
-                if len(segs) == len(batch) or eff_tail == 0 or eff_tail >= 4 * 1024 ** 3:
+                # 1 GiB of text is already ~15M Python lines; past it the runner swaps (CI run
+                # 50930072499: the live-RNG target never segments and a 4 GiB ladder stalled the job).
+                if len(segs) == len(batch) or eff_tail == 0 or eff_tail >= 1024 ** 3:
                     break
                 if os.path.getsize(txtfile) <= eff_tail:
                     break  # the whole file was already read: a longer window cannot help

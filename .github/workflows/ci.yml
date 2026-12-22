@@ -502,14 +502,21 @@ jobs:
       # 4.5 RECORDED (non-gating, docs/attacks.md §4): first- and second-order DCA on the shipped
       # masked core. A non-recovery within budget is a recorded cost, so a non-zero exit never turns
       # CI red. Reports land in build/attacks/reports/.
+      # 5.6: the "before" (hades_sealed_m52, the 5.2 core) runs first, then the shipped target.
+      # continue-on-error: a step timeout (SIGTERM) on the recorded measurement is a recorded cost too,
+      # so it warns instead of turning the job red, as the non-zero exit already did.
       - name: 4.5 masked-core DCA recorded measurement (tools present, non-gating)
         if: steps.masked.outputs.needed == 'true'
+        continue-on-error: true
         timeout-minutes: ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && 150 || 60 }}
         run: |
           export HADES_TOOLS_DIR="$PWD/build/tools"
           export HADES_DRIVER="$PWD/build/attacks/hades_driver"
           ctest --test-dir build/attacks --output-on-failure --verbose \
-            -R 'masked_dca_target_o1|masked_dca_target_ho|masked_dca_m52_o1|masked_dca_m52_o2' \
+            -R 'masked_dca_m52_o1|masked_dca_m52_o2' \
+            || echo "::warning::5.6 control (m52) recorded measurement returned non-zero (non-gating; see log and reports)"
+          ctest --test-dir build/attacks --output-on-failure --verbose \
+            -R 'masked_dca_target_o1|masked_dca_target_ho' \
             || echo "::warning::4.5 recorded measurement returned non-zero (non-gating; see log and reports)"
 
       # 4.7 T4 HDS1 import-verify forgery-oracle GATE (docs/attacks.md §7 row 4.7; docs/key-domain.md
