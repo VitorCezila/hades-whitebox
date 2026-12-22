@@ -242,21 +242,76 @@ lifting: copying the app's files and the library to another device.
 ## 6. Masking hardening (5.6)
 
 The 4.5 hypothesis (`key-domain.md` §5.2): one mask pair per invocation leaves second-order and
-collision attacks open. Following `design.md` §8 ("dummy rounds, operation order varied per run"):
+collision attacks open. Following `design.md` §8 ("dummy rounds, operation order varied per run").
+Forms pinned on 2026-12-21, with the user's decisions on the metric, the RNG, the latency budget and ρ.
 
-- **Masks per round.** Fresh `(m_in, m_out)` and an S-box table recomputation per round, not per
-  invocation. The remask step restores the invariant before each S-box layer, as today.
-- **Shuffling.** The order in which the 16 state bytes go through SubBytes and AddRoundKey is a
-  random permutation per block (Fisher–Yates from the runtime RNG; Veyrat-Charvillon et al. 2012).
-- **Dummy rounds.** `D` dummy rounds on a random state are inserted at random positions per block.
-  `D` is pinned in the step from the latency cost (`design.md` §11) and recorded.
-- **Slot re-randomization** (`key-domain.md` §11). Each slot's resting ê is held as
-  `ê ⊕ A·ρ` with ρ re-drawn once per process, so the same key doesn't rest under the same bytes
-  across runs.
-  - Byte-wise affine E keeps this a linear correction in §5.1's conversion.
-  - The exact form is pinned in the step.
-- **The output is unchanged** under any mask, order or dummy placement, so every existing vector
-  holds.
+**White-box limit, stated first.** Every random draw (masks, permutation, dummy selectors, ρ) is
+loaded from memory, so it is visible in a full instruction/memory trace. The table recomputation
+writes to `base + (x ⊕ m_in)`, and those addresses reveal `m_in`. These measures raise the cost of
+**generic** DCA, which models no implementation. An attacker who models the implementation can strip
+them trace by trace. 5.8's obfuscation is what makes that modelling expensive. The attack decides.
+
+The state byte `i` is row `i mod 4`, column `i div 4`. Shares `(s0, s1)` with `s0 ⊕ s1 = v`.
+
+1. **Per-round table** (Messerges 2000; Herbst, Oswald, Mangard 2006).
+   - Before each round's SubBytes, draw a fresh `(m_in, m_out)` and rebuild
+     `S'[x ⊕ m_in] = S[x] ⊕ m_out` (`InvS` for the inverse cipher).
+   - The rebuild visits `x = j ⊕ t` for `j = 0..255`, with `t` drawn per rebuild.
+   - Key expansion keeps one table per `init`. This is a stated limit.
+2. **Per-byte remask after SubBytes.** The 5.2 core left every byte under the same `m_out`, so
+   `s0_i ⊕ s0_j` was unmasked. Now, for each byte, draw `u_i` and set
+   `s0_i ← S'[(s0_i ⊕ m_in) ⊕ s1_i] ⊕ u_i` and `s1_i ← m_out ⊕ u_i`.
+   - The XOR with `u_i` comes before any share-0 combination.
+   - **Rejection sampling** (Lemire 2019) is capped at 64 draws. A constant or failed (zeroed) RNG
+     would otherwise loop forever, which the zero-mask control hit. A real RNG reaches the cap with
+     probability ≤ (14/256)⁶⁴.
+3. **Shuffling** (Veyrat-Charvillon, Medwed, Kerckhof, Standaert 2012).
+   - Each round draws a fresh permutation `π` of 0..15. It is Fisher–Yates with rejection sampling,
+     so every draw is uniform.
+   - SubBytes (with its remask) and AddRoundKey visit the bytes in the order `π`.
+   - MixColumns visits the columns in the order of a fresh permutation of 0..3.
+   - ShiftRows is a fixed data movement and is not shuffled.
+4. **Dummy rounds**, branch-free, with an address pattern that doesn't depend on the selectors.
+   - **Slots and states.** Each block runs `T = Nr + D` round slots, and a uniform `D`-subset of
+     them is dummy, with selector `σ_t ∈ {0x00, 0xFF}` (`0xFF` = real). The real state `R` and the
+     dummy state `Q` are both held as shares. `Q` and a dummy round key `K_d` are random per block.
+   - **One slot `t`.**
+     - `W ← sel(σ_t, R, Q)`, reading both states.
+     - `K ← ⊕_j (rk[j] & eq(c_t, j)) ⊕ (K_d & ¬σ_t)`, where `c_t` is the count of real slots so far.
+       Every round key is read in every slot.
+     - Run the round on `W`. MixColumns is always computed, then kept or dropped by
+       `sel(last_t, preMC, postMC)`.
+     - `R ← sel(σ_t, W, R)` and `Q ← sel(σ_t, Q, W)`.
+   - **Fixing `D`.** The first budget, ≤ 2× the 5.2 core per block, could not be met: items 2 and 3
+     alone, with no per-round tables and `D = 0`, already cost 2.24× (local Release, x86-64).
+     - On 2026-12-21 the user set the budget to **≤ 5×** and kept the full design: a table every
+       round and the largest `D` that fits.
+     - CI Release on Linux (run 50902544097), AES-128 encrypt: `D = 4` costs 2.53× and `D = 8` costs
+       2.91×. So `D = 8`, the top of the sweep (`HDS_MAES_MAX_DUMMY`).
+     - The local mingw build reads higher (4.6× at `D = 4`), because its 5.2 core pays less for
+       the RNG.
+     - `maes_bench` measures it in the CI Release build, with the 5.2 core, the shipped core and a
+       sweep of `D` from 0 to 8. It fails if the compiled-in configuration exceeds 5×.
+     - The CI ratio is the recorded number.
+5. **Slot re-randomization** (`key-domain.md` §11). It runs per slot and is drawn at creation.
+   - The slot stores `ρ` and `h_j = ê_j ⊕ A_{j mod 8}·ρ_j = E_{j mod 8}(k_j ⊕ ρ_j)`.
+   - **Use.** Draw `r` and compute `x = h ⊕ c ⊕ A·r = A·(k ⊕ ρ ⊕ r)`. Then `s0 = A⁻¹·x` and
+     `s1 = r ⊕ ρ`, so neither ê nor `k` is formed.
+   - **Export.** The field gets `ê = h ⊕ A·ρ`.
+   - The same key rests under different bytes in every slot and every run. `ρ` sits next to `h`, so
+     this defeats scanning memory for a known ê, not a memory dump.
+6. **RNG.** `getrandom` is reached through an inline `syscall` instruction (x86_64, aarch64, arm).
+   There is no libc symbol to interpose, and patching the call site trips the seal.
+   - RNG neutralization is measured in this step, as getrandom → 0 against the shipped `.so` by any
+     means within budget. A ptrace or kernel hook is 5.9's ground.
+7. **The output is unchanged** under any mask, order or dummy placement, so every existing vector
+   holds.
+
+**Metric** (decision 5). The *before* is `hades_sealed_m52`, a test-only control built with
+`HADES_MAES_CTL_V52`: the 5.2 core, sealed. The *after* is the shipped `hades_sealed`.
+- `wbc-attacker` may use any attack on both builds at the same N ≥ 5000, nightly or on dispatch:
+  collision, mask recovery from the trace, or second order over all 16 bytes.
+- A "not recovered" counts only if the control falls in the same run (decision 6).
 
 ## 7. Anti-DFA redundancy (5.7)
 
@@ -341,7 +396,7 @@ decision 5. Commits carry `Vectors:` and `Attack: <attack> - <after> (before: <b
 | 5.3 | Root v3: G on the A half | C.1 (stages A/B/C × 3 seeds) and the chow-math §11 differential with Ĝ in the harness; RFC 3394 §4.1 + all CAVP KW_AD_128 through the runtime; Model A, sealed and plugin suites green | G = identity (test-only) reproduces root v2 byte for byte; v2 rejected by the v3 loader | BGE and DCA on the root (Phase 4: 8/16 bytes in ~7 s) | yes |
 | 5.4 | Domain off the image + `provision` | HDS1 fixtures import only after provisioning; Model A + GCM, sealed tests T1–T6, `HadesApiTest`, demo payload on the emulator | Wrong-root and bit-flipped `env_dom` → `INVALID_BLOB`, not provisioned; key envelope as domain and domain as key rejected; tampered `.so` silent | E rebuild offline (Phase 4: 67.56 s) | yes |
 | 5.5 | `DEVICE` scope | Host: DEVICE round-trip with an injected `d_sec`, every bit flip rejected; emulator: export → restart → import → GCM | Wrong `d_sec` (host) and a deleted Keystore alias (emulator, standing in for another device) → rejected with no slot | Offline decode of a lifted DEVICE blob (before: a PERSISTENT blob decodes with E) | yes |
-| 5.6 | Masking: per-round masks, shuffling, dummy rounds, slot re-randomization | Every masked-core suite (maes_kat, gcm, kwm, cmacm, hds1, session, BoringSSL differential) unchanged; same output under 2 RNG streams; leak scans 0 hits | Zero-mask/no-shuffle hook: DCA recovers; leak scan trips | Masked-core DCA (before: 5.2's number) | yes |
+| 5.6 | Masking: per-round masks, per-byte remask, shuffling, dummy rounds, slot re-randomization, inline RNG | Every masked-core suite (maes_kat, gcm, kwm, cmacm, hds1, session, device, BoringSSL differential) unchanged; same output under 3 RNG streams + OS RNG; permutation/dummy χ²; slot `h ≠ ê`, exports unchanged; leak scans 0 hits | Zero-mask: DCA recovers, leak scan trips; remask off: pairwise probe trips; ρ = 0: slot equals ê; biased permutation: χ² fails | Best attack on `hades_sealed_m52` (5.2 core) vs shipped, N ≥ 5000; getrandom → 0 on the shipped `.so` | yes |
 | 5.7 | Anti-DFA redundancy | All root vectors (C.1, §11 differential, KW) unchanged | Contamination off (test-only): a patched fault passes through with a usable differential | Share of phoenixAES-exploitable faults (Phase 4: 200/200 effective in the clear half) | yes |
 | 5.8 | Source-level obfuscation + verify decoys | Whole runtime suite under code seeds s1..s3, sealed tests, plugin test | Unobfuscated build gives identical outputs; decoys off: forged as in 4.7 | HDS1 forgery candidates and queries per blob (Phase 4: 118 / 1 observation); static time-to-locate the domain unmask | yes |
 | 5.9 | Anti-instrumentation | `HadesApiTest` and `DemoPayloadTest` green on the emulator with no instrumentation | Detection off (test-only): the Frida hook reads its target and the op stays correct | Pinned `frida-server` hook (before: works; after: op output is garbage) | yes |

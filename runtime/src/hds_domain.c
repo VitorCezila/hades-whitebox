@@ -91,6 +91,30 @@ int hds_domain_to_shares(const hds_domain *d, const uint8_t *e, size_t n, uint8_
     return 0;
 }
 
+int hds_domain_to_shares_rr(const hds_domain *d, const uint8_t *h, const uint8_t *rho, size_t n,
+                            uint8_t *s0, uint8_t *s1) {
+    size_t j;
+    if (hds_rng_fill(s1, n) != 0) {
+        wipe(s0, n);
+        wipe(s1, n);
+        return -1;
+    }
+    for (j = 0; j < n; j++) {
+        size_t p = j % HDS_DOMAIN_POSITIONS;
+        /* x = (h ⊕ c) ⊕ A·r = A·(k ⊕ ρ ⊕ r); m = A⁻¹·x; the second share absorbs ρ. */
+        uint8_t x = (uint8_t)(h[j] ^ d->c[p]);
+        x = (uint8_t)(x ^ hds_gf2_mul8(d->a[p], s1[j]));
+        s0[j] = hds_gf2_mul8(d->a_inv[p], x);
+        s1[j] = (uint8_t)(s1[j] ^ rho[j]);
+    }
+    return 0;
+}
+
+void hds_domain_rr(const hds_domain *d, const uint8_t *in, const uint8_t *rho, size_t n, uint8_t *out) {
+    size_t j;
+    for (j = 0; j < n; j++) out[j] = (uint8_t)(in[j] ^ hds_gf2_mul8(d->a[j % HDS_DOMAIN_POSITIONS], rho[j]));
+}
+
 void hds_domain_from_shares(const hds_domain *d, const uint8_t *s0, const uint8_t *s1, size_t n,
                             uint8_t *e) {
     size_t j;

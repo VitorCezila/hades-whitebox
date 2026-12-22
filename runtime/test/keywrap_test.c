@@ -479,10 +479,12 @@ static int leak_scan(int zero_mask) {
         stream_bytes(&st, kek, kek_len);
         stream_bytes(&st, needle_key, key_len);
         needle_len = key_len;
-        rk = load_key(needle_key, key_len, HDS_USAGE_EXPORT);
-        rkek = load_key(kek, kek_len, HDS_USAGE_WRAP | HDS_USAGE_UNWRAP);
+        /* The RNG is set before the keys are loaded: since 5.6 a slot fill draws ρ (harden.md §6
+         * item 5), so the zero-mask control must zero it too, or ρ stays a mask on the key shares. */
         if (zero_mask) hds_test_set_rng(zero_rng, NULL);
         else hds_test_set_rng(stream_rng, &rng);
+        rk = load_key(needle_key, key_len, HDS_USAGE_EXPORT);
+        rkek = load_key(kek, kek_len, HDS_USAGE_WRAP | HDS_USAGE_UNWRAP);
         hds_test_set_probe(scan_probe, NULL);
         if (rk == 0 || rkek == 0 || HDS_Key_Wrap(eng, rk, rkek, blob, &out_len) != HDS_OK ||
             HDS_Key_UnwrapWith(eng, rkek, blob, out_len, &rnew) != HDS_OK) {

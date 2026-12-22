@@ -10,9 +10,34 @@
 #if defined(_WIN32)
 #include <windows.h>
 #include <bcrypt.h>
+#elif !defined(HADES_RNG_LIBC) && (defined(__x86_64__) || defined(__aarch64__)) && defined(__linux__)
+#define HDS_RNG_INLINE_SYSCALL 1
+#include <errno.h>
 #else
 #include <errno.h>
 #include <sys/random.h>
+#endif
+
+#ifdef HDS_RNG_INLINE_SYSCALL
+/* getrandom(2) by number, no libc wrapper (harden.md §6 item 6). Returns the byte count, or a
+ * negative errno. */
+static long sys_getrandom(void *buf, size_t n, unsigned flags) {
+#if defined(__x86_64__)
+    long ret;
+    __asm__ __volatile__("syscall"
+                         : "=a"(ret)
+                         : "a"(318L), "D"(buf), "S"(n), "d"((long)flags)
+                         : "rcx", "r11", "memory");
+    return ret;
+#else /* __aarch64__ */
+    register long x8 __asm__("x8") = 278L;
+    register long x0 __asm__("x0") = (long)buf;
+    register long x1 __asm__("x1") = (long)n;
+    register long x2 __asm__("x2") = (long)flags;
+    __asm__ __volatile__("svc #0" : "+r"(x0) : "r"(x8), "r"(x1), "r"(x2) : "memory");
+    return x0;
+#endif
+}
 #endif
 
 #ifdef HADES_TEST_HOOKS
@@ -36,11 +61,19 @@ static int os_fill(uint8_t *buf, size_t n) {
     return 0;
 #else
     while (n > 0) {
+#ifdef HDS_RNG_INLINE_SYSCALL
+        long got = sys_getrandom(buf, n, 0);
+        if (got < 0) {
+            if (got == -EINTR) continue;
+            return -1;
+        }
+#else
         ssize_t got = getrandom(buf, n, 0);
         if (got < 0) {
             if (errno == EINTR) continue;
             return -1;
         }
+#endif
         buf += (size_t)got;
         n -= (size_t)got;
     }

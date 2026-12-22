@@ -4,6 +4,12 @@
  * Internal runtime API. getrandom(2) on Linux/Android, BCryptGenRandom on Windows (the mingw dev
  * box). A failure is reported, never papered over: callers zeroize and return an error.
  *
+ * On x86_64 and aarch64 getrandom is reached through an inline syscall instruction (docs/harden.md
+ * §6 item 6), so there is no libc symbol for an LD_PRELOAD shim to interpose; patching the call
+ * site changes the sealed image (silent failure). Other architectures (armeabi-v7a, where Thumb
+ * reserves r7, and i386) and the HADES_RNG_LIBC build (the test-only 5.2 control hades_sealed_m52)
+ * call libc getrandom. No security claim: a ptrace or kernel hook still controls the bytes (5.9).
+ *
  * HADES_TEST_HOOKS: only the test library (hades_runtime_testhooks) is compiled with it. It adds
  * hds_test_set_rng, which replaces the OS source with a caller-supplied stream (deterministic
  * streams, the zero-mask negative control). hades_runtime itself never contains the hook. In the

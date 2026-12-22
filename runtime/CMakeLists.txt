@@ -207,6 +207,35 @@ set_tests_properties(maes_leak_scan_detects_zero_mask PROPERTIES
   PASS_REGULAR_EXPRESSION "leak scan: [1-9][0-9]* hits \\(zero-mask RNG\\)"
   FAIL_REGULAR_EXPRESSION "AddressSanitizer|UndefinedBehaviorSanitizer|runtime error:|probe count mismatch")
 
+# Negative control (harden.md §6 item 2): the 5.2 core leaves all 16 bytes under one m_out after
+# SubBytes; the pairwise scan must trip at every "sub" probe.
+add_test(NAME maes_leak_scan_detects_v52_shared_mask COMMAND maes_leak_scan ${_domain_dir} --v52)
+set_tests_properties(maes_leak_scan_detects_v52_shared_mask PROPERTIES
+  PASS_REGULAR_EXPRESSION "v52 control: every sub probe shares a mask"
+  FAIL_REGULAR_EXPRESSION "AddressSanitizer|UndefinedBehaviorSanitizer|runtime error:|probe count mismatch")
+
+# Byte/column order and dummy positions are uniform (χ², p = 1e-6), every block has D dummies.
+add_executable(maes_shuffle_test test/maes_shuffle_test.c test/maes_support.c)
+target_link_libraries(maes_shuffle_test PRIVATE hades_runtime_testhooks hades_test_aes_ref)
+add_test(NAME maes_shuffle_test COMMAND maes_shuffle_test ${_domain_dir})
+set_tests_properties(maes_shuffle_test PROPERTIES
+  PASS_REGULAR_EXPRESSION "uniform: 3/3"
+  FAIL_REGULAR_EXPRESSION "AddressSanitizer|UndefinedBehaviorSanitizer|runtime error:|FAIL")
+# Negative control: every Fisher–Yates draw 0 (fixed order and dummy positions) must fail all three.
+add_test(NAME maes_shuffle_detects_bias COMMAND maes_shuffle_test ${_domain_dir} --bias)
+set_tests_properties(maes_shuffle_detects_bias PROPERTIES
+  PASS_REGULAR_EXPRESSION "bias detected: 3/3"
+  FAIL_REGULAR_EXPRESSION "AddressSanitizer|UndefinedBehaviorSanitizer|runtime error:")
+
+# Latency of the 5.2 core vs the shipped core and the D sweep (harden.md §6 "Fixing D"). Timing is
+# only meaningful without sanitizers, so the test is registered only in a non-sanitized build.
+add_executable(maes_bench test/maes_bench.c test/maes_support.c)
+target_link_libraries(maes_bench PRIVATE hades_runtime_testhooks hades_test_aes_ref)
+if(NOT HADES_RUNTIME_SANITIZE)
+  add_test(NAME maes_bench COMMAND maes_bench ${_domain_dir})
+  set_tests_properties(maes_bench PROPERTIES PASS_REGULAR_EXPRESSION "within budget")
+endif()
+
 # Negative control: proves the AESAVS-256 comparison CAN fail. A build-dir copy of ECBVarKey256 has
 # the COUNT=0 CIPHERTEXT flipped (e3.. -> f3..; it appears in both ENCRYPT and DECRYPT, and the
 # ENCRYPT divergence is the one required). The vendored files are never touched.
@@ -461,6 +490,14 @@ add_test(NAME hds1_detects_skipped_mac
          COMMAND hds1_test ${HADES_TEST_BLOB_DIR} ${_ref_dir}/vectors --skip-mac-check)
 set_tests_properties(hds1_detects_skipped_mac PROPERTIES
   PASS_REGULAR_EXPRESSION "bit flips accepted: [1-9][0-9]*"
+  FAIL_REGULAR_EXPRESSION "AddressSanitizer|UndefinedBehaviorSanitizer|runtime error:")
+
+# Negative control (harden.md §6 item 5): with rho = 0 (zero RNG during import) the raw slot holds ê
+# itself, which T8's re-randomization check would refuse.
+add_test(NAME hds1_detects_zero_rho
+         COMMAND hds1_test ${HADES_TEST_BLOB_DIR} ${_ref_dir}/vectors --zero-rho)
+set_tests_properties(hds1_detects_zero_rho PROPERTIES
+  PASS_REGULAR_EXPRESSION "raw slot equals the encoded key 60/60"
   FAIL_REGULAR_EXPRESSION "AddressSanitizer|UndefinedBehaviorSanitizer|runtime error:")
 
 # --- SESSION export scope (docs/android.md §6, §10 row 3.4) ---
@@ -729,6 +766,41 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
       COMMAND ${HADES_GENERATOR} seal ${_secret_args} --so $<TARGET_FILE:hades_sealed_gid>
               --out $<TARGET_FILE:hades_sealed_gid>
       COMMENT "Hades: sealing libhades_sealed_gid.so (attack control)"
+      VERBATIM)
+
+    # hades_sealed_m52 is hades_sealed with the 5.2 masked core (one mask pair per block, fixed
+    # order, no dummy rounds; HADES_MAES_CTL_V52) and libc getrandom (HADES_RNG_LIBC): the "before"
+    # of 5.6 (docs/harden.md §6 "Metric"). Same embedded data as the shipped library; never shipped.
+    add_library(hades_sealed_m52 SHARED ${_runtime_sources} src/hds_selfcheck.c src/hds_engine_embedded.c ${_emb_c})
+    add_dependencies(hades_sealed_m52 hades_embedded_data)
+    target_include_directories(hades_sealed_m52 PRIVATE include)
+    target_compile_definitions(hades_sealed_m52 PRIVATE HADES_EMBEDDED HADES_EXPORT_API HADES_MAES_CTL_V52 HADES_RNG_LIBC)
+    set_target_properties(hades_sealed_m52 PROPERTIES C_VISIBILITY_PRESET hidden POSITION_INDEPENDENT_CODE ON
+                                                      LIBRARY_OUTPUT_DIRECTORY ${_sealed_dir})
+    target_link_options(hades_sealed_m52 PRIVATE -Wl,-z,text -s)
+    target_link_libraries(hades_sealed_m52 PRIVATE Threads::Threads)
+    add_custom_command(TARGET hades_sealed_m52 POST_BUILD
+      COMMAND ${HADES_GENERATOR} seal ${_secret_args} --so $<TARGET_FILE:hades_sealed_m52>
+              --out $<TARGET_FILE:hades_sealed_m52>
+      COMMENT "Hades: sealing libhades_sealed_m52.so (attack control, 5.2 masked core)"
+      VERBATIM)
+
+    # hades_sealed_m52_th: the same 5.2 core with the test hooks (exports hds_test_set_rng), so the
+    # masked-DCA gate runs on the zero-mask 5.2 core exactly as it did before 5.6 (driver
+    # --test-rng zero). Never shipped.
+    add_library(hades_sealed_m52_th SHARED ${_runtime_sources} src/hds_selfcheck.c src/hds_engine_embedded.c ${_emb_c})
+    add_dependencies(hades_sealed_m52_th hades_embedded_data)
+    target_include_directories(hades_sealed_m52_th PRIVATE include)
+    target_compile_definitions(hades_sealed_m52_th PRIVATE HADES_EMBEDDED HADES_EXPORT_API HADES_MAES_CTL_V52
+                                                           HADES_RNG_LIBC HADES_TEST_HOOKS)
+    set_target_properties(hades_sealed_m52_th PROPERTIES C_VISIBILITY_PRESET hidden POSITION_INDEPENDENT_CODE ON
+                                                         LIBRARY_OUTPUT_DIRECTORY ${_sealed_dir})
+    target_link_options(hades_sealed_m52_th PRIVATE -Wl,-z,text -s)
+    target_link_libraries(hades_sealed_m52_th PRIVATE Threads::Threads)
+    add_custom_command(TARGET hades_sealed_m52_th POST_BUILD
+      COMMAND ${HADES_GENERATOR} seal ${_secret_args} --so $<TARGET_FILE:hades_sealed_m52_th>
+              --out $<TARGET_FILE:hades_sealed_m52_th>
+      COMMENT "Hades: sealing libhades_sealed_m52_th.so (attack control, 5.2 core + test hooks)"
       VERBATIM)
   endif()
 

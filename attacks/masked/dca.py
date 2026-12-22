@@ -518,6 +518,33 @@ def _detect_period(ins, window=120000, min_occ=3, min_gap=256, tol=50):
     return best if autocorr(best) > 0.5 else None
 
 
+def _periodic_reps(ins, p, o=0):
+    """How many whole periods of length p the reversed instruction stream repeats from offset o
+    (0 = the end of the trace): 1 + the length of the run where ins[i] == ins[i + p], over p."""
+    n = len(ins) - p
+    i = o
+    while i < n and ins[i] == ins[i + p]:
+        i += 1
+    return 1 + (i - o) // p
+
+
+def _periodic_start(ins, p, k):
+    """(offset, periods) of the longest run of period p starting within the first 2p records of the
+    reversed stream; stops looking once a run covers k periods."""
+    best = (0, _periodic_reps(ins, p))
+    if best[1] >= k:
+        return best
+    for o in range(1, min(2 * p, len(ins) - p)):
+        if ins[o] != ins[o + p]:
+            continue
+        r = _periodic_reps(ins, p, o)
+        if r > best[1]:
+            best = (o, r)
+            if r >= k:
+                break
+    return best
+
+
 def _segment_reversed(mlines, k):
     """Split the REVERSED (end-of-file first) [M] lines of a batched trace into the last `k` decrypt
     segments, returned in SCRIPT order (so they line up with the IVs). Each segment is a list of [M]
@@ -533,7 +560,21 @@ def _segment_reversed(mlines, k):
         return [mlines]
     ins = [_m_ins(ln) for ln in mlines]
     rpd = _detect_period(ins)
-    if not rpd or len(mlines) < k * rpd:
+    if not rpd:
+        return []
+    # The periodic run need not start at the last record: library code that runs after the final
+    # decrypt (and only there) sits in front of it in the reversed stream. Find the offset o where
+    # the longest run starts, and cut the segments from there.
+    o, reps = _periodic_start(ins, rpd, k)
+    # The detected period can also be a sub-period of the decrypt (two identical AES blocks per
+    # decrypt): if the run holds m >= 2 periods per decrypt, the block period is m times it.
+    m = reps // k
+    print("[dca] period %d records, run of %d periods from offset %d for %d decrypts -> %d per decrypt"
+          % (rpd, reps, o, k, max(m, 1)), file=sys.stderr)
+    if m >= 2:
+        rpd *= m
+    mlines = mlines[o:]
+    if len(mlines) < k * rpd:
         return []
     segs = [mlines[j * rpd:(j + 1) * rpd] for j in range(k)]
     segs.reverse()  # newest-first -> script order (segs[0] == the first decrypt of the batch)
@@ -640,7 +681,7 @@ def _parse_samples(txt, modes=MODES, seg_maxlen=4, seg_cap=0):
 
 
 def capture(driver, lib, unwrap_line, ivs, zero_rng, tools_dir, workdir, deadline_s, seg_maxlen,
-            seg_cap, filt, tail_bytes, decrypts_per_proc=1, env_dom=None):
+            seg_cap, filt, tail_bytes, decrypts_per_proc=1, env_dom=None, preload=None):
     """Trace the masked core and return one sample dict per IV, in IV order.
 
     Each traced process runs `unwrap` once then up to `decrypts_per_proc` wrong-tag `decrypt` lines
@@ -727,7 +768,15 @@ def capture(driver, lib, unwrap_line, ivs, zero_rng, tools_dir, workdir, deadlin
                 cmd += ["--env-dom", env_dom]  # provision the domain over the root (Phase 5)
             cmd += ["--script", script]
             tvg = time.time()
-            subprocess.run(cmd, capture_output=True, check=True, timeout=600)
+            if first_proc:
+                print("[dca] proc0: tracing unwrap + %d decrypts" % len(batch), file=sys.stderr)
+                sys.stderr.flush()
+            env = None
+            if preload:
+                # 5.6: an LD_PRELOAD shim for the traced driver (attacks/rng/zero_getrandom.c zeroes
+                # libc getrandom: the zero-mask condition for a library without the test hook).
+                env = dict(os.environ, LD_PRELOAD=preload)
+            subprocess.run(cmd, capture_output=True, check=True, timeout=600, env=env)
             cost["vg_s"] += time.time() - tvg
             # texttrace takes TWO args (raw trace in, text out) and writes to the FILE; it prints
             # nothing to stdout (SideChannelMarvels/Tracer texttrace.c main()).
@@ -735,17 +784,38 @@ def capture(driver, lib, unwrap_line, ivs, zero_rng, tools_dir, workdir, deadlin
             ttt = time.time()
             subprocess.run([texttrace, raw, txtfile], capture_output=True, check=True, timeout=600)
             cost["tt_s"] += time.time() - ttt
+            if first_proc:
+                print("[dca] proc0: tracergrind %.0fs, texttrace %.0fs, text %d MiB"
+                      % (cost["vg_s"], cost["tt_s"], os.path.getsize(txtfile) >> 20), file=sys.stderr)
+                sys.stderr.flush()
             try:
                 cost["raw_bytes"] += os.path.getsize(raw)
                 cost["txt_bytes"] += os.path.getsize(txtfile)
             except OSError:
                 pass
             tpar = time.time()
-            tail = _read_tail(txtfile, eff_tail)
             # Keep only [M] lines (newest first), then split into the last len(batch) decrypt
             # segments in script order. Each is parsed exactly as a single-decrypt trace was in 4.5.
-            mlines = [ln for ln in reversed(tail) if ln[:3] == "[M]"]
-            segs = _segment_reversed(mlines, len(batch))
+            # A longer block (5.6: per-round tables, dummy rounds) needs a longer tail than the 8 MB
+            # per decrypt estimate: on a short segmentation the window doubles, up to 1 GiB, before
+            # the capture is abandoned. The window used is logged once so the budget can be tuned.
+            while True:
+                tail = _read_tail(txtfile, eff_tail)
+                mlines = [ln for ln in reversed(tail) if ln[:3] == "[M]"]
+                del tail
+                segs = _segment_reversed(mlines, len(batch))
+                # 1 GiB of text is already ~15M Python lines; past it the runner swaps (CI run
+                # 50930072499: the live-RNG target never segments and a 4 GiB ladder stalled the job).
+                if len(segs) == len(batch) or eff_tail == 0 or eff_tail >= 1024 ** 3:
+                    break
+                if os.path.getsize(txtfile) <= eff_tail:
+                    break  # the whole file was already read: a longer window cannot help
+                eff_tail *= 2
+                print("[dca] segmentation short (%d of %d): tail window raised to %d MiB"
+                      % (len(segs), len(batch), eff_tail >> 20), file=sys.stderr)
+            if first_proc:
+                print("[dca] tail window %d MiB for %d decrypts per process"
+                      % (eff_tail >> 20, len(batch)), file=sys.stderr)
             cost["parse_s"] += time.time() - tpar
             for junk in (raw, txtfile, script):
                 try:
@@ -830,7 +900,7 @@ def _cache_path(args, n):
     if not base:
         return None
     lib = os.path.basename(args.library)
-    z = "z" if args.zero_rng else "r"
+    z = "z" if args.zero_rng else ("p" if args.preload else "r")
     return os.path.join(base, "mdca_cap_%s_%s_n%d_L%d_S%d_K%d.bin"
                         % (lib, z, n, args.seg_maxlen, args.seg_cap,
                            args.decrypts_per_proc))
@@ -927,7 +997,7 @@ def run(args, workdir):
         filt = os.path.basename(args.library) if args.filter is None else args.filter
         cap = capture(args.driver, args.library, unwrap_line, ivs, args.zero_rng,
                       args.tools_dir, workdir, deadline, args.seg_maxlen, args.seg_cap, filt,
-                      args.tail_bytes, args.decrypts_per_proc, args.env_dom)
+                      args.tail_bytes, args.decrypts_per_proc, args.env_dom, args.preload)
         if cap:
             traces, flags, cost = cap
             _save_cache(cache, traces, flags)
@@ -1028,6 +1098,9 @@ def main():
                     help="built SCM tools: <dir>/prefix/bin/{valgrind,texttrace}")
     ap.add_argument("--zero-rng", action="store_true",
                     help="install the all-zero RNG via the driver --test-rng zero (hooks library only)")
+    ap.add_argument("--preload", default=None,
+                    help="LD_PRELOAD shim for the traced driver (e.g. libzero_getrandom.so: zero "
+                         "masks on a library that uses libc getrandom, the 5.6 m52 control)")
     ap.add_argument("--shuffle-control", action="store_true",
                     help="negative control: permute trace<->input pairing; recovery must FAIL")
     ap.add_argument("--gate", action="store_true", help="exit non-zero if the key is not recovered")

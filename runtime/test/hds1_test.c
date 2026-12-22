@@ -3,7 +3,7 @@
  * docs/key-domain.md §9.2, §10 row 2.8). Links hades_runtime_testhooks (slot peek, RNG, CMAC
  * compare switch) and the reference oracle (AES, CMAC, KW, GCM — checked in reference/).
  *
- * Usage: hds1_test <blob-dir> <vectors-dir> [--skip-mac-check]
+ * Usage: hds1_test <blob-dir> <vectors-dir> [--skip-mac-check | --zero-rho]
  *
  * Three engines, one per example data seed n: root c1_stageC_seed{n}.hdsr (FIPS-197 C.1 root key)
  * with domain/d{n}.hdse. Fixtures: hds1/manifest.txt and hds1/malformed.txt, written by the
@@ -23,9 +23,13 @@
  *   T5 every single-bit flip of 12 fixtures (48 and 64 B, all seeds) rejected, no slot created;
  *   T6 malformed.txt (one bad field, VALID MAC, checked here with the reference CMAC) and bad
  *      lengths rejected;
- *   T7 table full, export gates (EXPORT bit, scope, capacity, stale ref), arguments.
- * Negative control (ctest):
- *   --skip-mac-check: hds_test_cmacm_skip_compare(1); T5 must report accepted bit flips.
+ *   T7 table full, export gates (EXPORT bit, scope, capacity, stale ref), arguments;
+ *   T8 slot re-randomization (docs/harden.md §6 item 5): the same fixture imported twice rests
+ *      under two different raw slot byte strings h = ê ⊕ A·ρ, neither equal to ê; both peek as the
+ *      encoded key and export the fixture byte for byte; the two refs agree under GCM.
+ * Negative controls (ctest):
+ *   --skip-mac-check: hds_test_cmacm_skip_compare(1); T5 must report accepted bit flips;
+ *   --zero-rho: a zero RNG during T8's imports (ρ = 0); the raw slot must then equal ê.
  *
  * All keys are public (NIST CAVP GCM, FIPS-197, a fixed splitmix64 stream). Keys are never printed.
  */
@@ -39,6 +43,7 @@
 #include "hds_domain.h"
 #include "hds_engine.h"
 #include "hds_engine_internal.h"
+#include "hds_rng.h"
 #include "hds_root.h"
 #include "kw_ref.h"
 #include "maes_support.h"
@@ -588,16 +593,88 @@ static void test_gates(void) {
     if (!ok || in_use_total() != 0) fail("T7: gates");
 }
 
+/* ---- T8: slot re-randomization ---------------------------------------------------------------- */
+
+#define RR_FIXTURES 60
+
+static int zero_rng(void *user, uint8_t *buf, size_t n) {
+    (void)user;
+    memset(buf, 0, n);
+    return 0;
+}
+
+static void test_slot_rerandomization(int zero_rho) {
+    int i, n = 0, raw_ne = 0, raw_distinct = 0, peek_ok = 0, export_ok = 0, gcm_ok = 0, raw_eq = 0;
+    for (i = 0; i < nfix && n < RR_FIXTURES; i++) {
+        const fixture *x = &fix[i];
+        HDS_Engine *e = engs[x->seed];
+        HDS_KeyRef r1 = 0, r2 = 0;
+        hds_slot a, b, p1, p2;
+        uint8_t enc[32], out[64], ct[32], pt[16], msg[16] = {0x48, 0x61, 0x64, 0x65, 0x73};
+        size_t out_len = sizeof out;
+        int ok;
+        if (!(x->usage & HDS_USAGE_EXPORT) || !(x->usage & HDS_USAGE_ENCRYPT) || !(x->usage & HDS_USAGE_DECRYPT)) continue;
+        n++;
+        if (zero_rho) hds_test_set_rng(zero_rng, NULL);
+        ok = HDS_Key_Import(e, x->blob, x->len, &r1) == HDS_OK && HDS_Key_Import(e, x->blob, x->len, &r2) == HDS_OK;
+        if (zero_rho) hds_test_set_rng(NULL, NULL);
+        if (!ok || hds_test_slot_raw(e, r1 & 0xffu, &a) != 0 || hds_test_slot_raw(e, r2 & 0xffu, &b) != 0 ||
+            hds_test_slot_peek(e, r1, &p1) != HDS_OK || hds_test_slot_peek(e, r2, &p2) != HDS_OK) {
+            printf("T8 fixture %d: import / slot read failed\n", i);
+            fail("T8: import");
+            continue;
+        }
+        maes_test_encode(&doms[x->seed], x->key, x->key_len, enc);
+        raw_ne += memcmp(a.e, enc, x->key_len) != 0 && memcmp(b.e, enc, x->key_len) != 0;
+        raw_eq += memcmp(a.e, enc, x->key_len) == 0 && memcmp(b.e, enc, x->key_len) == 0;
+        raw_distinct += memcmp(a.e, b.e, x->key_len) != 0;
+        peek_ok += memcmp(p1.e, enc, x->key_len) == 0 && memcmp(p2.e, enc, x->key_len) == 0;
+        export_ok += HDS_Key_Export(e, r2, HDS_SCOPE_PERSISTENT, out, &out_len) == HDS_OK && out_len == x->len &&
+                     memcmp(out, x->blob, x->len) == 0;
+        {
+            HDS_CipherParams p;
+            size_t ct_len = sizeof ct, pt_len = sizeof pt;
+            memset(&p, 0, sizeof p);
+            p.mode = HDS_MODE_AES_GCM;
+            gcm_ok += HDS_Cipher_Encrypt(e, r1, &p, msg, sizeof msg, ct, &ct_len) == HDS_OK &&
+                      HDS_Cipher_Decrypt(e, r2, &p, ct, ct_len, pt, &pt_len) == HDS_OK && pt_len == sizeof msg &&
+                      memcmp(pt, msg, sizeof msg) == 0;
+        }
+        HDS_Key_Release(e, r1);
+        HDS_Key_Release(e, r2);
+        memset(&a, 0, sizeof a);
+        memset(&b, 0, sizeof b);
+        memset(&p1, 0, sizeof p1);
+        memset(&p2, 0, sizeof p2);
+        memset(enc, 0, sizeof enc);
+    }
+    if (zero_rho) {
+        printf("  slot re-randomization control (rho = 0): raw slot equals the encoded key %d/%d\n", raw_eq, n);
+        if (n != RR_FIXTURES || raw_eq != n) fail("T8 control: rho = 0 did not leave e^ in the slot");
+        return;
+    }
+    printf("  slot re-randomization: %d fixtures imported twice; raw h != e^ %d/%d, two imports differ %d/%d, "
+           "peek = encoded key %d/%d, export identical %d/%d, GCM across refs %d/%d\n",
+           n, raw_ne, n, raw_distinct, n, peek_ok, n, export_ok, n, gcm_ok, n);
+    if (n != RR_FIXTURES || raw_ne != n || raw_distinct != n || peek_ok != n || export_ok != n || gcm_ok != n)
+        fail("T8: slot re-randomization");
+}
+
 int main(int argc, char **argv) {
-    int skip = 0, s, rc = 0;
-    if (argc < 3 || argc > 4 || (argc == 4 && strcmp(argv[3], "--skip-mac-check") != 0)) {
-        fprintf(stderr, "usage: %s <blob-dir> <vectors-dir> [--skip-mac-check]\n", argv[0]);
+    int skip = 0, zero_rho = 0, s, rc = 0;
+    if (argc < 3 || argc > 4 ||
+        (argc == 4 && strcmp(argv[3], "--skip-mac-check") != 0 && strcmp(argv[3], "--zero-rho") != 0)) {
+        fprintf(stderr, "usage: %s <blob-dir> <vectors-dir> [--skip-mac-check | --zero-rho]\n", argv[0]);
         return 2;
     }
-    skip = argc == 4;
+    skip = argc == 4 && strcmp(argv[3], "--skip-mac-check") == 0;
+    zero_rho = argc == 4 && strcmp(argv[3], "--zero-rho") == 0;
     if (load_engines(argv[1]) != 0 || load_fixtures(argv[1]) != 0) {
         printf("FATAL: cannot load the roots, HDSE v2 domains or HDS1 fixtures\n");
         rc = 1;
+    } else if (zero_rho) {
+        printf("NEGATIVE CONTROL: zero RNG during import (rho = 0)\n");
+        test_slot_rerandomization(1);
     } else if (skip) {
         printf("NEGATIVE CONTROL: MAC compare disabled\n");
         hds_test_cmacm_skip_compare(1);
@@ -613,6 +690,7 @@ int main(int argc, char **argv) {
         if (test_bit_flips() != 0) fail("T5: bit flips");
         test_malformed();
         test_gates();
+        test_slot_rerandomization(0);
     }
     if (rc == 0) {
         if (failures != 0) printf("FAILED: %d check(s)\n", failures);
