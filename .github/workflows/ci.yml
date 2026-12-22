@@ -350,13 +350,14 @@ jobs:
       # pre-seal image (libhades_unsealed.so), the 5.2 masked core + libc getrandom
       # (libhades_sealed_m52.so, the 5.6 "before"), the anti-DFA contamination off
       # (libhades_sealed_nodfa.so, the 5.7 "before"), the HDS1 verify decoys off
-      # (libhades_sealed_nodecoy.so, the 5.8a "before").
+      # (libhades_sealed_nodecoy.so, the 5.8a "before"), the source-level obfuscation off
+      # (libhades_sealed_noobf.so, the 5.8b "before": the straight-line, identity-header build).
       - name: Release sealed library + attack controls (example secrets)
         run: |
           cmake -S runtime -B build/runtime-rel -DCMAKE_BUILD_TYPE=Release -DHADES_ATTACK_CONTROLS=ON \
             -DHADES_TEST_BLOB_DIR="$PWD/generator/build/test-blobs" \
             -DHADES_GENERATOR="$PWD/generator/build/install/generator/bin/generator"
-          cmake --build build/runtime-rel --target hades_sealed hades_sealed_th hades_sealed_stagea hades_sealed_m52 hades_sealed_m52_th hades_sealed_nodfa hades_sealed_nodecoy
+          cmake --build build/runtime-rel --target hades_sealed hades_sealed_th hades_sealed_stagea hades_sealed_m52 hades_sealed_m52_th hades_sealed_nodfa hades_sealed_nodecoy hades_sealed_noobf
           ls -l build/runtime-rel/sealed/*.so
 
       # 5.6 latency (docs/harden.md section 6 "Fixing D"): the masked core per block, 5.2 core vs the
@@ -417,6 +418,22 @@ jobs:
           # build. Everything else, including the 4.3/4.4 root gates and the 4.6 T3 gate +
           # negative control (offline: no tracer), runs here tool-free.
           ctest --test-dir build/attacks --output-on-failure --verbose -LE needs_tools
+
+      # 5.8b source-level obfuscation negative control (docs/harden.md §8b, §11 row 5.8b): the
+      # flattening is semantics-preserving, so the shipped obfuscated library and the straight-line
+      # hades_sealed_noobf control MUST produce byte-identical driver outputs over the harness script
+      # (and both must pass the harness check). This is the correctness gate for the transform; the
+      # static time-to-locate number (shipped vs noobf) is the wbc-attacker's measurement on the
+      # uploaded binaries. Red on any divergence.
+      - name: 5.8b obfuscation byte-identical control (shipped vs noobf)
+        run: |
+          cd build/attacks
+          ENVD="$GITHUB_WORKSPACE/generator/build/test-blobs/sealed/env_dom.bin"
+          ./hades_driver ../runtime-rel/sealed/libhades_sealed.so --env-dom "$ENVD" --script harness.script > out_obf.txt
+          ./hades_driver ../runtime-rel/sealed/libhades_sealed_noobf.so --env-dom "$ENVD" --script harness.script > out_noobf.txt
+          ./harness_selftest check harness.expect out_obf.txt
+          ./harness_selftest check harness.expect out_noobf.txt
+          diff out_obf.txt out_noobf.txt && echo "5.8b OK: shipped and noobf driver outputs are byte-identical"
 
       # Negative control: a wrong pin must fail the fetch (one repo commit altered, then the Valgrind
       # SHA-256 altered), with the explicit TOOL PIN FAILED message.
@@ -563,6 +580,7 @@ jobs:
             build/runtime-rel/sealed/libhades_sealed_m52_th.so
             build/runtime-rel/sealed/libhades_sealed_nodfa.so
             build/runtime-rel/sealed/libhades_sealed_nodecoy.so
+            build/runtime-rel/sealed/libhades_sealed_noobf.so
             build/attacks/hades_driver
             build/attacks/harness.script
             build/attacks/reports/
