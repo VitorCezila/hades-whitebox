@@ -186,7 +186,7 @@ cmake --build build/runtime && ctest --test-dir build/runtime --output-on-failur
 # Attack suite (security; docs/attacks.md, results in docs/attack-report.md; Linux / CI job `attacks`)
 cmake -S runtime -B build/runtime-rel -DCMAKE_BUILD_TYPE=Release -DHADES_ATTACK_CONTROLS=ON \
   -DHADES_TEST_BLOB_DIR=$PWD/generator/build/test-blobs -DHADES_GENERATOR=$PWD/generator/build/install/generator/bin/generator
-cmake --build build/runtime-rel --target hades_sealed hades_sealed_th hades_sealed_stagea hades_sealed_gid hades_sealed_m52 hades_sealed_m52_th
+cmake --build build/runtime-rel --target hades_sealed hades_sealed_th hades_sealed_stagea hades_sealed_gid hades_sealed_m52 hades_sealed_m52_th hades_sealed_nodfa
 cmake -S attacks -B build/attacks -DHADES_ATTACK_LIB_DIR=$PWD/build/runtime-rel/sealed \
   -DHADES_TEST_BLOB_DIR=$PWD/generator/build/test-blobs
 cmake --build build/attacks && ctest --test-dir build/attacks --output-on-failure
