@@ -12,6 +12,7 @@ From the repository root, in any shell:
 docker compose -f attacks/local/compose.yml run --rm attacks                          # tool-free gates and controls
 docker compose -f attacks/local/compose.yml run --rm attacks ctest -R domain_seal -V  # one attack
 docker compose -f attacks/local/compose.yml run --rm attacks masked                   # 4.5 gate, traced live
+docker compose -f attacks/local/compose.yml run --rm attacks runtime                  # C runtime suite, ASan, Linux
 docker compose -f attacks/local/compose.yml run --rm attacks shell
 ```
 

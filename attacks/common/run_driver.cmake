@@ -1,7 +1,10 @@
 # Runs the target driver on one library with the harness script, then the checker on its output.
 # cmake -DDRIVER= -DCHECKER= -DLIB= -DSCRIPT= -DEXPECT= -DOUT= -DMODE=check|check-silent
 #       [-DZERO_RNG=ON] [-DCORRUPT=ON] [-DWRONG_DSEC=ON] [-DENV_DOM=<env_dom.bin>]
-#       [-DPRELOAD=<shim.so>] -P run_driver.cmake
+#       [-DPRELOAD=<shim.so>] [-DGDB=<gdb>] [-DCONTINUE=ON] -P run_driver.cmake
+# GDB (5.9 debugger gate): the driver runs as a gdb inferior (a real ptrace tracer, TracerPid != 0);
+# its stdout goes to OUT through gdb's run redirection and its exit code is gdb's. CONTINUE passes
+# --continue-unprovisioned.
 set(_script_used ${SCRIPT})
 if(WRONG_DSEC)
   # Negative control (5.5): bind a different device secret than the expectations name (first byte
@@ -19,7 +22,20 @@ if(ENV_DOM)
   # Phase 5: the library is unprovisioned at load; provision the domain over the root first.
   list(APPEND _args --env-dom ${ENV_DOM})
 endif()
-if(PRELOAD)
+if(CONTINUE)
+  list(APPEND _args --continue-unprovisioned)
+endif()
+if(DEFINED GDB)
+  if(NOT GDB OR NOT EXISTS "${GDB}")
+    message(FATAL_ERROR "HARNESS FAILED: gdb not found (the 5.9 debugger gate needs it; never skipped)")
+  endif()
+  list(JOIN _args " " _argline)
+  execute_process(COMMAND ${GDB} -q -nx -batch -ex "run ${_argline} > ${OUT}" -ex "quit $_exitcode"
+                          --args ${DRIVER}
+                  OUTPUT_VARIABLE _gdb_out ERROR_VARIABLE _err RESULT_VARIABLE _rc)
+  string(REGEX MATCH "process [0-9]+" _gdb_pid "${_gdb_out}")
+  message("gdb: driver ran as a traced inferior (${_gdb_pid}), exit ${_rc}")
+elseif(PRELOAD)
   # 5.6: run the driver with an LD_PRELOAD shim (attacks/rng/zero_getrandom.c).
   execute_process(COMMAND ${CMAKE_COMMAND} -E env LD_PRELOAD=${PRELOAD} ${DRIVER} ${_args}
                   OUTPUT_FILE ${OUT} ERROR_VARIABLE _err RESULT_VARIABLE _rc)

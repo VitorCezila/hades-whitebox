@@ -351,13 +351,22 @@ jobs:
       # (libhades_sealed_m52.so, the 5.6 "before"), the anti-DFA contamination off
       # (libhades_sealed_nodfa.so, the 5.7 "before"), the HDS1 verify decoys off
       # (libhades_sealed_nodecoy.so, the 5.8a "before"), the source-level obfuscation off
-      # (libhades_sealed_noobf.so, the 5.8b "before": the straight-line, identity-header build).
+      # (libhades_sealed_noobf.so, the 5.8b "before": the straight-line, identity-header build), the
+      # anti-instrumentation response off (libhades_sealed_noai.so, the 5.9 "before").
+      # gdb is the real ptrace tracer of the 5.9 debugger gate (debugger_control_noai /
+      # debugger_shipped in the offline ctest below); a missing gdb fails the gate, never skips it.
+      - name: Debugger for the 5.9 gate
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends gdb
+          gdb --version | head -1
+
       - name: Release sealed library + attack controls (example secrets)
         run: |
           cmake -S runtime -B build/runtime-rel -DCMAKE_BUILD_TYPE=Release -DHADES_ATTACK_CONTROLS=ON \
             -DHADES_TEST_BLOB_DIR="$PWD/generator/build/test-blobs" \
             -DHADES_GENERATOR="$PWD/generator/build/install/generator/bin/generator"
-          cmake --build build/runtime-rel --target hades_sealed hades_sealed_th hades_sealed_stagea hades_sealed_m52 hades_sealed_m52_th hades_sealed_nodfa hades_sealed_nodecoy hades_sealed_noobf
+          cmake --build build/runtime-rel --target hades_sealed hades_sealed_th hades_sealed_stagea hades_sealed_m52 hades_sealed_m52_th hades_sealed_nodfa hades_sealed_nodecoy hades_sealed_noobf hades_sealed_noai
           ls -l build/runtime-rel/sealed/*.so
 
       # 5.6 latency (docs/harden.md section 6 "Fixing D"): the masked core per block, 5.2 core vs the

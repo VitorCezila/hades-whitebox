@@ -28,7 +28,7 @@ build_suite() {
   cmake -S runtime -B build/runtime-rel -DCMAKE_BUILD_TYPE=Release -DHADES_ATTACK_CONTROLS=ON \
     -DHADES_TEST_BLOB_DIR="$repo/generator/build/test-blobs" \
     -DHADES_GENERATOR="$repo/generator/build/install/generator/bin/generator" > /dev/null
-  cmake --build build/runtime-rel -j "$(nproc)" --target hades_sealed hades_sealed_th hades_sealed_stagea hades_sealed_nodfa hades_sealed_nodecoy
+  cmake --build build/runtime-rel -j "$(nproc)" --target hades_sealed hades_sealed_th hades_sealed_stagea hades_sealed_nodfa hades_sealed_nodecoy hades_sealed_noai
   cmake -S attacks -B build/attacks -DHADES_ATTACK_LIB_DIR="$repo/build/runtime-rel/sealed" \
     -DHADES_TEST_BLOB_DIR="$repo/generator/build/test-blobs" > /dev/null
   cmake --build build/attacks -j "$(nproc)"
@@ -55,11 +55,20 @@ case $cmd in
     sync_tree; build_suite; build_tools
     ctest --test-dir build/attacks --output-on-failure \
       -R 'masked_dca_gate_zerorng|masked_dca_negctl_shuffled' "$@" ;;
+  runtime) # the C runtime suite, Debug + ASan/UBSan, as the CI job `build` runs it (Linux-only parts
+    # such as ai_test's real ptrace tracer run here)
+    sync_tree
+    ./gradlew --no-daemon -q :generator:exportTestBlobs :generator:installDist
+    cmake -S runtime -B build/runtime-asan -DCMAKE_BUILD_TYPE=Debug -DHADES_RUNTIME_SANITIZE=ON \
+      -DHADES_TEST_BLOB_DIR="$repo/generator/build/test-blobs" \
+      -DHADES_GENERATOR="$repo/generator/build/install/generator/bin/generator" > /dev/null
+    cmake --build build/runtime-asan -j "$(nproc)"
+    ctest --test-dir build/runtime-asan --output-on-failure "$@" ;;
   ctest) # any selection, tools available
     sync_tree; build_suite; build_tools
     ctest --test-dir build/attacks --output-on-failure "$@" ;;
   shell)
     sync_tree; exec bash ;;
   *)
-    echo "usage: [offline|masked|ctest <args>|shell]" >&2; exit 2 ;;
+    echo "usage: [offline|masked|runtime [ctest args]|ctest <args>|shell]" >&2; exit 2 ;;
 esac
