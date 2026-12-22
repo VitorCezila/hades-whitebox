@@ -26,6 +26,7 @@ void hds_test_set_cmacm_probe(hds_test_cmacm_probe_fn fn, void *user) {
     probe_user = user;
 }
 void hds_test_cmacm_skip_compare(int skip) { skip_compare = skip; }
+int hds_test_cmacm_skip_compare_active(void) { return skip_compare; }
 #define PROBE(st, where)                                     \
     do {                                                     \
         if (probe_fn != NULL) probe_fn(probe_user, st, where); \
@@ -48,11 +49,17 @@ static void dbl(const uint8_t x[16], uint8_t out[16]) {
 }
 
 /* Leaves the tag as shares (t0, t1). Returns 0 or -1 (shares zeroed). */
-static int cmac_shares(hds_maes_ctx *key, const uint8_t *msg, size_t len, uint8_t t0[16],
-                       uint8_t t1[16]) {
+int hds_cmacm_shares(hds_maes_ctx *key, const uint8_t *msg, size_t len, uint8_t t0[16],
+                     uint8_t t1[16]) {
     hds_cmacm_state st;
     size_t n, i, off, take;
     int complete, k, rc = 0;
+
+    if (key == NULL || t0 == NULL || t1 == NULL || (msg == NULL && len != 0)) {
+        if (t0 != NULL) wipe(t0, 16);
+        if (t1 != NULL) wipe(t1, 16);
+        return -1;
+    }
 
     memset(&st, 0, sizeof st);
     /* L = CIPH_K(0¹²⁸) as shares, in st.c0 / st.c1. */
@@ -116,7 +123,7 @@ int hds_cmacm_generate(hds_maes_ctx *key, const uint8_t *msg, size_t len,
         wipe(tag, HDS_CMAC_TAG_LEN);
         return -1;
     }
-    rc = cmac_shares(key, msg, len, t0, t1);
+    rc = hds_cmacm_shares(key, msg, len, t0, t1);
     if (rc == 0) {
         hds_maes_unmask(t0, t1, tag); /* the tag is public output */
     } else {
@@ -134,7 +141,7 @@ int hds_cmacm_verify(hds_maes_ctx *key, const uint8_t *msg, size_t len, const ui
     size_t k;
     int rc;
     if (key == NULL || tag == NULL || tlen < 1 || tlen > 16 || (msg == NULL && len != 0)) return -1;
-    rc = cmac_shares(key, msg, len, t0, t1);
+    rc = hds_cmacm_shares(key, msg, len, t0, t1);
     if (rc == 0) {
         /* (t0 ⊕ T_given) ⊕ t1, OR-accumulated: constant time, no early exit. */
         for (k = 0; k < tlen; k++) d |= (uint8_t)((uint8_t)(t0[k] ^ tag[k]) ^ t1[k]);

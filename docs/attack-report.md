@@ -3,8 +3,9 @@
 _Status: Phase 4 complete. Steps 4.3 (BGE), 4.4 (DCA, DFA) on the root, 4.5 (DCA on the masked
 working-key core), 4.6 (E rebuild + re-seal, T3) and 4.7 (HDS1 forgery oracle, T4) measured.
 Phase 5 in progress: 5.3 (root external encoding G on the A half), 5.4 (domain off the image) and
-5.5 (`bindToDevice`, code lifting of an exported blob), 5.6 (masking) and 5.7 (anti-DFA
-redundancy) measured in §5. Rewritten per release, not appended (`docs/attacks.md` §5)._
+5.5 (`bindToDevice`, code lifting of an exported blob), 5.6 (masking), 5.7 (anti-DFA
+redundancy) and 5.8a (HDS1 verify decoys) measured in §5. Rewritten per release, not appended
+(`docs/attacks.md` §5)._
 
 This report gives the measured cost of each attack on each layer of Hades. **It makes no security
 claim.** A recovered key is a measured break. A key that isn't recovered is a measured cost ("not
@@ -39,7 +40,7 @@ attack recovered the key from its weakened control (`docs/attacks.md` §7).
 | T2 masked core | DCA, first order | plain | yes: zero-mask `libhades_sealed_th.so`, `wk_a1` KEY MATCH 16/16, 48 traces (pos 0..11 via address/data S-box channel, 12..15 via MixColumns) | **not recovered**: masked `libhades_sealed.so`, no candidate; acquisition-bound (31 traces, fewer than the 48 the unmasked gate used), so this does not measure the mask | gate 48 traces (acq 1728 s + 161 s CPU); target 31 traces, 115 s CPU | traces 5000 / cpu_s 1800 | [48799933272](https://github.com/VitorCezila/hades-whitebox/actions/runs/48799933272) | `b838623` |
 | T2 masked core | DCA, higher order | plain | (order-1 gate above) | **not recovered**: masked `libhades_sealed.so`, order-2 centred-product on bytes 0..11 only, no candidate; acquisition-bound, as above | 31 traces, 244 s CPU | traces 5000 / cpu_s 2400 | [48799933272](https://github.com/VitorCezila/hades-whitebox/actions/runs/48799933272) | `b838623` |
 | T3 E + seal | E rebuild, re-seal | plain | n/a (break is on the target); pre-seal `libhades_unsealed.so`: `COST COLLAPSED` (marker present, no reconstruction) | **recovered**: E rebuilt offline from the untouched sealed `.so`, decodes a fixture ê → `root_c1` KEY MATCH; a code-patched copy re-sealed with `W'=HDSE⊕KDF(M'‖D)` passes its KATs (HARNESS OK) while patched-not-resealed is silent (SILENT OK) | offline_cpu_s 67.56 (joint HDSE-magic oracle) + reseal 0.004 s; analyst ≈ 1–3 days offline / minutes with one debugger run (§5.4) | cpu_s 1800 | [49867204885](https://github.com/VitorCezila/hades-whitebox/actions/runs/49867204885) | `24ec705` |
-| T4 HDS1 verify | forgery oracle | plain | n/a (break is on the target); negative control `hds1_forge_negctl_noracle`: the same forged blob with the oracle step skipped (guessed tag) → `INVALID_BLOB`, no slot | **recovered**: a generator-never-issued HDS1 blob (a published fixture ê with the usage byte changed, `0x3f`→`0x06`) imported and GCM-verified live under `root_c1` (FORGERY ACCEPTED), by recombining the two masked AES-CMAC tag shares `t0`,`t1` (`t0⊕t1 = T`) read from the `[M]` trace | 1 memory observation of the shares per blob (a debugger reads them in one run); 6 live TracerGrind imports only disambiguate the trace columns (118 candidate tags, 1 imported); wall_s 208, cpu_s 16.1, trace_bytes 2.70 GB | cpu_s 600, queries 6 | [50144852209](https://github.com/VitorCezila/hades-whitebox/actions/runs/50144852209) | `83acfac` |
+| T4 HDS1 verify | forgery oracle | plain | n/a (break is on the target); negative control `hds1_forge_negctl_noracle`: the same forged blob with the oracle step skipped (guessed tag) → `INVALID_BLOB`, no slot | **recovered**: a generator-never-issued HDS1 blob (a published fixture ê with the usage byte changed, `0x3f`→`0x06`) imported and GCM-verified live under `root_c1` (FORGERY ACCEPTED), by recombining the two masked AES-CMAC tag shares `t0`,`t1` (`t0⊕t1 = T`) read from the `[M]` trace. This is the Phase-4 baseline and the 5.8a **before**, now re-pointed onto the `libhades_sealed_nodecoy` control; after 5.8a the shipped library resists (§ 5.8) | 1 memory observation of the shares per blob (a debugger reads them in one run); 6 live TracerGrind imports only disambiguate the trace columns (118 candidate tags, 1 imported); wall_s 208, cpu_s 16.1, trace_bytes 2.70 GB | cpu_s 600, queries 6 | [50144852209](https://github.com/VitorCezila/hades-whitebox/actions/runs/50144852209) | `83acfac` |
 
 Controls (`docs/attacks.md` §4): stage A tables (`libhades_sealed_stagea.so`), zero-mask RNG
 (`libhades_sealed_th.so` with `--test-rng zero`), pre-seal image (`libhades_unsealed.so`).
@@ -137,7 +138,7 @@ Phase 5 may harden it (obfuscate the compare, bind the MAC to material not in th
 | Mixing bijections: full-rank 4×4 sub-blocks in MB | Not settled by 4.3: BGE strips the internal encodings whatever the sub-block ranks. Open for Phase 5 |
 | Masked working-key core: does the first-order mask hold against DCA | 4.5: first-order DCA breaks the zero-mask control (16/16, 48 traces) but does not recover the shipped masked core at first or second order from the 31 traces captured. Not settled: the gate's 48 is its capture cap (`--cap-traces 48`), not a minimum, so the masked core resisting 31 traces is at most a weak indication the mask helps, not a cost. Phase 5 needs thousands of traces before it has a baseline |
 | Seal: E rebuild offline and the re-seal cost | 4.6: `E` is rebuilt offline from the untouched sealed `.so` in 67.56 s (`HDSE = W ⊕ KDF(M‖D)`, with `k_sc`/`y`/`W` pinned jointly by the HDSE-magic oracle) and decodes a fixture ê to `root_c1`; a code-patched copy re-seals (one HMAC + KDF, 0.004 s) and passes its KATs while patched-not-resealed is silent. Confirmed as predicted (`android.md` §5.4). Phase 5 needs seal/encoding material that is not in the image |
-| HDS1 verify `T ⊕ T_blob` forgery oracle | 4.7: recovered. `T ⊕ T_blob` is register-only, so the `[M]` memory trace can't read it; instead the two masked CMAC shares `t0`,`t1` are read from memory and recombined (`t0⊕t1 = T`) over 6 live imports (118 candidates ranked, the engine selects 1). A generator-never-issued blob (fixture ê, usage changed) then imports and GCM-verifies under `root_c1`; without the memory read (negative control) it is rejected. One share observation per blob (a debugger reads it in one run). An honest limit (`key-domain.md` §9.2): whoever reads the verify, or lifts E (4.6) → `k_mac`, can forge blobs for that app. Phase 5 may harden it |
+| HDS1 verify `T ⊕ T_blob` forgery oracle | 4.7: recovered. `T ⊕ T_blob` is register-only, so the `[M]` memory trace can't read it; instead the two masked CMAC shares `t0`,`t1` are read from memory and recombined (`t0⊕t1 = T`) over 6 live imports (118 candidates ranked, the engine selects 1). A generator-never-issued blob (fixture ê, usage changed) then imports and GCM-verifies under `root_c1`; without the memory read (negative control) it is rejected. One share observation per blob (a debugger reads it in one run). An honest limit (`key-domain.md` §9.2): whoever reads the verify, or lifts E (4.6) → `k_mac`, can forge blobs for that app. **5.8a** (§5.8) adds `n = 7` genuine-CMAC decoy share pairs to the verify: the `[M]`-trace share-recombination extractor collapses (118 → 5 candidates, 0 imported) and no longer forges the shipped library, while it still forges the `nodecoy` control — but a register-level debugger read and an offline `E → k_mac` lift are unaffected |
 
 ## 4. Not protected
 
@@ -361,3 +362,53 @@ What this measures, and what it does not.
   - The duplicate adds 688 table lookups to the 2,032 per block (chow-math §9, derived).
   - The host `libhades_sealed.so` is 842,072 B.
 
+### 5.8a HDS1 verify decoys (share-recombination forgery oracle)
+
+HDS1 import now folds the submitted tag against the real masked AES-CMAC tag shares **plus `n = 7`
+decoy share pairs** (each a genuine CMAC whose XOR is constant across imports of the same blob,
+like the real tag). The 4.7 forgery recombines two `[M]` buffer groups whose per-byte values XOR to
+a constant across live imports; the decoys flood the verify window with extra constant-XOR share
+pairs, so the extractor can no longer isolate the one pair that is the real tag. The *before* is
+`libhades_sealed_nodecoy.so`: a test-only control with the verify decoys switched off, the same
+build otherwise, never shipped. The *after* is the shipped `libhades_sealed.so`. `wbc-attacker`
+worked from the published blob format (`docs/key-domain.md` §9, §9.2), the driver, the attack
+harness and the compiled `.so` files; it was not given the countermeasure's design or source.
+Example secrets only; the forged credential is the HDS1 CMAC tag `T` of a published fixture ê
+(data seed 1 → `root_c1`) with its usage byte changed (`0x3f`→`0x06`), a blob the generator never
+issued, confirmed by a live reference GCM check under `root_c1` (`harness_selftest`), never by
+extracting key bytes.
+
+| Attack (live, `forge.py`, 6 TracerGrind imports/blob) | Before (`nodecoy`, decoys off) | After (shipped) | Run |
+| --- | --- | --- | --- |
+| Share recombination → import the forged blob + GCM-verify | **recovered** (`FORGERY ACCEPTED`): 6 candidate tags, **1 imported**, 1 share observation suffices | **not recovered** (`FORGERY NOT RECOVERED`): 5 candidate tags, **0 imported** from 6 live queries | paired [51085430867](https://github.com/VitorCezila/hades-whitebox/actions/runs/51085430867) |
+| Negative control `hds1_forge_negctl_noracle` (same blob, oracle skipped, guessed tag) | **rejected** (`INVALID_BLOB`, no slot) — the forgery rests on the memory read, not the blob shape | (same control) | 51085430867 |
+
+The before/after now come from one paired run — `hds1_forge_gate_nodecoy` (before, `FORGERY
+ACCEPTED`) and `hds1_forge_target_shipped` (after, `FORGERY NOT RECOVERED`), both on commit `26cdcf2`,
+run [51085430867](https://github.com/VitorCezila/hades-whitebox/actions/runs/51085430867). For
+context, the Phase-4 baseline on the then-shipped library (run 50144852209, before any decoys) ranked
+118 candidate tags and imported 1; with the decoys the candidate count collapses and none imports.
+
+Where it gave way / held: **the decoys held against this extractor.** With the decoys off (the
+control) the oracle recovers the tag exactly as in 4.7 — the two genuine shares are the only
+constant-XOR pair in the window, so one pair imports. With the decoys on, the share-recombination
+search returns a collapsed candidate list (5 vs 118) and **none imports**: the real pair is no longer
+distinguishable by the "constant XOR across imports, neither an echo" rule alone, because each decoy
+pair satisfies it too. The ctest gate confirms the measurement in the same run: on `nodecoy` the
+forgery is accepted (the oracle and the GCM check both work), so the shipped-side "not recovered" is
+a measured block, not a broken harness (§7 decision 6).
+
+What this measures, and what it does not.
+- **This is not a proof the MAC is now unforgeable.** It defeats *this* `[M]`-channel
+  share-recombination extractor. A **debugger** that reads the fold `T ⊕ T_blob` (or the two shares)
+  in a register at the compare — the route `key-domain.md` §9.2 actually names — is **unaffected by
+  the decoys**: it reads the one real value directly and was never measured by the suite's `[M]`
+  tooling (4.7 established that `[M]` cannot see the register fold). An attacker who lifts `E`
+  (4.6) → `k_mac` can still compute `T` offline for any blob. So the honest limit of §9.2 stands;
+  5.8a raises the cost of the specific memory-trace recombination, nothing more.
+- **Not measured:** register-level reads (ptrace/debugger) at the fold; distinguishing the real pair
+  from the decoys by a stronger statistic (e.g. correlating the recombined tag with the submitted
+  blob across chosen-`e^` imports, or ranking pairs by their position in the verify rather than just
+  constant-XOR); the decoy count `n`’s effect on the candidate list; ARM on-device traces.
+- **Cost.** The 7 decoy pairs add 7 genuine CMAC evaluations to every import. Latency/size deltas
+  are the generator/runtime benchmark's to record, not measured here.

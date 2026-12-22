@@ -22,8 +22,14 @@ import java.io.File
  */
 internal object CodeHeaders {
     const val MIN_DISTANCE = 12
+
+    /** HDS1 verify decoys (docs/harden.md §8): the number of decoy MAC keys emitted, matching the
+     * committed default runtime/obf/hds_obf.h. */
+    const val OBF_DECOY_COUNT = 7
+    const val OBF_KEY_LEN = 16
     private val CONST_PERSONALIZATION = "hades/constants/v1".toByteArray(Charsets.US_ASCII)
     private val SYMBOL_PERSONALIZATION = "hades/symbols/v1".toByteArray(Charsets.US_ASCII)
+    private val OBF_DECOY_PERSONALIZATION = "hades/obf/decoy/v1".toByteArray(Charsets.US_ASCII)
 
     /** One set of constants that must be pairwise far apart; [cType] is the C cast in the define. */
     class ConstSet(val tag: String, val cType: String, val names: List<String>)
@@ -158,10 +164,50 @@ internal object CodeHeaders {
         return sb.toString()
     }
 
-    /** Writes both headers for [codeSeed] into [outDir], scanning [runtimeInclude]. */
+    /**
+     * The decoy split halves (a, b) for the HDS1 verify decoys (docs/harden.md §8), from
+     * `DRBG(code_seed, "hades/obf/decoy/v1")`: [OBF_DECOY_COUNT] keys of [OBF_KEY_LEN] bytes, each
+     * stored as two independently drawn halves so the raw key a ⊕ b is never a contiguous constant
+     * in the image. The pair of arrays is `a` then `b`.
+     */
+    fun drawObf(codeSeed: ByteArray): Pair<Array<ByteArray>, Array<ByteArray>> {
+        val s = DrbgStream.fromSeed(codeSeed, OBF_DECOY_PERSONALIZATION)
+        try {
+            val a = Array(OBF_DECOY_COUNT) { ByteArray(OBF_KEY_LEN) { s.nextByte().toByte() } }
+            val b = Array(OBF_DECOY_COUNT) { ByteArray(OBF_KEY_LEN) { s.nextByte().toByte() } }
+            return a to b
+        } finally {
+            s.wipe()
+        }
+    }
+
+    private fun appendObfArray(sb: StringBuilder, name: String, rows: Array<ByteArray>) {
+        sb.append("__attribute__((unused)) static const uint8_t $name[HDS_OBF_DECOY_MAX][16] = {\n")
+        for (row in rows) {
+            sb.append("    {").append(row.joinToString(", ") { "0x%02x".format(it.toInt() and 0xff) }).append("},\n")
+        }
+        sb.append("};\n")
+    }
+
+    /** `hds_obf.h` for [codeSeed]: the same shape as the committed default runtime/obf/hds_obf.h,
+     * with per-build decoy key halves. Overrides the default when on the include path before it. */
+    fun emitObf(codeSeed: ByteArray): String {
+        val (a, b) = drawObf(codeSeed)
+        val sb = StringBuilder(BANNER)
+        sb.append("#ifndef HADES_HDS_OBF_H\n#define HADES_HDS_OBF_H\n\n#include <stdint.h>\n\n")
+        sb.append("#define HDS_OBF_DECOY_MAX $OBF_DECOY_COUNT\n")
+        sb.append("#ifndef HDS_OBF_DECOYS\n#define HDS_OBF_DECOYS HDS_OBF_DECOY_MAX\n#endif\n\n")
+        appendObfArray(sb, "hds_obf_decoy_a", a)
+        appendObfArray(sb, "hds_obf_decoy_b", b)
+        sb.append("\n#endif /* HADES_HDS_OBF_H */\n")
+        return sb.toString()
+    }
+
+    /** Writes all three headers for [codeSeed] into [outDir], scanning [runtimeInclude]. */
     fun writeHeaders(codeSeed: ByteArray, runtimeInclude: File, outDir: File) {
         outDir.mkdirs()
         File(outDir, "hds_consts.h").writeText(emitConsts(drawConstants(codeSeed)))
         File(outDir, "hds_symbols.h").writeText(emitSymbols(drawSymbols(codeSeed, scanSymbols(runtimeInclude))))
+        File(outDir, "hds_obf.h").writeText(emitObf(codeSeed))
     }
 }

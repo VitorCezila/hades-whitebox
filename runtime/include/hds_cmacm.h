@@ -48,6 +48,15 @@ typedef struct {
 } hds_cmacm_state;
 
 /*
+ * The two Boolean shares of the full 16-byte tag: t0 ⊕ t1 = CMAC_K(msg), left masked (neither share
+ * is the tag). msg may be NULL when len == 0; the outputs must not overlap. Returns 0, or -1 on a
+ * bad argument or a cipher/RNG failure (t0, t1 zeroed). This is the one CMAC implementation;
+ * generate and verify, and the HDS1 verify decoys (docs/harden.md §8), all go through it.
+ */
+int hds_cmacm_shares(hds_maes_ctx *key, const uint8_t *msg, size_t len, uint8_t t0[16],
+                     uint8_t t1[16]);
+
+/*
  * tag = CMAC_K(msg), the full 16 bytes (callers truncate to MSB_tlen). msg may be NULL when
  * len == 0. Returns 0, or -1 on a bad argument or a cipher/RNG failure (tag zeroed when non-NULL).
  */
@@ -66,6 +75,9 @@ typedef void (*hds_test_cmacm_probe_fn)(void *user, const hds_cmacm_state *st, c
 void hds_test_set_cmacm_probe(hds_test_cmacm_probe_fn fn, void *user);
 /* Negative control (key-domain §10 row 2.8): nonzero makes verify accept any tag. */
 void hds_test_cmacm_skip_compare(int skip);
+/* The current skip_compare flag, so the engine's decoyed verify (hds_engine.c) honours the same
+ * control as hds_cmacm_verify (it folds the tag shares itself and cannot call verify). */
+int hds_test_cmacm_skip_compare_active(void);
 #endif
 
 #ifdef __cplusplus

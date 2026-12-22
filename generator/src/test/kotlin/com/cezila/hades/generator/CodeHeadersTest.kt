@@ -107,6 +107,33 @@ class CodeHeadersTest {
         for (n in names) assertEquals(n, 1, Regex("""(?m)^#define $n h_""").findAll(syms).count())
     }
 
+    /** HDS1 verify decoys (docs/harden.md §8): per-seed decoy halves, deterministic, distinct across
+     * seeds, no seed leak, the header shape the runtime consumes, and raw keys that are not
+     * contiguous constants (the split actually mixes). */
+    @Test
+    fun obfDecoyHeaderIsDeterministicDiverseAndWellFormed() {
+        val headers = ExampleSeeds.ALL.map { CodeHeaders.emitObf(it) }
+        ExampleSeeds.ALL.forEachIndexed { i, seed ->
+            assertEquals(headers[i], CodeHeaders.emitObf(seed.copyOf()))
+            assertFalse(headers[i].lowercase().contains(seed.toHex()))
+        }
+        for (i in headers.indices) for (j in i + 1 until headers.size) assertNotEquals(headers[i], headers[j])
+        val h = headers[0]
+        assertTrue(h.contains("#define HDS_OBF_DECOY_MAX ${CodeHeaders.OBF_DECOY_COUNT}"))
+        assertTrue(h.contains("#ifndef HDS_OBF_DECOYS"))
+        assertEquals(CodeHeaders.OBF_DECOY_COUNT, Regex("""\{(0x[0-9a-f]{2}, ){15}0x[0-9a-f]{2}\}""").findAll(h).count() / 2)
+        // Each raw key a ⊕ b has at least one nonzero byte and the two halves are not equal (the
+        // split is not a no-op), over many seeds.
+        for (seed in seeds(64)) {
+            val (a, b) = CodeHeaders.drawObf(seed)
+            for (k in 0 until CodeHeaders.OBF_DECOY_COUNT) {
+                val raw = ByteArray(CodeHeaders.OBF_KEY_LEN) { (a[k][it].toInt() xor b[k][it].toInt()).toByte() }
+                assertTrue(raw.any { it.toInt() != 0 })
+                assertFalse(a[k].contentEquals(b[k]))
+            }
+        }
+    }
+
     /** Negative control (§10 row 3.3): the acceptance rule can reject, and the draw redraws. */
     @Test
     fun hamming11CandidateIsRejectedAndRedrawn() {

@@ -509,27 +509,45 @@ set(_forge_common --keycheck $<TARGET_FILE:hds_keycheck>
                   --env-dom ${_env_dom}
                   --code-seed ${_code_seed_label})
 
-# GATE (oracle, §7 row 4.7): the never-issued forged blob is ACCEPTED after the oracle recovers its
-# tag, and the imported key passes a reference GCM check under root_c1. Live tracing, so it carries
-# the `needs_tools` label and runs only in the dedicated CI step with HADES_TOOLS_DIR/HADES_DRIVER
-# set. A predicted, documented break (docs/key-domain.md §9.2): a failure here means the attack
-# pipeline is wrong, not that the MAC is strong (CLAUDE.md §1).
-add_test(NAME hds1_forge_gate COMMAND ${PYTHON3} ${_forge}
-         --library ${_lib}/libhades_sealed.so ${_forge_common} --gate
-         --out ${CMAKE_CURRENT_BINARY_DIR}/reports/hds1_forge.json
-         --budget-cpu-s 1800)
-set_tests_properties(hds1_forge_gate PROPERTIES LABELS needs_tools TIMEOUT 1200
-  PASS_REGULAR_EXPRESSION "FORGERY ACCEPTED" FAIL_REGULAR_EXPRESSION "GATE FAILED")
+# GATE / BEFORE (oracle, §7 row 4.7; step 5.8a "before"): against the pre-countermeasure control
+# libhades_sealed_nodecoy.so (the HDS1 verify decoys switched off), the never-issued forged blob is
+# ACCEPTED after the oracle recovers its tag, and the imported key passes a reference GCM check under
+# root_c1. This proves the share-recombination oracle works (§7 decision 6), so the "not recovered" on
+# the shipped target below means the decoys held -- not that the harness is broken. Live tracing, so it
+# carries the `needs_tools` label and runs only in the dedicated CI step with HADES_TOOLS_DIR/
+# HADES_DRIVER set. A failure here means the attack pipeline is wrong, not that the MAC is strong
+# (CLAUDE.md §1). Guarded like the 5.7 anti-DFA control: present only when the control was built.
+if(EXISTS ${_lib}/libhades_sealed_nodecoy.so)
+  add_test(NAME hds1_forge_gate_nodecoy COMMAND ${PYTHON3} ${_forge}
+           --library ${_lib}/libhades_sealed_nodecoy.so ${_forge_common} --gate
+           --out ${CMAKE_CURRENT_BINARY_DIR}/reports/hds1_forge_nodecoy.json
+           --budget-cpu-s 1800)
+  set_tests_properties(hds1_forge_gate_nodecoy PROPERTIES LABELS needs_tools TIMEOUT 1200
+    PASS_REGULAR_EXPRESSION "FORGERY ACCEPTED" FAIL_REGULAR_EXPRESSION "GATE FAILED")
 
-# NEGATIVE CONTROL (§7 row 4.7): the SAME forged blob with the oracle step SKIPPED (a guessed tag)
-# is rejected by the unmodified engine (INVALID_BLOB, no slot). This shows the forgery rests on the
-# memory read, not on the blob shape. No tracer is needed, so it runs tool-free in the main step.
-add_test(NAME hds1_forge_negctl_noracle COMMAND ${PYTHON3} ${_forge}
-         --library ${_lib}/libhades_sealed.so ${_forge_common} --no-oracle
-         --out ${CMAKE_CURRENT_BINARY_DIR}/reports/hds1_forge_negctl.json
-         --budget-cpu-s 600)
-set_tests_properties(hds1_forge_negctl_noracle PROPERTIES
-  PASS_REGULAR_EXPRESSION "REJECTED \\(no oracle\\)" FAIL_REGULAR_EXPRESSION "NEGATIVE CONTROL FAILED")
+  # NEGATIVE CONTROL (§7 row 4.7), paired with the BEFORE gate: the SAME forged blob against the SAME
+  # control with the oracle step SKIPPED (a guessed tag) is rejected by the unmodified engine
+  # (INVALID_BLOB, no slot). This shows the before forgery rests on the memory read, not the blob
+  # shape. No tracer is needed, so it runs tool-free in the main step.
+  add_test(NAME hds1_forge_negctl_noracle COMMAND ${PYTHON3} ${_forge}
+           --library ${_lib}/libhades_sealed_nodecoy.so ${_forge_common} --no-oracle
+           --out ${CMAKE_CURRENT_BINARY_DIR}/reports/hds1_forge_negctl.json
+           --budget-cpu-s 600)
+  set_tests_properties(hds1_forge_negctl_noracle PROPERTIES
+    PASS_REGULAR_EXPRESSION "REJECTED \\(no oracle\\)" FAIL_REGULAR_EXPRESSION "NEGATIVE CONTROL FAILED")
+endif()
+
+# TARGET / AFTER (recorded hold, §7; step 5.8a "after"): the SAME oracle against the shipped
+# libhades_sealed.so. The verify-side decoys defeat share recombination (the candidate tags collapse
+# and none imports), so the forgery is NOT recovered -> FORGERY NOT RECOVERED. Mirrors
+# device_lift_target_device (5.5): the test asserts the hold and turns red only if the forgery
+# unexpectedly succeeds (FORGERY ACCEPTED == a real break of the decoys). Live tracing -> needs_tools.
+add_test(NAME hds1_forge_target_shipped COMMAND ${PYTHON3} ${_forge}
+         --library ${_lib}/libhades_sealed.so ${_forge_common} --target
+         --out ${CMAKE_CURRENT_BINARY_DIR}/reports/hds1_forge_shipped.json
+         --budget-cpu-s 1800)
+set_tests_properties(hds1_forge_target_shipped PROPERTIES LABELS needs_tools TIMEOUT 1200
+  PASS_REGULAR_EXPRESSION "FORGERY NOT RECOVERED" FAIL_REGULAR_EXPRESSION "FORGERY ACCEPTED")
 
 # Tool-free self-test of the tag-extraction math (mirrors masked_dca_selftest): recover_tag must
 # rebuild T from a synthetic combine+shares+noise trace, and the masked shares alone must NOT yield a

@@ -349,13 +349,14 @@ jobs:
       # (libhades_sealed_stagea.so), test hooks incl. the zero-mask RNG (libhades_sealed_th.so), the
       # pre-seal image (libhades_unsealed.so), the 5.2 masked core + libc getrandom
       # (libhades_sealed_m52.so, the 5.6 "before"), the anti-DFA contamination off
-      # (libhades_sealed_nodfa.so, the 5.7 "before").
+      # (libhades_sealed_nodfa.so, the 5.7 "before"), the HDS1 verify decoys off
+      # (libhades_sealed_nodecoy.so, the 5.8a "before").
       - name: Release sealed library + attack controls (example secrets)
         run: |
           cmake -S runtime -B build/runtime-rel -DCMAKE_BUILD_TYPE=Release -DHADES_ATTACK_CONTROLS=ON \
             -DHADES_TEST_BLOB_DIR="$PWD/generator/build/test-blobs" \
             -DHADES_GENERATOR="$PWD/generator/build/install/generator/bin/generator"
-          cmake --build build/runtime-rel --target hades_sealed hades_sealed_th hades_sealed_stagea hades_sealed_m52 hades_sealed_m52_th hades_sealed_nodfa
+          cmake --build build/runtime-rel --target hades_sealed hades_sealed_th hades_sealed_stagea hades_sealed_m52 hades_sealed_m52_th hades_sealed_nodfa hades_sealed_nodecoy
           ls -l build/runtime-rel/sealed/*.so
 
       # 5.6 latency (docs/harden.md section 6 "Fixing D"): the masked core per block, 5.2 core vs the
@@ -526,22 +527,25 @@ jobs:
             -R 'masked_dca_target_o1|masked_dca_target_ho' \
             || echo "::warning::4.5 recorded measurement returned non-zero (non-gating; see log and reports)"
 
-      # 4.7 T4 HDS1 import-verify forgery-oracle GATE (docs/attacks.md §7 row 4.7; docs/key-domain.md
-      # §9.2). The forgery reads the (t0 XOR T_blob) XOR t1 value the masked AES-CMAC verify forms at
-      # import time, so it MUST trace a LIVE import under TracerGrind -- there is no offline route.
-      # GATE (red on failure): the never-issued forged blob (a published fixture e^ with a changed
-      # usage field) is accepted after the oracle recovers its tag, and the imported key passes a
-      # reference GCM check under root_c1. Its tool-free negative control (hds1_forge_negctl_noracle:
-      # the same blob, oracle skipped -> rejected) runs in the main ctest step above. A predicted,
-      # documented break (docs/key-domain.md §9.2): a failure means the attack pipeline is wrong, not
-      # that the MAC is strong (CLAUDE.md §1).
-      - name: 4.7 HDS1 forgery-oracle gate (tools present)
+      # 4.7 T4 HDS1 import-verify forgery oracle, re-pointed into a 5.8a before/after pair
+      # (docs/attacks.md §7 row 4.7; docs/key-domain.md §9.2; docs/attack-report.md §5.8). The attack
+      # recombines the two Boolean masked-CMAC tag shares from the [M] trace, so it MUST trace a LIVE
+      # import under TracerGrind -- there is no offline route. BEFORE/GATE (red on failure):
+      # hds1_forge_gate_nodecoy forges and GCM-verifies a never-issued blob against the
+      # pre-countermeasure control libhades_sealed_nodecoy.so -> FORGERY ACCEPTED, proving the oracle
+      # works (§7 decision 6). AFTER/TARGET: hds1_forge_target_shipped runs the SAME oracle against the
+      # shipped libhades_sealed.so and asserts the verify-side decoys defeat it -> FORGERY NOT
+      # RECOVERED; it turns red only if the forgery unexpectedly succeeds (a real break of the decoys).
+      # The tool-free negative control (hds1_forge_negctl_noracle: the same blob on the control, oracle
+      # skipped -> rejected) runs in the main ctest step above.
+      - name: 4.7 HDS1 forgery-oracle before/after (tools present)
         if: steps.masked.outputs.needed == 'true'
-        timeout-minutes: 30
+        timeout-minutes: 50
         run: |
           export HADES_TOOLS_DIR="$PWD/build/tools"
           export HADES_DRIVER="$PWD/build/attacks/hades_driver"
-          ctest --test-dir build/attacks --output-on-failure --verbose -R hds1_forge_gate
+          ctest --test-dir build/attacks --output-on-failure --verbose \
+            -R 'hds1_forge_gate_nodecoy|hds1_forge_target_shipped'
 
       # EXAMPLE secrets only. The libraries, public headers, driver and harness script, for the
       # wbc-attacker (interface + binaries), plus the report-format JSONs.
@@ -558,6 +562,7 @@ jobs:
             build/runtime-rel/sealed/libhades_sealed_m52.so
             build/runtime-rel/sealed/libhades_sealed_m52_th.so
             build/runtime-rel/sealed/libhades_sealed_nodfa.so
+            build/runtime-rel/sealed/libhades_sealed_nodecoy.so
             build/attacks/hades_driver
             build/attacks/harness.script
             build/attacks/reports/

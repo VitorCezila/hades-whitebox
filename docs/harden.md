@@ -1,6 +1,6 @@
 # Harden — Phase 5 plan (external encodings, domain off the image, bindToDevice, countermeasures)
 
-_Status: plan for review. Last updated: 2026-12-22 (§7 forms pinned)._
+_Status: plan for review. Last updated: 2026-12-22 (§8 split into 5.8a decoys / 5.8b obfuscation; `n = 7` pinned)._
 
 This is the specification for Phase 5 of the roadmap (`design.md` §10). Phase 5 is done when
 **each countermeasure has a before/after attack number**. Each sub-step listed in `PROGRESS.md`
@@ -370,8 +370,31 @@ is round 10.
 
 ## 8. Source-level obfuscation and verify hardening (5.8)
 
+5.8 ships in two PRs: **5.8a** is the verify decoys below; **5.8b** is the source-level obfuscation
+of the critical routines. The obfuscation is a generator block-template → flattened-dispatcher
+codegen, large enough that `CLAUDE.md` §5 (a crypto diff must stay reviewable) and §11 warrant the
+split. The decoys do not depend on the obfuscation; the obfuscation later covers the decoy
+construction too.
+
+### 8a. Verify decoys (5.8a)
+
+**Verify hardening (4.7).** HDS1 import computes **`n = 7`** genuine decoy CMAC share pairs next to
+the real `(t0, t1)`, by the one `hds_cmacm_shares` path, into one buffer, folding each
+`(t0 ⊕ T_given) ⊕ t1` in a per-import random order; only the real pair (index 0) decides. Each decoy
+key is fixed per build (drawn from `DRBG(code_seed, "hades/obf/decoy/v1")`, emitted in `hds_obf.h`;
+`runtime/obf/hds_obf.h` is the committed default, shadowed by the generated header as
+`hds_consts.h`/`hds_symbols.h` are), so each decoy pair's XOR is also constant across imports of the
+same blob — the exact property the 4.7 pairing relied on. The decoy keys rest only as ê, encoded at
+provision through the delivered E. The **before** is `hades_sealed_nodecoy` (`-DHDS_OBF_DECOYS=0`).
+
+**Honest limit:** a debugger that follows the data into the final OR still forges
+(`key-domain.md` §9.2). After 5.4, `k_mac` is no longer derivable from the file, so forging needs
+the live app.
+
+### 8b. Source-level obfuscation (5.8b)
+
 Decision 2: no compiler fork. The generator already emits per-code-seed headers (`android.md` §3).
-It now also emits obfuscated C for the critical routines:
+It will also emit obfuscated C for the critical routines:
 
 - **Routines:**
   - the domain unmask and provisioning (§3);
@@ -385,14 +408,8 @@ It now also emits obfuscated C for the critical routines:
   - constants split into seed-drawn XOR pairs that are joined at their point of use;
   - dead-but-plausible blocks.
   The transforms are semantics-preserving. Every output is checked by the existing suites under the
-  three example code seeds.
-- **Verify hardening (4.7).** The verify computes `n` decoy share pairs next to the real `(t0, t1)`
-  in seed-placed buffers. They are drawn per import so that their XOR is also constant across
-  imports of the same blob, which is the property the 4.7 pairing relied on. `n` is pinned in the
-  step.
-- **Honest limit:** a debugger that follows the data into the final OR still forges
-  (`key-domain.md` §9.2). After 5.4, `k_mac` is no longer derivable from the file, so forging needs
-  the live app.
+  three example code seeds. The **before** is `hades_sealed_noobf` (the straight-line build), which
+  must give byte-identical outputs and is the static time-to-locate baseline.
 
 ## 9. Anti-instrumentation (5.9)
 
@@ -431,7 +448,8 @@ decision 5. Commits carry `Vectors:` and `Attack: <attack> - <after> (before: <b
 | 5.5 | `DEVICE` scope | Host: DEVICE round-trip with an injected `d_sec`, every bit flip rejected; emulator: export → restart → import → GCM | Wrong `d_sec` (host) and a deleted Keystore alias (emulator, standing in for another device) → rejected with no slot | Offline decode of a lifted DEVICE blob (before: a PERSISTENT blob decodes with E) | yes |
 | 5.6 | Masking: per-round masks, per-byte remask, shuffling, dummy rounds, slot re-randomization, inline RNG | Every masked-core suite (maes_kat, gcm, kwm, cmacm, hds1, session, device, BoringSSL differential) unchanged; same output under 3 RNG streams + OS RNG; permutation/dummy χ²; slot `h ≠ ê`, exports unchanged; leak scans 0 hits | Zero-mask: DCA recovers, leak scan trips; remask off: pairwise probe trips; ρ = 0: slot equals ê; biased permutation: χ² fails | Best attack on `hades_sealed_m52` (5.2 core) vs shipped, N ≥ 5000; getrandom → 0 on the shipped `.so` | yes |
 | 5.7 | Anti-DFA redundancy (rounds 7–10, root v4) | All root vectors (C.1, §11 differential, KW) unchanged; v4 body = v3 body + P′; JVM evaluator P = P′ on every block; `root_fault_test` (faults in rounds 7–10 of either path and a patched table byte contaminate, KW → `INVALID_BLOB`) | Contamination off (`root_fault_test_nodfa`): the same fault gives a deterministic 4-byte DFA differential; v3 rejected by the v4 loader | Share of phoenixAES-exploitable faults injected into the live library, `hades_sealed_nodfa` → `hades_sealed` (Phase 4: 200/200 effective in the clear half) | yes |
-| 5.8 | Source-level obfuscation + verify decoys | Whole runtime suite under code seeds s1..s3, sealed tests, plugin test | Unobfuscated build gives identical outputs; decoys off: forged as in 4.7 | HDS1 forgery candidates and queries per blob (Phase 4: 118 / 1 observation); static time-to-locate the domain unmask | yes |
+| 5.8a | Verify decoys (`n = 7`) | Whole runtime suite under code seeds s1..s3 (hds1 T9: 8 constant pairs, real present, shares fresh), sealed tests, plugin test | Decoys off (`hades_sealed_nodecoy`): forged as in 4.7 | HDS1 forgery candidates and queries per blob (before: 118 / 1 observation, run 50144852209) | yes |
+| 5.8b | Source-level obfuscation | Whole runtime suite under code seeds s1..s3, sealed tests, plugin test | Unobfuscated build (`hades_sealed_noobf`) gives byte-identical outputs | Static time-to-locate the domain unmask (shipped vs `hades_sealed_noobf`) | yes |
 | 5.9 | Anti-instrumentation | `HadesApiTest` and `DemoPayloadTest` green on the emulator with no instrumentation | Detection off (test-only): the Frida hook reads its target and the op stays correct | Pinned `frida-server` hook (before: works; after: op output is garbage) | yes |
 | 5.10 | **Phase 5 close:** re-run all attacks, `attack-report.md` v2 | — | Each attack's control recovers in the same run | Every Phase 4 row, before and after | no |
 
