@@ -43,6 +43,7 @@
 #include "hds_domain.h"
 #include "hds_engine.h"
 #include "hds_engine_internal.h"
+#include "hds_obf.h"
 #include "hds_rng.h"
 #include "hds_root.h"
 #include "kw_ref.h"
@@ -660,6 +661,75 @@ static void test_slot_rerandomization(int zero_rho) {
         fail("T8: slot re-randomization");
 }
 
+/* ---- T9: HDS1 verify decoys (docs/harden.md §8) ------------------------------------------------ */
+
+#define CAP_MAX_INV 16
+typedef struct {
+    int ninv;                        /* CMAC invocations seen (= HDS_OBF_DECOYS + 1 per import) */
+    uint8_t tag[CAP_MAX_INV][16];    /* c0 ⊕ c1 of the last block of each invocation (that key's T) */
+    uint8_t share0[CAP_MAX_INV][16]; /* c0 of the last block (to confirm the masks are fresh) */
+} decoy_cap;
+
+/* Captures each masked-CMAC invocation's final tag shares. "subkeys" starts a new invocation;
+ * every "block" overwrites that invocation's tag, so the last block leaves the real T. */
+static void decoy_probe(void *user, const hds_cmacm_state *st, const char *where) {
+    decoy_cap *c = (decoy_cap *)user;
+    int idx, k;
+    if (strcmp(where, "subkeys") == 0) {
+        if (c->ninv < CAP_MAX_INV) c->ninv++;
+        return;
+    }
+    idx = c->ninv - 1;
+    if (idx < 0 || idx >= CAP_MAX_INV) return;
+    for (k = 0; k < 16; k++) c->tag[idx][k] = (uint8_t)(st->c0[k] ^ st->c1[k]);
+    memcpy(c->share0[idx], st->c0, 16);
+}
+
+static int cmp16(const void *a, const void *b) { return memcmp(a, b, 16); }
+
+static void test_decoy_verify(void) {
+#if HDS_OBF_DECOYS > 0
+    const int want = HDS_OBF_DECOYS + 1;
+    const fixture *x = &fix[0]; /* a valid 48-byte PERSISTENT fixture */
+    HDS_Engine *e = engs[x->seed];
+    const uint8_t *real_tag = x->blob + (x->len - HDS_CMAC_TAG_LEN);
+    decoy_cap c1, c2;
+    HDS_KeyRef ref = 0;
+    int i, masks_vary = 0, real_present = 0;
+
+    memset(&c1, 0, sizeof c1);
+    memset(&c2, 0, sizeof c2);
+    hds_test_set_cmacm_probe(decoy_probe, &c1);
+    if (HDS_Key_Import(e, x->blob, x->len, &ref) != HDS_OK) fail("T9: valid fixture did not import");
+    if (ref != 0) HDS_Key_Release(e, ref);
+    hds_test_set_cmacm_probe(decoy_probe, &c2);
+    ref = 0;
+    if (HDS_Key_Import(e, x->blob, x->len, &ref) != HDS_OK) fail("T9: valid fixture did not import (2)");
+    if (ref != 0) HDS_Key_Release(e, ref);
+    hds_test_set_cmacm_probe(NULL, NULL);
+
+    if (c1.ninv != want || c2.ninv != want) {
+        printf("T9: expected %d CMAC invocations per import, saw %d / %d\n", want, c1.ninv, c2.ninv);
+        fail("T9: decoy count");
+    }
+    /* Each invocation's tag (real + decoys) is a constant for this blob, so the two imports yield
+     * the same multiset of tags although the shuffle reorders them. */
+    qsort(c1.tag, (size_t)want, 16, cmp16);
+    qsort(c2.tag, (size_t)want, 16, cmp16);
+    if (memcmp(c1.tag, c2.tag, (size_t)want * 16) != 0) fail("T9: decoy tags not constant across imports");
+    /* The real tag of a valid blob is its stored CMAC field; it must be one of the pairs. */
+    for (i = 0; i < want; i++) if (memcmp(c1.tag[i], real_tag, 16) == 0) real_present = 1;
+    if (!real_present) fail("T9: the real tag is not among the captured pairs");
+    /* The shares are fresh per invocation: some final share-0 differs between the two imports. */
+    for (i = 0; i < want; i++) if (memcmp(c1.share0[i], c2.share0[i], 16) != 0) masks_vary = 1;
+    if (!masks_vary) fail("T9: tag shares did not change between imports (masks not fresh)");
+    printf("  verify decoys: %d constant pairs per import (1 real + %d decoys), same multiset both imports, "
+           "real tag present, shares fresh\n", want, HDS_OBF_DECOYS);
+#else
+    printf("  verify decoys: HDS_OBF_DECOYS == 0 (control build), skipped\n");
+#endif
+}
+
 int main(int argc, char **argv) {
     int skip = 0, zero_rho = 0, s, rc = 0;
     if (argc < 3 || argc > 4 ||
@@ -691,6 +761,7 @@ int main(int argc, char **argv) {
         test_malformed();
         test_gates();
         test_slot_rerandomization(0);
+        test_decoy_verify();
     }
     if (rc == 0) {
         if (failures != 0) printf("FAILED: %d check(s)\n", failures);

@@ -26,6 +26,7 @@ void hds_test_set_cmacm_probe(hds_test_cmacm_probe_fn fn, void *user) {
     probe_user = user;
 }
 void hds_test_cmacm_skip_compare(int skip) { skip_compare = skip; }
+int hds_test_cmacm_skip_compare_active(void) { return skip_compare; }
 #define PROBE(st, where)                                     \
     do {                                                     \
         if (probe_fn != NULL) probe_fn(probe_user, st, where); \

@@ -63,6 +63,7 @@
 #include "hds_cmacm.h"
 #include "hds_domain.h"
 #include "hds_engine_internal.h"
+#include "hds_obf.h"
 #include "hds_gcm.h"
 #include "hds_kw.h"
 #include "hds_kwm.h"
@@ -103,6 +104,9 @@ struct hds_engine {
     uint8_t dev_bound;   /* 1 once bound to a device secret (harden.md §4); 0 after (re)provision */
     uint8_t e_dsec[HDS_DEVICE_SECRET_LEN]; /* E(d_sec); d_sec is never stored in the clear */
     uint8_t e_dev[DEV_MAC_KEY_LEN];        /* E(k_dev) */
+    /* HDS1 verify decoy MAC keys as ê, encoded through the provisioned domain (docs/harden.md §8);
+     * fixed per build, so each decoy's CMAC of a blob is a constant pair, like the real tag. */
+    uint8_t dec_mac_e[HDS_OBF_DECOY_MAX][HDS_DOMAIN_MAC_KEY_LEN];
     hds_slot slots[HDS_MAX_KEYS];
 };
 
@@ -216,6 +220,30 @@ static HDS_Result engine_alloc(HDS_Engine **engine, const hds_root *root) {
     return HDS_OK;
 }
 
+/* ê = E(x) via fresh shares; defined below, forward-declared for the decoy provisioning. */
+static int encode_via_shares(const hds_domain *d, const uint8_t *x, size_t n, uint8_t *e);
+
+/* Encode the fixed decoy MAC keys through the just-set domain (docs/harden.md §8). Called from
+ * every path that sets engine->dom. A per-decoy RNG failure leaves that ê zeroed (a zero decoy key
+ * is still a genuine constant-tag CMAC); provisioning never fails for a decoy. */
+static void provision_decoys(HDS_Engine *engine) {
+#if HDS_OBF_DECOYS > 0
+    uint8_t raw[HDS_DOMAIN_MAC_KEY_LEN];
+    unsigned i, k;
+    for (i = 0; i < (unsigned)HDS_OBF_DECOYS; i++) {
+        for (k = 0; k < HDS_DOMAIN_MAC_KEY_LEN; k++) {
+            raw[k] = (uint8_t)(hds_obf_decoy_a[i][k] ^ hds_obf_decoy_b[i][k]);
+        }
+        if (encode_via_shares(&engine->dom, raw, HDS_DOMAIN_MAC_KEY_LEN, engine->dec_mac_e[i]) != 0) {
+            memset(engine->dec_mac_e[i], 0, HDS_DOMAIN_MAC_KEY_LEN);
+        }
+    }
+    wipe(raw, sizeof raw);
+#else
+    (void)engine;
+#endif
+}
+
 HDS_Result hds_engine_init_bound(HDS_Engine **engine, const hds_root *root, const hds_domain *dom) {
     HDS_Result r;
     if (engine == NULL) return HDS_ERR_ARG;
@@ -226,6 +254,7 @@ HDS_Result hds_engine_init_bound(HDS_Engine **engine, const hds_root *root, cons
     /* The host explicit path is given the domain directly, so it is provisioned at creation. */
     (*engine)->dom = *dom;
     (*engine)->provisioned = 1;
+    provision_decoys(*engine);
     return HDS_OK;
 }
 
@@ -250,6 +279,7 @@ HDS_Result hds_engine_set_provisioned(HDS_Engine *engine, const hds_domain *dom)
     device_unbind(engine); /* a new E: the device binding must be redone (harden.md §4) */
     engine->dom = *dom;
     engine->provisioned = 1;
+    provision_decoys(engine);
     return HDS_OK;
 }
 
@@ -550,8 +580,68 @@ static void hds1_header(const uint8_t tag[HDS_DOMAIN_TAG_LEN], unsigned wire, co
     hdr[15] = 0u;
 }
 
-HDS_Result HDS_Key_Import(HDS_Engine *engine, const uint8_t *blob, size_t len, HDS_KeyRef *out) {
+/*
+ * HDS1 verify with decoys (docs/harden.md §8). Computes the real tag's two Boolean shares (under
+ * mac_e) and HDS_OBF_DECOYS genuine decoy CMAC share pairs (under engine->dec_mac_e) over the same
+ * message, all by the one hds_cmacm_shares path into one buffer, and compares each
+ * (t0 ⊕ T_given) ⊕ t1 over tlen bytes with no early exit, in a per-import random order. Every pair's
+ * XOR is a constant for a given blob (fixed keys), so a memory trace sees HDS_OBF_DECOYS + 1
+ * indistinguishable constant pairs and cannot tell which is the real tag (attack 4.7). Only the real
+ * pair (key index 0) decides. Returns 0 valid, 1 invalid, -1 on a cipher/RNG failure.
+ */
+static int hds1_verify_decoyed(const HDS_Engine *engine, const uint8_t mac_e[HDS_DOMAIN_MAC_KEY_LEN],
+                               const uint8_t *msg, size_t len, const uint8_t *tag, size_t tlen) {
+    enum { N = HDS_OBF_DECOYS + 1 };
     hds_maes_ctx ctx;
+    uint8_t t0[N][16], t1[N][16];
+    uint8_t order[N];
+    unsigned fold[N], real_fold;
+    int p, fail = 0;
+    unsigned i, k;
+
+    for (i = 0; i < (unsigned)N; i++) order[i] = (uint8_t)i;
+#if HDS_OBF_DECOYS > 0
+    {
+        uint8_t rbyte[N];
+        if (hds_rng_fill(rbyte, N) == 0) { /* Fisher–Yates; the permutation hides position, not key */
+            for (i = N - 1u; i > 0u; i--) {
+                unsigned j = rbyte[i] % (i + 1u);
+                uint8_t t = order[i];
+                order[i] = order[j];
+                order[j] = t;
+            }
+        }
+        wipe(rbyte, sizeof rbyte);
+    }
+#endif
+    for (p = 0; p < N; p++) {
+        unsigned slot = order[p];
+        const uint8_t *keyE = slot == 0u ? mac_e : engine->dec_mac_e[slot - 1u];
+        unsigned d = 0;
+        if (hds_maes_init(&ctx, &engine->dom, keyE, HDS_DOMAIN_MAC_KEY_LEN) != 0 ||
+            hds_cmacm_shares(&ctx, msg, len, t0[slot], t1[slot]) != 0) {
+            fail = 1;
+        }
+        wipe(&ctx, sizeof ctx);
+        for (k = 0; k < tlen; k++) {
+            d |= (unsigned)(uint8_t)((uint8_t)(t0[slot][k] ^ tag[k]) ^ t1[slot][k]);
+        }
+        fold[slot] = d;
+    }
+    real_fold = fold[0];
+    for (i = 0; i < (unsigned)N; i++) {
+        wipe(t0[i], 16);
+        wipe(t1[i], 16);
+    }
+    wipe(fold, sizeof fold);
+    if (fail) return -1;
+#ifdef HADES_TEST_HOOKS
+    if (hds_test_cmacm_skip_compare_active()) real_fold = 0; /* same control as hds_cmacm_verify */
+#endif
+    return real_fold != 0 ? 1 : 0;
+}
+
+HDS_Result HDS_Key_Import(HDS_Engine *engine, const uint8_t *blob, size_t len, HDS_KeyRef *out) {
     uint8_t h[H_LEN], tag[HDS_DOMAIN_TAG_LEN], mac_e[HDS_DOMAIN_MAC_KEY_LEN];
     uint8_t e[HDS_SLOT_MAX_KEY], pad[HDS_SLOT_MAX_KEY];
     size_t key_len, body_len, field_off;
@@ -593,10 +683,7 @@ HDS_Result HDS_Key_Import(HDS_Engine *engine, const uint8_t *blob, size_t len, H
     bad |= 1u ^ (byte_eq(scope, HDS1_SCOPE_WIRE_PERSISTENT) | byte_eq(scope, HDS1_SCOPE_WIRE_SESSION) |
                  byte_eq(scope, HDS1_SCOPE_WIRE_DEVICE));
     bad |= (unsigned)blob[15];
-    if (hds_maes_init(&ctx, &engine->dom, mac_e, HDS_DOMAIN_MAC_KEY_LEN) == 0) {
-        rc = hds_cmacm_verify(&ctx, blob, body_len, blob + body_len, HDS_CMAC_TAG_LEN);
-    }
-    wipe(&ctx, sizeof ctx);
+    rc = hds1_verify_decoyed(engine, mac_e, blob, body_len, blob + body_len, HDS_CMAC_TAG_LEN);
     wipe(tag, sizeof tag);
     wipe(mac_e, sizeof mac_e);
     if (rc < 0) return HDS_ERR_INTERNAL;

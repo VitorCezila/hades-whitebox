@@ -42,6 +42,11 @@ if(HADES_CODE_HEADERS_DIR)
   message(STATUS "Hades: building against code-seed headers in ${HADES_CODE_HEADERS_DIR}")
 endif()
 
+# Per-build obfuscation material (docs/harden.md §8): the committed default hds_obf.h. A code-seed
+# build's generated hds_obf.h is on the include path BEFORE this (via HADES_CODE_HEADERS_DIR above,
+# or HADES_GEN_DIR in the plugin), so it shadows the default, as hds_consts.h / hds_symbols.h do.
+include_directories(${CMAKE_CURRENT_SOURCE_DIR}/obf)
+
 # --- The runtime itself. Never links the reference oracle. ---
 set(_runtime_sources src/hds_root.c src/hds_kw.c src/hds_rng.c src/hds_domain.c src/hds_maes.c
                      src/hds_gcm.c src/hds_kwm.c src/hds_cmacm.c src/hds_engine.c
@@ -849,6 +854,24 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
       COMMAND ${HADES_GENERATOR} seal ${_secret_args} --so $<TARGET_FILE:hades_sealed_nodfa>
               --out $<TARGET_FILE:hades_sealed_nodfa>
       COMMENT "Hades: sealing libhades_sealed_nodfa.so (attack control, anti-DFA contamination off)"
+      VERBATIM)
+
+    # hades_sealed_nodecoy is hades_sealed with the HDS1 verify decoys switched off
+    # (-DHDS_OBF_DECOYS=0): import computes only the real tag's shares, so the 4.7 forgery oracle
+    # recovers the one constant pair again. The "before" of 5.8a (docs/harden.md §8 "Metric"). Same
+    # embedded data as the shipped library; never shipped.
+    add_library(hades_sealed_nodecoy SHARED ${_runtime_sources} src/hds_selfcheck.c src/hds_engine_embedded.c ${_emb_c})
+    add_dependencies(hades_sealed_nodecoy hades_embedded_data)
+    target_include_directories(hades_sealed_nodecoy PRIVATE include)
+    target_compile_definitions(hades_sealed_nodecoy PRIVATE HADES_EMBEDDED HADES_EXPORT_API HDS_OBF_DECOYS=0)
+    set_target_properties(hades_sealed_nodecoy PROPERTIES C_VISIBILITY_PRESET hidden POSITION_INDEPENDENT_CODE ON
+                                                          LIBRARY_OUTPUT_DIRECTORY ${_sealed_dir})
+    target_link_options(hades_sealed_nodecoy PRIVATE -Wl,-z,text -s)
+    target_link_libraries(hades_sealed_nodecoy PRIVATE Threads::Threads)
+    add_custom_command(TARGET hades_sealed_nodecoy POST_BUILD
+      COMMAND ${HADES_GENERATOR} seal ${_secret_args} --so $<TARGET_FILE:hades_sealed_nodecoy>
+              --out $<TARGET_FILE:hades_sealed_nodecoy>
+      COMMENT "Hades: sealing libhades_sealed_nodecoy.so (attack control, HDS1 verify decoys off)"
       VERBATIM)
   endif()
 

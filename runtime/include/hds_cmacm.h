@@ -75,6 +75,9 @@ typedef void (*hds_test_cmacm_probe_fn)(void *user, const hds_cmacm_state *st, c
 void hds_test_set_cmacm_probe(hds_test_cmacm_probe_fn fn, void *user);
 /* Negative control (key-domain §10 row 2.8): nonzero makes verify accept any tag. */
 void hds_test_cmacm_skip_compare(int skip);
+/* The current skip_compare flag, so the engine's decoyed verify (hds_engine.c) honours the same
+ * control as hds_cmacm_verify (it folds the tag shares itself and cannot call verify). */
+int hds_test_cmacm_skip_compare_active(void);
 #endif
 
 #ifdef __cplusplus
