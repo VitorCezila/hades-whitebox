@@ -66,10 +66,21 @@ if(WIN32)
   target_link_libraries(hades_runtime_testhooks PUBLIC bcrypt)
 endif()
 
+# TEST-ONLY: the hooks twin with the anti-DFA contamination switched off (HADES_ROOT_CTL_NO_ANTIDFA,
+# docs/harden.md §11 row 5.7). Only root_fault_test_nodfa links it: the negative control.
+add_library(hades_runtime_testhooks_nodfa STATIC ${_runtime_sources})
+target_include_directories(hades_runtime_testhooks_nodfa PUBLIC include)
+target_compile_definitions(hades_runtime_testhooks_nodfa PUBLIC HADES_TEST_HOOKS HADES_ROOT_CTL_NO_ANTIDFA)
+target_link_libraries(hades_runtime_testhooks_nodfa PUBLIC Threads::Threads)
+if(WIN32)
+  target_link_libraries(hades_runtime_testhooks_nodfa PUBLIC bcrypt)
+endif()
+
 # --- Tests ---
 # The tests are mandatory: refuse to configure without blobs rather than skip silently.
 if(NOT HADES_TEST_BLOB_DIR OR NOT EXISTS "${HADES_TEST_BLOB_DIR}/c1_stageC_seed1.c"
    OR NOT EXISTS "${HADES_TEST_BLOB_DIR}/c1_v1_stageC_seed1.hdsr"
+   OR NOT EXISTS "${HADES_TEST_BLOB_DIR}/c1_v3_stageC_seed1.hdsr"
    OR NOT EXISTS "${HADES_TEST_BLOB_DIR}/diff/manifest.txt"
    OR NOT EXISTS "${HADES_TEST_BLOB_DIR}/kw/manifest.txt"
    OR NOT EXISTS "${HADES_TEST_BLOB_DIR}/domain/manifest.txt"
@@ -118,6 +129,25 @@ enable_testing()
 add_test(NAME root_test COMMAND root_test ${HADES_TEST_BLOB_DIR})
 add_test(NAME differential_test COMMAND differential_test ${HADES_TEST_BLOB_DIR}/diff ${_ref_dir}/vectors)
 add_test(NAME kw_test COMMAND kw_test ${HADES_TEST_BLOB_DIR} ${_ref_dir}/vectors)
+
+# Anti-DFA (docs/harden.md §7, §11 row 5.7): transient faults in rounds 7..10 of either path and a
+# patched round-8 table byte give non-deterministic output; RFC 3394 unwrap under a fault fails its
+# integrity check; the shared round-7 input is the stated limit. root_fault_test_nodfa is the
+# negative control: the same fault through the contamination-off build gives a deterministic
+# 4-byte DFA differential.
+add_executable(root_fault_test test/root_fault_test.c test/maes_support.c test/test_support.c)
+target_link_libraries(root_fault_test PRIVATE hades_runtime_testhooks)
+add_test(NAME root_fault_test COMMAND root_fault_test ${HADES_TEST_BLOB_DIR})
+add_executable(root_fault_test_nodfa test/root_fault_test.c test/maes_support.c test/test_support.c)
+target_compile_definitions(root_fault_test_nodfa PRIVATE ROOT_FAULT_EXPECT_NODFA)
+target_link_libraries(root_fault_test_nodfa PRIVATE hades_runtime_testhooks_nodfa)
+add_test(NAME root_fault_test_nodfa COMMAND root_fault_test_nodfa ${HADES_TEST_BLOB_DIR})
+# Root per-block latency (informative, docs/harden.md §7; never fails on a number).
+add_executable(root_bench test/root_bench.c test/test_support.c)
+target_link_libraries(root_bench PRIVATE hades_runtime)
+if(NOT HADES_RUNTIME_SANITIZE)
+  add_test(NAME root_bench COMMAND root_bench ${HADES_TEST_BLOB_DIR})
+endif()
 
 # N4: proves the AESAVS comparison CAN fail. A build-dir copy of the vectors has one expected byte
 # flipped (ECBGFSbox128 [DECRYPT] COUNT=0 PLAINTEXT f3.. -> 03..; the identical ENCRYPT plaintext is
@@ -801,6 +831,24 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
       COMMAND ${HADES_GENERATOR} seal ${_secret_args} --so $<TARGET_FILE:hades_sealed_m52_th>
               --out $<TARGET_FILE:hades_sealed_m52_th>
       COMMENT "Hades: sealing libhades_sealed_m52_th.so (attack control, 5.2 core + test hooks)"
+      VERBATIM)
+
+    # hades_sealed_nodfa is hades_sealed with the anti-DFA contamination switched off
+    # (HADES_ROOT_CTL_NO_ANTIDFA): both root paths still run and their divergence is computed, then
+    # ignored, so a fault passes through. The "before" of 5.7 (docs/harden.md §7 "Metric"). Same
+    # embedded data as the shipped library; never shipped.
+    add_library(hades_sealed_nodfa SHARED ${_runtime_sources} src/hds_selfcheck.c src/hds_engine_embedded.c ${_emb_c})
+    add_dependencies(hades_sealed_nodfa hades_embedded_data)
+    target_include_directories(hades_sealed_nodfa PRIVATE include)
+    target_compile_definitions(hades_sealed_nodfa PRIVATE HADES_EMBEDDED HADES_EXPORT_API HADES_ROOT_CTL_NO_ANTIDFA)
+    set_target_properties(hades_sealed_nodfa PROPERTIES C_VISIBILITY_PRESET hidden POSITION_INDEPENDENT_CODE ON
+                                                        LIBRARY_OUTPUT_DIRECTORY ${_sealed_dir})
+    target_link_options(hades_sealed_nodfa PRIVATE -Wl,-z,text -s)
+    target_link_libraries(hades_sealed_nodfa PRIVATE Threads::Threads)
+    add_custom_command(TARGET hades_sealed_nodfa POST_BUILD
+      COMMAND ${HADES_GENERATOR} seal ${_secret_args} --so $<TARGET_FILE:hades_sealed_nodfa>
+              --out $<TARGET_FILE:hades_sealed_nodfa>
+      COMMENT "Hades: sealing libhades_sealed_nodfa.so (attack control, anti-DFA contamination off)"
       VERBATIM)
   endif()
 

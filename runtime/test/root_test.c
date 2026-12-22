@@ -7,7 +7,7 @@
  * only). argv[1] is that directory. The stage C / seed 1 blob is also linked in as C source
  * (hades_test_blob) to cover the --emit-c hand-off.
  *
- * Every root is format v2: Root'(y) = Ê(InvCipher_K(Ê⁻¹(y))) (docs/key-domain.md §4). Blob
+ * Every root is format v4: Root''(y) = Ĝ(InvCipher_K(Ĝ⁻¹(y))) (docs/harden.md §2, §7). Blob
  * c1_stage*_seed{n} carries the E of example data seed n (domain/d{n}.hdse); the harness applies
  * Ê on the way in and the TEST-ONLY Ê⁻¹ on the way out (root_v3_decrypt, maes_support.c), so the
  * oracles compare plain FIPS-197 / reference values (key-domain §10 row 2.4).
@@ -16,8 +16,9 @@
  *   N1 a flipped bit in the round-1 TyiTable entry the C.1 block reads breaks C.1;
  *   N2 every corrupted header field is rejected by hds_root_init;
  *   N3 the differential against a WRONG reference key reports a mismatch;
- *   N4 a format v1 blob (same root, no Ê) is rejected by the v2 loader;
- *   N5 the harness with the WRONG data seed's E (d2 for a d1 root) breaks C.1.
+ *   N4 a format v1 blob (same root, no Ê) is rejected by the v4 loader;
+ *   N5 the harness with the WRONG data seed's E (d2 for a d1 root) breaks C.1;
+ *   N6 a format v2 blob (Ê, no G) and N7 a format v3 blob (G, no anti-DFA duplicate) are rejected.
  *
  * Scope: the C.1 key only. The multi-key differential and AESAVS DECRYPT are differential_test.c.
  */
@@ -184,7 +185,7 @@ static void negative_header(const char *dir) {
         const char *what;
     } cases[] = {
         {0, 'X', "magic"},          {4, 0, "version 0"},         {4, 1, "version 1"},
-        {4, 2, "version 2"},
+        {4, 2, "version 2"},        {4, 3, "version 3"},
         {5, 1, "version high byte"}, {6, 0, "stage 0"},           {6, 4, "stage 4"},
         {7, 1, "reserved byte"},    {8, 0x01, "body_len"},       {11, 0x01, "body_len high"},
         {12, 1, "reserved word"},   {15, 0x80, "reserved word high"},
@@ -252,16 +253,16 @@ static void negative_v1_blob(const char *dir) {
     if (blob[4] != 1u || blob[5] != 0u) {
         fail("N4: fixture is not a v1 blob");
     } else if (hds_root_init(&root, blob, HDS_ROOT_BLOB_LEN) != -1 || root.body != NULL) {
-        fail("N4: v1 blob was accepted by the v3 loader");
+        fail("N4: v1 blob was accepted by the v4 loader");
     } else {
-        printf("ok: N4 v1 blob rejected by the v3 loader\n");
+        printf("ok: N4 v1 blob rejected by the v4 loader\n");
     }
     free(blob);
 }
 
 /*
  * N6 (docs/harden.md §11 row 5.3): a genuine format v2 blob (the same C.1 / seed 1 root with Ê but
- * no external encoding G) must be rejected by the v3 loader.
+ * no external encoding G) must be rejected by the v4 loader.
  */
 static void negative_v2_blob(const char *dir) {
     hds_root root;
@@ -273,9 +274,31 @@ static void negative_v2_blob(const char *dir) {
     if (blob[4] != 2u || blob[5] != 0u) {
         fail("N6: fixture is not a v2 blob");
     } else if (hds_root_init(&root, blob, HDS_ROOT_BLOB_LEN) != -1 || root.body != NULL) {
-        fail("N6: v2 blob was accepted by the v3 loader");
+        fail("N6: v2 blob was accepted by the v4 loader");
     } else {
-        printf("ok: N6 v2 blob rejected by the v3 loader\n");
+        printf("ok: N6 v2 blob rejected by the v4 loader\n");
+    }
+    free(blob);
+}
+
+/*
+ * N7 (docs/harden.md §11 row 5.7): a genuine format v3 blob (the same C.1 / seed 1 root with G but
+ * without the anti-DFA duplicate of rounds 7..10) must be rejected by the v4 loader.
+ */
+static void negative_v3_blob(const char *dir) {
+    hds_root root;
+    uint8_t *blob = read_sized_blob(dir, "c1_v3_stageC_seed1.hdsr", HDS_ROOT_HEADER_LEN + HDS_ROOT_BODY_V3_LEN);
+    if (blob == NULL) {
+        fail("N7: cannot load c1_v3_stageC_seed1.hdsr");
+        return;
+    }
+    if (blob[4] != 3u || blob[5] != 0u) {
+        fail("N7: fixture is not a v3 blob");
+    } else if (hds_root_init(&root, blob, HDS_ROOT_BLOB_LEN) != -1 || root.body != NULL ||
+               hds_root_init(&root, blob, HDS_ROOT_HEADER_LEN + HDS_ROOT_BODY_V3_LEN) != -1 || root.body != NULL) {
+        fail("N7: v3 blob was accepted by the v4 loader");
+    } else {
+        printf("ok: N7 v3 blob rejected by the v4 loader\n");
     }
     free(blob);
 }
@@ -316,6 +339,7 @@ int main(int argc, char **argv) {
     negative_wrong_ref_key(argv[1]);
     negative_v1_blob(argv[1]);
     negative_v2_blob(argv[1]);
+    negative_v3_blob(argv[1]);
     negative_wrong_domain(argv[1]);
     if (failures) {
         printf("%d check(s) FAILED\n", failures);
