@@ -27,15 +27,28 @@ xz -dkf "$out/frida-server.xz"
 python3 -c "import frida, sys; v = frida.__version__; print('frida client', v); sys.exit(v != '$FRIDA_VERSION')"
 
 # The attacker's device: root, SELinux permissive, frida-server as a daemon.
+# adb root restarts adbd as root (frida-server needs it to ptrace the app). The device goes offline
+# for a moment, so wait for it back and for boot to settle before any further adb command.
 adb root
 adb wait-for-device
+for _ in $(seq 1 120); do
+  [[ "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r\n')" == "1" ]] && break
+  sleep 1
+done
 adb shell setenforce 0 || true
 adb push "$out/frida-server" /data/local/tmp/frida-server
 adb shell chmod 755 /data/local/tmp/frida-server
-adb shell "pkill -f frida-server || true"
-adb shell "/data/local/tmp/frida-server -D"
+adb shell 'pkill -f frida-server 2>/dev/null; true'
+# Launch detached: the command backgrounds on the device and nohup drops the pty, so the adb shell
+# returns at once (a device-side `-D` can keep the connection open and hang the step).
+adb shell 'nohup /data/local/tmp/frida-server </dev/null >/dev/null 2>&1 &'
+up=0
+for _ in $(seq 1 20); do
+  if adb shell 'ps -A 2>/dev/null || ps 2>/dev/null' | grep -q frida-server; then up=1; break; fi
+  sleep 1
+done
+[[ "$up" == 1 ]] || { echo "FRIDA GATE FAILED: frida-server did not start on the device"; exit 1; }
 adb forward tcp:27042 tcp:27042
-sleep 2
 
 nm="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-nm"
 work=hades-test/build/hades/debug
