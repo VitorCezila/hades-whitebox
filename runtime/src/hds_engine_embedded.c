@@ -28,6 +28,7 @@
 
 #include <string.h>
 
+#include "hds_ai.h"
 #include "hds_domain.h"
 #include "hds_embedded.h"
 #include "hds_engine.h"
@@ -46,7 +47,7 @@ static void wipe(void *p, size_t n) {
     while (n--) *v++ = 0;
 }
 
-HDS_Result HDS_Engine_Init(HDS_Engine **engine) {
+HDS_AI_GUARDED HDS_Result HDS_Engine_Init(HDS_Engine **engine) {
     hds_root root;
     if (engine == NULL) return HDS_ERR_ARG;
     *engine = NULL;
@@ -54,7 +55,7 @@ HDS_Result HDS_Engine_Init(HDS_Engine **engine) {
     return hds_engine_init_unprovisioned(engine, &root);
 }
 
-HDS_Result HDS_Engine_Provision(HDS_Engine *engine, const uint8_t *env, size_t len) {
+HDS_AI_GUARDED HDS_Result HDS_Engine_Provision(HDS_Engine *engine, const uint8_t *env, size_t len) {
     uint8_t hdse_deliv[HDS_DOMAIN_FILE_LEN]; /* the clear HDSE the backend delivered (176 B) */
     uint8_t md[HDS_SELFCHECK_MD_LEN], mask[HDS_SEAL_LEN], hdse_used[HDS_SEAL_LEN];
     uint8_t seal_label[HDS_CF_SEAL_LABEL_LEN];
@@ -64,6 +65,7 @@ HDS_Result HDS_Engine_Provision(HDS_Engine *engine, const uint8_t *env, size_t l
     uint8_t cf_acc = 0;
     uint32_t st;
 
+    hds_ai_probe(); /* docs/harden.md §9: z for the unwrap, the KATs and the seal unmask */
     if (engine == NULL || env == NULL) return HDS_ERR_ARG;
 
     /* Flattened dispatcher (docs/harden.md §8b; states HDS_CF_SEAL_*): S0 unwraps the delivered

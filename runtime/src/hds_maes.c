@@ -31,6 +31,7 @@
 
 #include <string.h>
 
+#include "hds_ai.h"
 #include "hds_rng.h"
 
 #ifndef HDS_MAES_DUMMY
@@ -252,9 +253,11 @@ static int key_expansion(hds_maes_ctx *ctx, int nk) {
     return rc;
 }
 
-static int init_common(hds_maes_ctx *ctx, const hds_domain *dom, const uint8_t *e, const uint8_t *rho,
-                       size_t key_len) {
+HDS_AI_GUARDED int hds_maes_init_common(hds_maes_ctx *ctx, const hds_domain *dom, const uint8_t *e,
+                                        const uint8_t *rho, size_t key_len) {
     int rc;
+    size_t i;
+    uint8_t z;
     if (ctx == NULL) return -1;
     wipe(ctx, sizeof *ctx);
     if (dom == NULL || e == NULL || (key_len != 16 && key_len != 32)) return -1;
@@ -262,6 +265,13 @@ static int init_common(hds_maes_ctx *ctx, const hds_domain *dom, const uint8_t *
     /* The first Nk words are the key: ê (or h = ê ⊕ A·ρ) → shares directly (key-domain §5.1). */
     rc = rho == NULL ? hds_domain_to_shares(dom, e, key_len, ctx->rk0, ctx->rk1)
                      : hds_domain_to_shares_rr(dom, e, rho, key_len, ctx->rk0, ctx->rk1);
+    /* Anti-instrumentation (docs/harden.md §9): s1 ← s1 ⊕ (z & g) with g fresh, so a detection
+     * (z = 0xFF) loads the random wrong key k ⊕ g, a different one on every call; z = 0 changes
+     * nothing. g is drawn whatever z is, and nothing branches on z. */
+    if (rc == 0 && hds_rng_fill(ctx->rnd, key_len) != 0) rc = -1;
+    z = hds_ai_word();
+    for (i = 0; i < key_len; i++) ctx->rk1[i] = (uint8_t)(ctx->rk1[i] ^ (z & ctx->rnd[i]));
+    wipe(ctx->rnd, key_len);
     if (rc != 0 || key_expansion(ctx, (int)(key_len / 4)) != 0) {
         wipe(ctx, sizeof *ctx);
         return -1;
@@ -270,14 +280,15 @@ static int init_common(hds_maes_ctx *ctx, const hds_domain *dom, const uint8_t *
     return 0;
 }
 
-int hds_maes_init(hds_maes_ctx *ctx, const hds_domain *dom, const uint8_t *e, size_t key_len) {
-    return init_common(ctx, dom, e, NULL, key_len);
+HDS_AI_GUARDED int hds_maes_init(hds_maes_ctx *ctx, const hds_domain *dom, const uint8_t *e,
+                                 size_t key_len) {
+    return hds_maes_init_common(ctx, dom, e, NULL, key_len);
 }
 
-int hds_maes_init_rr(hds_maes_ctx *ctx, const hds_domain *dom, const uint8_t *h, const uint8_t *rho,
-                     size_t key_len) {
+HDS_AI_GUARDED int hds_maes_init_rr(hds_maes_ctx *ctx, const hds_domain *dom, const uint8_t *h,
+                                    const uint8_t *rho, size_t key_len) {
     if (rho == NULL) return -1;
-    return init_common(ctx, dom, h, rho, key_len);
+    return hds_maes_init_common(ctx, dom, h, rho, key_len);
 }
 
 /* ---- Linear steps on one share. State byte r + 4c is row r, column c (FIPS-197 §3.4). ---- */

@@ -13,6 +13,7 @@
  */
 #include "hds_root.h"
 
+#include "hds_ai.h"
 #include "hds_obf_cf.h"
 
 #include <string.h>
@@ -240,7 +241,7 @@ static void root_tail(const uint8_t *rounds, const uint8_t *t10, unsigned path,
     root_memzero(s, sizeof s);
 }
 
-void hds_root_decrypt_block(const hds_root *root, const uint8_t in[HDS_ROOT_BLOCK],
+HDS_AI_GUARDED void hds_root_decrypt_block(const hds_root *root, const uint8_t in[HDS_ROOT_BLOCK],
                             uint8_t out[HDS_ROOT_BLOCK]) {
     uint8_t s[16], r1[16], r2[16], rnd[16];
     unsigned i, j;
@@ -297,6 +298,10 @@ void hds_root_decrypt_block(const hds_root *root, const uint8_t in[HDS_ROOT_BLOC
                  * the divergence is computed, and it is ignored. */
                 mu = 0u;
 #endif
+                /* Anti-instrumentation (docs/harden.md §9): a detection forces the contamination,
+                 * by OR, never by a branch. Kept after the nodfa override, so that control drops
+                 * only the anti-DFA term. */
+                mu = root_vbarrier((uint8_t)(mu | hds_ai_word()));
                 st = HDS_CF_BARRIER(HDS_CF_DFA_S2);
                 break;
             case HDS_CF_DFA_S2:

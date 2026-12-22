@@ -24,6 +24,8 @@
 
 #include <string.h>
 
+#include "hds_ai.h"
+
 /* SP 800-38F §5.3.1: at most 2^54 semiblocks of key data. */
 #define KW_MAX_SEMIBLOCKS ((uint64_t)1 << 54)
 
@@ -93,7 +95,7 @@ static int kw_unwrap_core(const hds_root *root, const hds_domain *dom, const uin
     return 0;
 }
 
-int hds_kw_unwrap(const hds_root *root, const hds_domain *dom, const uint8_t *in, size_t in_len,
+HDS_AI_GUARDED int hds_kw_unwrap(const hds_root *root, const hds_domain *dom, const uint8_t *in, size_t in_len,
                   uint8_t *out) {
     return kw_unwrap_core(root, dom, in, in_len, out, 0);
 }
