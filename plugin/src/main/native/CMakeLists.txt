@@ -2,7 +2,7 @@
 # hadesBuild<Variant> task with the NDK toolchain file; not meant to be configured by hand.
 #
 #   HADES_GEN_DIR     the task's generated files: hds_consts.h, hds_symbols.h, hds_obf.h,
-#                     hds_embedded_data.c
+#                     hds_obf_cf.h, hds_embedded_data.c
 #   HADES_SYMBOL_MAP  ON (always, except the plugin's test-only negative control of §10 row 3.6)
 #
 # Built like the sealed host library of step 3.5: hidden visibility, -z text (the non-writable
@@ -21,8 +21,8 @@ option(HADES_SYMBOL_MAP "Force-include the generated hds_symbols.h" ON)
 option(HADES_TEST_PERTURB_DECRYPT "Test-only: perturb the JNI decrypt output" OFF)
 if(NOT HADES_GEN_DIR OR NOT EXISTS "${HADES_GEN_DIR}/hds_embedded_data.c"
    OR NOT EXISTS "${HADES_GEN_DIR}/hds_consts.h" OR NOT EXISTS "${HADES_GEN_DIR}/hds_symbols.h"
-   OR NOT EXISTS "${HADES_GEN_DIR}/hds_obf.h")
-  message(FATAL_ERROR "HADES_GEN_DIR must hold hds_embedded_data.c, hds_consts.h, hds_symbols.h and hds_obf.h")
+   OR NOT EXISTS "${HADES_GEN_DIR}/hds_obf.h" OR NOT EXISTS "${HADES_GEN_DIR}/hds_obf_cf.h")
+  message(FATAL_ERROR "HADES_GEN_DIR must hold hds_embedded_data.c, hds_consts.h, hds_symbols.h, hds_obf.h and hds_obf_cf.h")
 endif()
 
 file(GLOB _runtime_sources CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/runtime/src/*.c)

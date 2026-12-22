@@ -33,8 +33,9 @@ endif()
 # example constants of hds_result.h and the plain names.
 set(HADES_CODE_HEADERS_DIR "" CACHE PATH "Generated hds_consts.h + hds_symbols.h for one code seed")
 if(HADES_CODE_HEADERS_DIR)
-  if(NOT EXISTS "${HADES_CODE_HEADERS_DIR}/hds_consts.h" OR NOT EXISTS "${HADES_CODE_HEADERS_DIR}/hds_symbols.h")
-    message(FATAL_ERROR "HADES_CODE_HEADERS_DIR=${HADES_CODE_HEADERS_DIR} lacks hds_consts.h or hds_symbols.h")
+  if(NOT EXISTS "${HADES_CODE_HEADERS_DIR}/hds_consts.h" OR NOT EXISTS "${HADES_CODE_HEADERS_DIR}/hds_symbols.h"
+     OR NOT EXISTS "${HADES_CODE_HEADERS_DIR}/hds_obf_cf.h")
+    message(FATAL_ERROR "HADES_CODE_HEADERS_DIR=${HADES_CODE_HEADERS_DIR} lacks hds_consts.h, hds_symbols.h or hds_obf_cf.h")
   endif()
   add_compile_definitions(HADES_GENERATED_CONSTS)
   include_directories(BEFORE ${HADES_CODE_HEADERS_DIR})
@@ -719,7 +720,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     set(_cs_dir ${HADES_TEST_BLOB_DIR}/codeseed/s1)
   endif()
   set(_sealed_in ${HADES_TEST_BLOB_DIR}/sealed)
-  foreach(_f ${_sealed_in}/root_key.hex ${_sealed_in}/data_seed.bin ${_cs_dir}/code_seed.bin)
+  foreach(_f ${_sealed_in}/root_key.hex ${_sealed_in}/data_seed.bin ${_cs_dir}/code_seed.bin ${_cs_dir}/hds_obf_cf.h)
     if(NOT EXISTS ${_f})
       message(FATAL_ERROR "sealed library input ${_f} missing: rerun ./gradlew :generator:exportTestBlobs")
     endif()
@@ -736,9 +737,27 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     VERBATIM)
   add_custom_target(hades_embedded_data DEPENDS ${_emb_c})
 
+  # docs/harden.md §8b (5.8b): the shipped sealed library carries the per-seed control-flow
+  # obfuscation. ONLY hds_obf_cf.h is placed on its include path (a lone copy, not the whole
+  # code-seed dir), so the consts/symbols of the other attack gates that reuse hades_sealed are
+  # unchanged — the obfuscation is semantics-preserving. The straight-line control
+  # hades_sealed_noobf (built under HADES_ATTACK_CONTROLS below) omits it and so compiles against
+  # the committed identity default runtime/obf/hds_obf_cf.h: it is the time-to-locate "before".
+  # When HADES_CODE_HEADERS_DIR is set (the s1..s3 matrix) the whole dir is already BEFORE on the
+  # global include path, so this lone copy is the same per-seed header, earlier in the list.
+  set(_obfcf_dir ${_sealed_dir}/obfcf)
+  add_custom_command(OUTPUT ${_obfcf_dir}/hds_obf_cf.h
+    COMMAND ${CMAKE_COMMAND} -E make_directory ${_obfcf_dir}
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different ${_cs_dir}/hds_obf_cf.h ${_obfcf_dir}/hds_obf_cf.h
+    DEPENDS ${_cs_dir}/hds_obf_cf.h
+    COMMENT "Hades: per-seed hds_obf_cf.h for the shipped library (5.8b)"
+    VERBATIM)
+  add_custom_target(hades_sealed_obfcf DEPENDS ${_obfcf_dir}/hds_obf_cf.h)
+
   foreach(_t hades_sealed hades_sealed_th)
     add_library(${_t} SHARED ${_runtime_sources} src/hds_selfcheck.c src/hds_engine_embedded.c ${_emb_c})
-    add_dependencies(${_t} hades_embedded_data)
+    add_dependencies(${_t} hades_embedded_data hades_sealed_obfcf)
+    target_include_directories(${_t} BEFORE PRIVATE ${_obfcf_dir})
     target_include_directories(${_t} PRIVATE include)
     target_compile_definitions(${_t} PRIVATE HADES_EMBEDDED HADES_EXPORT_API)
     set_target_properties(${_t} PROPERTIES C_VISIBILITY_PRESET hidden POSITION_INDEPENDENT_CODE ON
@@ -872,6 +891,25 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
       COMMAND ${HADES_GENERATOR} seal ${_secret_args} --so $<TARGET_FILE:hades_sealed_nodecoy>
               --out $<TARGET_FILE:hades_sealed_nodecoy>
       COMMENT "Hades: sealing libhades_sealed_nodecoy.so (attack control, HDS1 verify decoys off)"
+      VERBATIM)
+
+    # hades_sealed_noobf is hades_sealed WITHOUT the per-seed hds_obf_cf.h on its include path, so
+    # the critical routines compile against the committed identity default (HDS_CF_ACTIVE 0) and the
+    # flattened dispatchers collapse to straight-line code. It is the 5.8b static time-to-locate
+    # "before" (docs/harden.md §8b, §11 row 5.8b) and the byte-identical-output negative control.
+    # Same embedded data as the shipped library; never shipped.
+    add_library(hades_sealed_noobf SHARED ${_runtime_sources} src/hds_selfcheck.c src/hds_engine_embedded.c ${_emb_c})
+    add_dependencies(hades_sealed_noobf hades_embedded_data)
+    target_include_directories(hades_sealed_noobf PRIVATE include)
+    target_compile_definitions(hades_sealed_noobf PRIVATE HADES_EMBEDDED HADES_EXPORT_API)
+    set_target_properties(hades_sealed_noobf PROPERTIES C_VISIBILITY_PRESET hidden POSITION_INDEPENDENT_CODE ON
+                                                        LIBRARY_OUTPUT_DIRECTORY ${_sealed_dir})
+    target_link_options(hades_sealed_noobf PRIVATE -Wl,-z,text -s)
+    target_link_libraries(hades_sealed_noobf PRIVATE Threads::Threads)
+    add_custom_command(TARGET hades_sealed_noobf POST_BUILD
+      COMMAND ${HADES_GENERATOR} seal ${_secret_args} --so $<TARGET_FILE:hades_sealed_noobf>
+              --out $<TARGET_FILE:hades_sealed_noobf>
+      COMMENT "Hades: sealing libhades_sealed_noobf.so (attack control, source-level obfuscation off)"
       VERBATIM)
   endif()
 
