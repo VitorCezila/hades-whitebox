@@ -131,6 +131,17 @@ set_tests_properties(rng_preload_shipped PROPERTIES FIXTURES_REQUIRED harness_sc
 set_tests_properties(driver_control_unsealed_silent PROPERTIES
   FIXTURES_REQUIRED harness_script PASS_REGULAR_EXPRESSION "SILENT OK" FAIL_REGULAR_EXPRESSION "SILENT FAILED")
 
+# 5.7 (docs/harden.md §7): the anti-DFA "before" control libhades_sealed_nodfa.so (the shipped
+# library with the v4 anti-DFA contamination switched off, HADES_ROOT_CTL_NO_ANTIDFA). On UNFAULTED
+# input both root copies agree, so with or without contamination the output is identical: the control
+# must compute the same function, or a fault campaign on it proves nothing about the target.
+if(EXISTS ${_lib}/libhades_sealed_nodfa.so)
+  add_test(NAME driver_control_nodfa COMMAND ${_run} -DLIB=${_lib}/libhades_sealed_nodfa.so
+           -DOUT=${CMAKE_CURRENT_BINARY_DIR}/out_nodfa.txt -DMODE=check -P ${CMAKE_CURRENT_SOURCE_DIR}/common/run_driver.cmake)
+  set_tests_properties(driver_control_nodfa PROPERTIES
+    FIXTURES_REQUIRED harness_script PASS_REGULAR_EXPRESSION "HARNESS OK" FAIL_REGULAR_EXPRESSION "HARNESS FAILED")
+endif()
+
 # 4.5 envelope oracle: the shipped library really holds k_A1 behind the traced handle. Unwrap the
 # k_A1 envelope, encrypt a known PT (verified by the reference GCM under k_A1) and decrypt a
 # reference-made C||T. A "not recovered" on the masked DCA then means the mask held, not a dead handle.
@@ -265,6 +276,36 @@ add_test(NAME root_dfa_target_stagec COMMAND ${PYTHON3} ${_dfa}
          --budget-cpu-s 1800 --budget-faults 200)
 set_tests_properties(root_dfa_record_stagea root_dfa_target_stagec PROPERTIES
   PASS_REGULAR_EXPRESSION "\\[dfa\\] candidate master key:")
+
+# 5.7 T1 DFA on the LIVE library (attacks/root/dfa_live.py, wbc-attacker). docs/harden.md §7.
+# Faults are injected into the real sealed .so (a byte flipped in the root table body) and the root
+# is run by the shipped code through hades_driver -- NOT by re-executing extracted tables (that is
+# root_dfa_* above, step 4.4, whose number is identical on v3 and v4 by construction). The "before"
+# is libhades_sealed_nodfa.so (contamination off), the "after" is libhades_sealed.so. Both RECORDED,
+# non-gating (as the 4.4 DFA rows): neither can recover through the public API -- the root runs only
+# inside KW unwrap / provision, whose RFC-3394 integrity rejects any faulted output before a handle
+# or plaintext is formed, and a persistent table patch trips the load-time self-check (re-seal is
+# defeated on seal v2, step 5.4). The campaign measures determinism and the driver verdict per build.
+set(_dfa_live ${CMAKE_CURRENT_SOURCE_DIR}/root/dfa_live.py)
+set(_dfa_live_common --driver $<TARGET_FILE:hades_driver> --env-dom ${_env_dom}
+                     --masked-script ${_mscript} --keycheck $<TARGET_FILE:hds_keycheck>
+                     --report-py ${CMAKE_CURRENT_SOURCE_DIR}/common/report.py
+                     --tools-env ${CMAKE_CURRENT_SOURCE_DIR}/tools/pins.env
+                     --code-seed ${_code_seed_label})
+if(EXISTS ${_lib}/libhades_sealed_nodfa.so)
+  add_test(NAME root_dfa_live_control_nodfa COMMAND ${PYTHON3} ${_dfa_live}
+           --library ${_lib}/libhades_sealed_nodfa.so ${_dfa_live_common} --region round9
+           --out ${CMAKE_CURRENT_BINARY_DIR}/reports/root_dfa_live_nodfa.json
+           --budget-faults 200 --budget-cpu-s 1800)
+  set_tests_properties(root_dfa_live_control_nodfa PROPERTIES FIXTURES_REQUIRED "harness_script;masked_script"
+    TIMEOUT 1800 PASS_REGULAR_EXPRESSION "\\[dfa-live\\] candidate master key:")
+endif()
+add_test(NAME root_dfa_live_target_shipped COMMAND ${PYTHON3} ${_dfa_live}
+         --library ${_lib}/libhades_sealed.so ${_dfa_live_common} --region round9
+         --out ${CMAKE_CURRENT_BINARY_DIR}/reports/root_dfa_live_shipped.json
+         --budget-faults 200 --budget-cpu-s 1800)
+set_tests_properties(root_dfa_live_target_shipped PROPERTIES FIXTURES_REQUIRED "harness_script;masked_script"
+  TIMEOUT 1800 PASS_REGULAR_EXPRESSION "\\[dfa-live\\] candidate master key:")
 
 # 4.5 T2 DCA on the masked working-key core (attacks/masked, wbc-attacker). Bos-Hubain-Michiels-
 # Teuwen CHES 2016 + the masking literature (key-domain.md §5.2, §12). Same separation as BGE/DCA:

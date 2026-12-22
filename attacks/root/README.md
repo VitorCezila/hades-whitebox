@@ -239,3 +239,74 @@ wall/CPU time. The authoritative numbers are whatever the attack ctests report i
 if phoenixAES cannot return a verified round key within budget on the shipped stage-C
 target, that is the recorded result ("not recovered within N faults"), not a strength
 claim.
+
+---
+
+# T1 DFA on the LIVE library — step 5.7 before/after (anti-DFA duplicate)
+
+Step 5.7 (`docs/harden.md` §7). Attacker-side Python 3 (`dfa_live.py`); phoenixAES is the
+one pinned external tool, invoked never vendored. Reads only the compiled libraries, the
+public header, the driver and the published format.
+
+Distinct from the 4.4 DFA (`dfa.py`): that one re-executes the **extracted** tables in an
+emulator, so v4's duplicate `P'` and the contamination never enter its computation and its
+number is identical on v3 and v4 *by construction*. 5.7 injects the fault into the **real
+sealed `.so`** and runs the root with the shipped code — the only place the duplicate can act.
+
+## The two builds
+
+- `libhades_sealed_nodfa.so` — the **before**: the shipped library with the anti-DFA
+  contamination switched off (`HADES_ROOT_CTL_NO_ANTIDFA`). Both root copies still run; the
+  divergence is computed and then ignored, so a fault passes through.
+- `libhades_sealed.so` — the **after**: contamination on.
+
+On unfaulted input the two copies agree, so both builds compute the same function
+(`driver_control_nodfa` = `HARNESS OK`).
+
+## Method
+
+For each of N faults: copy the `.so`, flip one random byte in a chosen root-table region
+(`round9`, `t10` or the v4 `pprime` duplicate), try to re-seal with the 4.6 tooling
+(`seal.py`), then drive the **live** library through `hades_driver` — provision the backend
+domain envelope and unwrap the published `k_A1` Model A envelope — twice, recording whether
+the output is deterministic. A faulted unwrap that still returns a handle is exported and
+collected for phoenixAES.
+
+## Which layer held (measured, not assumed)
+
+- **KW integrity bounds the live surface.** The root runs only inside KW unwrap /
+  `HDS_Engine_Provision`, whose RFC-3394 check rejects any faulted output before a handle or
+  plaintext exists. The driver never returns the root's InvCipher plaintext (keys are opaque,
+  `hds_engine.h`), so phoenixAES has nothing to analyse on either build.
+- **The load-time self-check bounds persistent faults.** A table byte sits in a non-writable
+  segment covered by the self-check (`M` over those segments; `D` over the KATs incl.
+  `out_7 = Root''(y)`), so a patch yields a garbage domain and the unwrap fails — identically
+  on both builds. **Re-seal is defeated on the shipped seal-v2 image** (step 5.4): `find_seal`
+  cannot locate the seal slot `W` or the KAT input `y`, so no valid `W'` can be written. The
+  campaign reports this per run (`resealed=0`).
+- **Result:** neither build is recovered live; the two are indistinguishable through this
+  surface. By the Decision-6 rule (`docs/attack-report.md` §5.6) a shipped "not recovered"
+  counts only if the control recovers in the same run, so this campaign is **not** a measured
+  gain for the duplicate — the duplicate's effect is simply not observable through the public
+  interface, where KW integrity already rejects a faulted Model-A unwrap. A fault read that
+  bypasses integrity (a `ptrace` transient state fault plus a memory read of the plaintext at
+  round 9) is the method that could tell the builds apart; it needs round-9 and the output
+  buffer located in a stripped, hidden-visibility `.so` and was not achieved within budget.
+
+## Run
+
+```
+ctest --test-dir build/attacks -R root_dfa_live --output-on-failure
+#   root_dfa_live_control_nodfa   RECORDED: live DFA on libhades_sealed_nodfa.so (before)
+#   root_dfa_live_target_shipped  RECORDED: live DFA on libhades_sealed.so       (after)
+python3 attacks/root/dfa_live.py --library <lib.so> --driver <hades_driver> \
+        --env-dom <env_dom.bin> --masked-script <masked.script> \
+        --keycheck <hds_keycheck> [--region round9|t10|pprime] [--budget-faults N]
+```
+
+## Budget / cost
+
+Budget `faults` (200 each build), `cpu_s = 1800`. The report records faults injected,
+deterministic outputs, faulted unwraps that returned a handle, re-sealed copies, phoenixAES-
+exploitable outputs and whether `hds_keycheck` accepted a master. Authoritative numbers come
+from the ctest run.
