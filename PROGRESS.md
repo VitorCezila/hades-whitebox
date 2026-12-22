@@ -7,7 +7,7 @@
 
 ## Current focus
 
-**Phase 5 — Harden: step 5.7, anti-DFA (duplicated rounds 8–10, branch-free contamination).**
+**Phase 5 — Harden: step 5.8, source-level obfuscation + HDS1 verify decoys.**
 The plan is `docs/harden.md`, decided 2026-12-18:
 - the domain (HDSE) leaves the `.so` and is provisioned by the backend under the root — done in 5.4;
 - `bindToDevice` = the `DEVICE` scope over an Android Keystore key — done in 5.5;
@@ -17,9 +17,10 @@ The plan is `docs/harden.md`, decided 2026-12-18:
 
 Every countermeasure PR measures before (a test-only control with that countermeasure off) and after
 (the shipped build) in the same CI run. Phase 4 + the 5.3–5.6 results are in `docs/attack-report.md`.
-5.6 is done (PR #45): the masked core has per-round tables, a per-byte remask, shuffled byte and
-column order, 8 branch-free dummy rounds, per-slot re-randomized ê and a raw-syscall RNG.
-5.7 is next. It is crypto, so it enters plan mode. **`harden.md` is never given to `wbc-attacker`.**
+5.7 is done (PR #46): root format v4 runs rounds 7–10 twice from the shared round-6 state, with an
+independently encoded duplicate. Divergence contaminates the output branch-free; the fork moved from
+8 to 7 (decision of 2026-12-22). 5.8 is next. It is crypto, so it enters plan mode.
+**`harden.md` is never given to `wbc-attacker`.** Run the `attacks/local` container before every push.
 
 ## Milestones
 
@@ -92,7 +93,7 @@ Each item is one PR; its oracle, negative control and before/after metric are in
 - [x] 5.4 Domain off the image: backend `env_dom` under the root, `provision`, seal v2
 - [x] 5.5 `bindToDevice`: `DEVICE` scope over an Android Keystore key
 - [x] 5.6 Masking: per-round masks, shuffling, dummy rounds, slot re-randomization
-- [ ] 5.7 Anti-DFA: duplicated rounds 8–10, branch-free contamination
+- [x] 5.7 Anti-DFA: duplicated rounds 7–10 (root v4), branch-free contamination
 - [ ] 5.8 Source-level obfuscation + HDS1 verify decoys
 - [ ] 5.9 Anti-instrumentation (TracerPid, prologue checksums), Frida on the emulator
 - [ ] 5.10 Re-run all attacks; `attack-report.md` with before/after (closes Phase 5)
@@ -104,6 +105,9 @@ Each item is one PR; its oracle, negative control and before/after metric are in
   now), or accept AES-256 above 5×.
 - **Masked core (5.6):** decision 6 is not met for DCA, because the 5.2 control also resists at
   N = 5000. Not measured: implementation-aware re-alignment and syscall-level RNG zeroing → 5.8 / 5.10.
+- **Anti-DFA (5.7):** decision 6 is not met: live faults recover neither the `nodfa` control nor the
+  shipped build (KW integrity + seal v2 block both). Not measured: a ptrace round-9 fault reading the
+  root output before the KW check; faults at the shared round-7 input (stated limit) → 5.9 / 5.10.
 - **Root:** G (5.3) blocks BGE on the A half but is lifted offline by the 4.6 tail reconstruction. A
   G whose material is off the image is still needed → 5.10.
 - **E / domain:** `env_dom` is public and the same for every install. A debugger reads E after
@@ -124,12 +128,14 @@ _(One line per area, latest only. Full detail and run links: `docs/attack-report
 - GCM / KW / CMAC / HDS1 / SESSION / DEVICE over handles: CAVP + differentials + every bit flip rejected — pass (run 50935309465)
 - Sealed library + tamper sweep: KATs 7/7, 0 working keys under 1,000 flips, data bytes all silent (run 48084232068; still passing in 50935309465)
 - BoringSSL differential: all 7 families pass (run 50935309465)
-- Plain + 3 code seeds: 56/56 and 57/57 each (run 50935309465)
+- Root v4 (5.7): C.1 × 3 stages × 3 seeds, 10,200-block differential, AESAVS 284, RFC 3394 + 500 CAVP KW, v1/v2/v3 rejected, `root_fault_test` (128 faults in rounds 7–10 contaminated; `nodfa` control gives the 4-byte DFA pattern) — pass (run 51047913526)
+- Plain + 3 code seeds: 58/58 and 59/59 each (run 51047913526)
 - Android (API 34 emulator): HadesApiTest 15/15, DemoPayloadTest 3/3 (run 50935309465); plugin TestKit 4/4 (run 48127400810)
 
 **Security (Release sealed, example secrets; `wbc-attacker`):**
 - Root BGE (5.3): A half 8/8 → **0/8** key bytes with G; stage-A gate 16/16 (run 50682757307)
-- Root DCA/DFA: stage C not recovered (DCA 8 A-half candidates, 0 correct; DFA 200 faults, no master) (run 50682757307)
+- Root DCA/DFA: stage C not recovered (DCA 8 A-half candidates, 0 correct; emulated DFA 200 faults, no master, unchanged on v4) (runs 50682757307, 51055437464)
+- Root live DFA (5.7), round-9 table faults, N = 200: `nodfa` control and shipped both **not recovered**, 0 exploitable, 0 re-sealed (run 51055437464)
 - Masked core DCA (5.6), N = 5000: zero-mask gate recovers in 48 traces; 5.2 control not recovered at order 1/2 (acq 4040 s); shipped **0 alignable traces** (run 50940321564)
 - RNG neutralization (5.6): `LD_PRELOAD` getrandom 5,795 calls on the control → **0** on shipped (run 50935309465)
 - E rebuild offline (5.4): before 74 s CPU → KEY MATCH; after 186 s, **0 hits** — E left the image (run 50805959641)
@@ -138,5 +144,5 @@ _(One line per area, latest only. Full detail and run links: `docs/attack-report
 
 **Cost / size:**
 - Masked-core latency (5.6, D = 8): AES-128 enc 2.91×, AES-256 enc 3.91× the 5.2 core (run 50940321564)
-- libhades.so: 576,656 B arm64-v8a, 586,112 B x86_64; root blob v3 582,160 B
-- Per-block latency of the root vs native AES: _not measured_
+- libhades.so: 576,656 B arm64-v8a, 586,112 B x86_64 (before v4; not re-measured); root blob v4 758,288 B; host `libhades_sealed.so` 842,072 B
+- Root per-block latency (v4, CI Release x86-64): 4,878–6,254 ns/block (runs 51047913526, 51055437464); vs native AES: _not measured_
