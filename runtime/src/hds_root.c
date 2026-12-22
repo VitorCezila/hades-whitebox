@@ -244,7 +244,11 @@ void hds_root_decrypt_block(const hds_root *root, const uint8_t in[HDS_ROOT_BLOC
                             uint8_t out[HDS_ROOT_BLOCK]) {
     uint8_t s[16], r1[16], r2[16], rnd[16];
     unsigned i, j;
-    uint8_t d, mu;
+    /* Initialized at the declaration: the flattened anti-DFA dispatcher below (states
+     * HDS_CF_DFA_*) hides the straight-line order from the compiler's flow analysis, which would
+     * otherwise warn (and under -Werror=maybe-uninitialized, fail) that d/mu may be read before the
+     * state that sets them. The real flow always assigns both before use. */
+    uint8_t d = 0, mu = 0;
 
     memcpy(s, in, 16);
     /* Input layer (docs/harden.md §2): bytes 0..7 (= G(A)) become clear A under the round-1 input
