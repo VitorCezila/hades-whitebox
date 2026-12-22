@@ -148,7 +148,7 @@ _(One line per area, latest only. Full detail and run links: `docs/attack-report
 - RNG neutralization (5.6): `LD_PRELOAD` getrandom 5,795 calls on the control → **0** on shipped (run 50935309465)
 - E rebuild offline (5.4): before 74 s CPU → KEY MATCH; after 186 s, **0 hits** — E left the image (run 50805959641)
 - Code lifting (5.5): PERSISTENT + E → KEY MATCH; DEVICE without d_sec **not recovered** (run 50869788296)
-- HDS1 forgery (5.8a), verify decoys n=7: `nodecoy` before forges (118 candidates, 1 imported); shipped after **not recovered** (5 candidates, 0 imported, 6 queries) — memory-trace extractor only; register read + E→k_mac lift unaffected (before run 50144852209; after to be pinned from PR #47's attacks run)
+- HDS1 forgery (5.8a), verify decoys n=7 (paired run 51085430867): `nodecoy` before forges (6 candidates, 1 imported, 6 queries); shipped after **not recovered** (5 candidates, 0 imported, 6 queries) — memory-trace extractor only; register read of the fold and E→k_mac lift (4.6) unaffected
 
 **Cost / size:**
 - Masked-core latency (5.6, D = 8): AES-128 enc 2.91×, AES-256 enc 3.91× the 5.2 core (run 50940321564)

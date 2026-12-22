@@ -380,15 +380,14 @@ extracting key bytes.
 
 | Attack (live, `forge.py`, 6 TracerGrind imports/blob) | Before (`nodecoy`, decoys off) | After (shipped) | Run |
 | --- | --- | --- | --- |
-| Share recombination → import the forged blob + GCM-verify | **recovered** (`FORGERY ACCEPTED`): 118 candidate tags, **1 imported**, 1 share observation suffices | **not recovered** (`FORGERY NOT RECOVERED`): 5 candidate tags, **0 imported** | before [50144852209](https://github.com/VitorCezila/hades-whitebox/actions/runs/50144852209); after [51076149583](https://github.com/VitorCezila/hades-whitebox/actions/runs/51076149583) |
-| Negative control `hds1_forge_negctl_noracle` (same blob, oracle skipped, guessed tag) | **rejected** (`INVALID_BLOB`, no slot) — the forgery rests on the memory read, not the blob shape | (same control) | 50144852209 |
+| Share recombination → import the forged blob + GCM-verify | **recovered** (`FORGERY ACCEPTED`): 6 candidate tags, **1 imported**, 1 share observation suffices | **not recovered** (`FORGERY NOT RECOVERED`): 5 candidate tags, **0 imported** from 6 live queries | paired [51085430867](https://github.com/VitorCezila/hades-whitebox/actions/runs/51085430867) |
+| Negative control `hds1_forge_negctl_noracle` (same blob, oracle skipped, guessed tag) | **rejected** (`INVALID_BLOB`, no slot) — the forgery rests on the memory read, not the blob shape | (same control) | 51085430867 |
 
-The before/after numbers above come from the two separate runs that produced them (the shipped
-library was still forgeable in run 50144852209, before 5.8a; the decoys defeated the extractor in
-PR run 51076149583, candidate count 118 → 5, 0 imported). This step re-points the measurement into a
-single paired run — `hds1_forge_gate_nodecoy` (before, `FORGERY ACCEPTED`) and
-`hds1_forge_target_shipped` (after, `FORGERY NOT RECOVERED`) — so the next `attacks` run records both
-on one commit; this row is updated with that run id when it lands.
+The before/after now come from one paired run — `hds1_forge_gate_nodecoy` (before, `FORGERY
+ACCEPTED`) and `hds1_forge_target_shipped` (after, `FORGERY NOT RECOVERED`), both on commit `26cdcf2`,
+run [51085430867](https://github.com/VitorCezila/hades-whitebox/actions/runs/51085430867). For
+context, the Phase-4 baseline on the then-shipped library (run 50144852209, before any decoys) ranked
+118 candidate tags and imported 1; with the decoys the candidate count collapses and none imports.
 
 Where it gave way / held: **the decoys held against this extractor.** With the decoys off (the
 control) the oracle recovers the tag exactly as in 4.7 — the two genuine shares are the only
