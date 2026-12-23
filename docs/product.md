@@ -1,223 +1,292 @@
-# Product delivery — plan (in-house factory, sealed AAR, closed keytool)
+# Product delivery — plan v2 (factory package, backend keytool, root delivered at run time)
 
-_Status: plan for review, written before Phase 5. Last updated: 2026-12-09. **Revise it before
-Phase 6 starts** (the first `PROGRESS.md` step)._
+_Status: Phase 6 plan, step 6.1. Last updated: 2026-12-23. Supersedes v1 (2026-12-09, written
+before Phase 5; it is in the git history). The formulas of §4 are a design to be pinned, with their
+oracles, in step 6.3; they are not built yet._
 
-_Out of date since Phase 5, to be resolved in that revision rather than patched here:_
-- _§4.1: the bundle carries `HDSR v2 (520,208 B) ‖ HDSE`. The root is now v4 (758,288 B,
-  `table-format.md`), and HDSE no longer travels with the root: the backend delivers it as
-  `env_dom` through `provision` (`harden.md` §3). §4.3's "about 520 KB per ABI" changes with it._
-- _§4.1, §4.2: the entanglement is described as the Phase 3 seal. The seal is v2 now (a pure mask,
-  `harden.md` §3)._
-- _§2: the root's external encoding G (`harden.md` §2) and the anti-DFA duplicate (§7) are drawn
-  from the code seed today. Decision 7 there moves G to the keytool's table seed in this shape._
-- _§8: "Phase 4 re-measures it on the product shape" means Phase 6 (the attack suite re-run)._
-- _§11 item 5 is decided: this plan is Phase 6, after Phase 5 (`design.md` §10)._
+This plan changes **how Hades reaches a customer**. Today every consuming app applies the Gradle
+plugin, which compiles the runtime from source with the app's NDK and diversifies it per build
+(`android.md` §1, decisions 3 and 5). In the product shape:
 
-This plan changes **how Hades reaches a customer**. Today every consuming app applies the open
-Gradle plugin, which compiles the runtime from source with the app's NDK and diversifies it per
-build (`android.md` §1, decisions 3 and 5). The new model works like a commercial WBC vendor's
-package portal. An in-house **factory** generates a diversified, sealed package per request. The
-customer receives binaries and integration docs, never the source. The customer's keys are bound
-to that package by a closed **keytool** that runs on the customer's machine.
+- an in-house **factory** generates a diversified, sealed package per customer request, and the
+  customer receives binaries and integration docs, never the source;
+- the customer's app build **uses no customer secret**: it only adds the AAR;
+- the customer's keys are handled by a closed **keytool** that runs on the **customer's backend**,
+  next to the keys the backend already holds;
+- the white-box root reaches the app **from that backend at run time**, as the domain already does
+  (`harden.md` §3).
 
-**No security claim is made here.** Moving the build in house changes who holds what. It doesn't
-make the white box stronger. Phases 4 and 5 measure the attack cost; this plan only has to keep
-every measured property and say plainly which ones it weakens (§8).
+**No security claim is made here.** Moving the build in house and the root to run time changes who
+holds what. It doesn't make the white box stronger. This plan has to keep every measured property
+of Phase 5 and say plainly which ones it weakens (§9). Step 6.10 re-measures on the product shape.
 
-If this document and `design.md` disagree, `design.md` wins until it is amended (§9).
+If this document and `design.md` disagree, `design.md` wins until it is amended.
 
 ---
 
 ## 1. Decisions this plan rests on
 
-Taken on 2026-12-09 (user decisions):
+User decisions, 2026-12-23 (they replace v1's decisions of 2026-12-09 where they differ):
 
-1. **Package format B first: a sealed AAR.** The AAR carries the Kotlin API and a `libhades.so`
-   per ABI that the factory has already compiled, stripped and sealed. The customer needs no NDK,
-   which closes the `PROGRESS.md` open question. Format A, a static library plus a public C header
-   with diversified names plus a post-link sealer for customers who write their own JNI, is deferred
-   (§10).
-2. **The code seed is discarded after each generation.** The factory keeps the delivered package, a
-   manifest and an encrypted symbol map (§5). It never keeps the seed, so a leak of the records
-   can't regenerate or predict any customer's diversification.
-3. **Diversification per generation, not per app build.** Each factory request draws a fresh code
-   seed, so identical selections give different constants, symbols and layout. A customer who reuses
-   one package across releases ships the same code diversification each time. The integration docs
-   recommend a new package per release.
-4. **The factory never sees customer keys.** The Model A root key and the data seed stay on the
-   customer's machine. Only the keytool (§4) touches them.
+1. **Closed product.** The customer gets binaries and docs. Making the repository private is the
+   owner's action, outside this plan. The posture text (`CLAUDE.md`, `design.md`, README) changes
+   in step 6.2.
+2. **Package format: a sealed AAR** (v1 decision 1, kept). It carries the Kotlin API and a
+   `libhades.so` per ABI that the factory has already compiled, stripped and sealed. The customer
+   needs no NDK.
+3. **Diversification per request, not per app build.** Each factory request draws a fresh code seed,
+   so identical selections give different constants, symbols and layout. A customer who reuses one
+   package across releases ships the same code diversification each time. The integration docs tell
+   the customer to request a new package for each app release. Re-diversifying at every customer
+   build (a closed post-link step in the customer's build) is deferred (§10).
+4. **The code seed is discarded after each generation** (v1 decision 2, kept). The records (§8) never
+   hold it.
+5. **No customer secret in the app build.** The root key and the data seed never reach the factory
+   or the developer's machine.
+6. **The keytool runs on the customer's backend.** That backend already holds the root key (it wraps
+   Model A envelopes) and the data seed (it builds `env_dom`, `harden.md` §3). Running the keytool
+   anywhere else would copy those secrets to a second place.
+7. **The root is delivered at run time** by the customer's backend, as a bundle bound to the package
+   (§4). The `.so` holds no customer root.
+8. **Keys don't expire.** Licence terms are a separate commercial topic (§10). Long-lived
+   per-device state (for example the DUKPT state of Phase 8) is stored in the `DEVICE` scope by
+   default. No backend keeps a raw per-device secret. Every blob and state format is versioned and
+   comes with an upgrade path (§6).
+9. **Per-device key delivery is its own phase.** A key exchange per device (ECDH) becomes Phase 7,
+   before Payments (Phase 8): with one root key shared by every install, breaking one root opens
+   every captured envelope (§9).
 
-## 2. Two kinds of secret
+What this plan deliberately does **not** do, though it is common in commercial packages:
+- pass a storage key through the Kotlin heap in the clear so the app can hand it to the native core;
+- keep a raw per-device secret in a backend store so it can be re-encoded for each package;
+- ship a persistent-state format without an upgrade path.
 
-| Secret | Owner | Used by | Drives |
+## 2. Who holds what
+
+| Secret | Owner | Where it lives | Drives |
 | --- | --- | --- | --- |
-| Code seed (32 B, per generation) | Vendor | Factory, then discarded | `hds_consts.h`, `hds_symbols.h`, `k_sc`, self-test domain E_st, self-test root, package ID |
-| Root key (16 B) | Customer | Keytool | Chow root tables (Model A) |
-| Data seed (32 B, stable per app) | Customer | Keytool | E, app tag, ê_mac (`key-domain.md` §1) |
-| Table seed (32 B, per keytool run) | Customer (random, discarded) | Keytool | Chow internal encodings of the root |
+| Code seed (32 B, per request) | Vendor | Factory, then discarded | `hds_consts.h`, `hds_symbols.h`, obfuscation (`harden.md` §8), `k_sc`, self-test domain E_st, package ID |
+| Root key (16 B) | Customer | Customer backend (KMS/HSM recommended) | Chow root tables (via the keytool), Model A envelopes |
+| Data seed (32 B, stable per app) | Customer | Customer backend | E, app tag, ê_mac (`key-domain.md` §1), `env_dom`, Model B blobs |
+| Table seed (32 B, per keytool run) | — | Drawn and discarded by the keytool | The root's internal encodings, G (`harden.md` decision 7), the anti-DFA duplicate P′ |
+| `d_sec` (32 B, per install) | Device | Android Keystore seal (`harden.md` §4) | The `DEVICE` scope |
 
-Today the code seed also drives the root's internal encodings (`design.md` §11, "seed split"). In
-this model the root is generated by the keytool, so its encodings come from a fresh table seed drawn
-on each keytool run instead. The root is still diversified, just by the customer's machine instead
-of the factory.
+Today the code seed also drives the root's encodings, G and P′ (`design.md` §11, "seed split"). In
+this shape the root is built by the keytool, so those come from the table seed instead. The root is
+still diversified, by the customer's keytool runs instead of by the factory.
+
+**Honest limit.** Building Chow tables needs the root key in the clear **in the keytool's memory**
+for the length of the run. A KMS can store the key wrapped and can run AES-KW for Model A, but it
+can't generate tables. The integration docs say to run the keytool as an isolated job and to wipe
+its working directory.
 
 ## 3. Factory
 
-`hades-factory` is an in-house CLI (a service can come later) with these inputs: customer ID,
-feature selection, Hades version, ABIs. Per request it:
+`hades-factory` is an in-house CLI (a web portal can come later, §10). Inputs: customer ID, feature
+selection, request options, Hades version, ABIs. Per request it:
 
 1. Draws the code seed from the OS CSPRNG (`SecureRandom`; an HSM/KMS when one exists).
-2. Draws a **package ID**, 16 random bytes with no meaning, and records which customer and
-   generation it belongs to.
-3. Generates `hds_consts.h` / `hds_symbols.h` (`android.md` §3), the self-test material (§4.2), and
-   `k_sc`.
-4. Compiles the runtime + JNI **with only the selected features** for each ABI, then strips and
-   seals them (§4.2). The package ID sits in `.rodata`, covered by the self-check hash M.
-5. Builds the AAR, `package.json` (§6) and the package zip, then writes the record (§5).
-6. Zeroizes the code seed.
+2. Draws a **package ID**: 16 random bytes with no meaning, recorded against the customer and the
+   request.
+3. Generates `hds_consts.h` / `hds_symbols.h` (`generator/…/CodeHeaders.kt`), the obfuscation
+   headers, `k_sc`, E_st and the self-test material.
+4. Compiles the runtime + JNI **with only the selected modules** for each ABI, then strips them. The
+   package ID sits in `.rodata`, covered by the self-check hash M.
+5. Computes `M_exp` and `D_exp,1..6` per ABI (§4) and writes them to `package.json`.
+6. Builds the AAR, `package.json` (§7) and the package zip, then writes the record (§8).
+7. Zeroizes the code seed.
 
-Feature selection: each operation group (GCM, KW, CMAC, HDS1 import/export, later DUKPT and PIN
-block) is a compile-time module. An operation left out is not in the binary, and its Kotlin entry
-point throws `HadesException.Unsupported`. The KAT list (`android.md` §5.2) holds only the selected
-modules, so D depends on the selection. The leaner binary is also a smaller attack surface.
+It reuses the generator (`generator/`) and the plugin's build path
+(`plugin/…/HadesBuildTask.kt`). The plugin stays as an internal path for `demo/`, `hades-test/` and
+CI (`exampleSecrets()` only).
 
-The current plugin stays as an internal path for `demo/`, `hades-test/` and CI (`exampleSecrets()`
-only). The product path is the factory, which reuses the same generator code.
+**Feature selection.** Each operation group (GCM, KW, CMAC, HDS1 import/export; later the Phase 7
+key exchange and the Phase 8 DUKPT and PIN block) is a compile-time module. A module left out is
+absent from the binary, and its Kotlin entry point throws `HadesException.Unsupported`. The KAT
+list (`android.md` §5.2) holds only the selected modules, so D depends on the selection.
 
-## 4. Binding the customer's keys to a package
+**Request options.** These are the visible opt-outs of `design.md` §8 ("secure by default") and
+`harden.md` decision 9. They are chosen per request, not in a Gradle DSL. Each is recorded in
+`package.json` and in the record, and is reported with the attack number of its Phase 5 control:
 
-### 4.1 Domain bundle
+| Option | Default | Number it is reported with |
+| --- | --- | --- |
+| `antiInstrumentation = off` | on | the `noai` control (`attack-report.md` v2 §2.7) |
+| `obfuscation = off` | on | the `noobf` control: no measured locate-cost gain (§2.6) |
 
-The root tables and HDSE (`table-format.md`) no longer live in the `.so`. The keytool writes them
-as a **domain bundle**, `hades/domain.hdsb`, which the customer ships as an app asset:
+Every other protection is not optional.
 
-```
-bundle_clear = HDSR v2 root (520,208 B) ‖ HDSE v2 (176 B)
-bundle       = header ‖ (bundle_clear ⊕ KDF(K_I = B, label = "hades/bundle/v1", context = package ID, L = 8·|bundle_clear|))
-B            = M_exp ‖ D_exp          (android.md §5.1, §5.2, for this package's .so)
-```
+## 4. The root bundle (delivered at run time)
 
-At `Hades.init`, the runtime reads the asset and unmasks it with `KDF(M ‖ D, …)`, which it computes
-itself. This is the same entanglement as the Phase 3 seal (`android.md` §1 decision 1, §5.3), moved
-from the `.data` placeholder to the bundle. A patched `.so`, a failing KAT, or a bundle from another
-package gives a garbage root and E. Every operation then fails as an ordinary bad input does, with
-no compare, no branch and nothing thrown (`CLAUDE.md` §2).
-
-### 4.2 Self-check without the customer's root
-
-KAT 7 (`android.md` §5.2) checks the white-box root, but the factory doesn't have the customer's
-root. Instead the factory embeds a **self-test root** in `.rodata`: Chow tables for a key drawn from
-`DRBG(code_seed, "hades/selftest-rootkey/v1")` under E_st, with y drawn as today. KAT 7 runs the
-root code on those tables. The customer's root code path is the same code, so patching it still
-breaks D.
-
-The `.data` seal placeholder holds no HDSE any more. Whether the placeholder stays (for example to
-carry a factory-side W over the self-test material) is a §11 review item.
-
-### 4.3 Keytool
-
-`hades-keytool` is a closed binary that includes the generator's Chow, DomainEncoding, Hds1 and
-Kdf code. It runs on the customer's machine:
+The root leaves `.rodata`. The keytool builds a **root bundle** per package and ABI, and the
+customer's backend serves it to the app. All formulas below use the KDF and HMAC of `android.md` §5.
 
 ```
-hades-keytool domain --package package.json --aar hades.aar \
-              --root-key-file k.hex --data-seed-file d.bin --out domain.hdsb
-hades-keytool import ...        # Model B (HDS1 blobs), later
+D_1..6   = SHA-256( out_1 ‖ … ‖ out_6 )                    KATs 1–6 of android.md §5.2 (selected modules)
+D_full   = SHA-256( out_1 ‖ … ‖ out_6 ‖ Root''(y) ‖ SHA-256(HDSR) )          KAT 7 + the root's hash
+W        = KDF(K_I = M_exp ‖ D_exp,full, label = "hades/seal/v3", context = ∅, L = 8·176)
+
+body     = HDSR v4 (the root, with L, G and P′ from the table seed)  ‖  y  ‖  W
+bundle   = header(magic "HDSB", version, package ID, ABI, |body|)
+           ‖ ( body ⊕ KDF(K_I = M_exp ‖ D_exp,1..6, label = "hades/bundle/v1", context = package ID, L = 8·|body|) )
 ```
 
-- It recomputes `M_exp` from each `.so` in the AAR and **refuses** if it differs from the value in
-  `package.json`. A modified AAR doesn't get a valid bundle. `D_exp` comes from `package.json`: it
-  depends on code-seed values the keytool doesn't have.
-- It refuses secret files inside the project directory, as the plugin does (`android.md` §2), and
-  never prints or logs a key, a seed, E or the bundle in the clear.
-- There is one bundle per ABI. All ABIs share the root and E, but M differs, so `domain.hdsb` holds
-  one masked copy per ABI. Size is about 520 KB per ABI, and this goes in the integration docs.
+- y is 16 random bytes drawn by the keytool. The keytool computes `Root''(y)` with the JDK's AES, as
+  `SelfCheck.kt` does today, never through the tables.
+- **At init** the app passes the bundle. The runtime unmasks it with its own `M ‖ D_1..6`, runs KAT 7
+  over the delivered root, hashes the root and reaches `D_full`. Then `provision(env_dom)` computes
+  `HDSE_used = unwrap(env_dom)[8..183] ⊕ W ⊕ KDF(M ‖ D_full, "hades/seal/v3", ∅, 8·176)`. As today,
+  there is no compare and no branch on any of these values.
+- **What it removes.**
+  - A self-test root in the image. The factory doesn't have the customer's root, and KAT 7 now runs
+    on the delivered one.
+  - The `.data` seal slot. W travels in the bundle, because it depends on the root.
+- **What it adds.** M no longer covers the root, because the root is no longer in the file. The
+  root's hash enters `D_full`, so a patched table gives a garbage E, silently, as a patched code
+  byte does.
+- **The header is public.** It carries the package ID in the clear. Kotlin compares it with
+  `Hades.packageId` to know that it has to fetch a new bundle after an app update. That is a usage
+  check on public data, not tamper detection.
+- **A wrong bundle fails like a bad input.** A bundle for another package, a flipped `.so` byte or a
+  flipped bundle byte gives a garbage root or E, so Model A fails its H check, imports fail their MAC
+  and GCM fails `AUTH`. Init never throws on it.
+- **Honest limit (as `android.md` §5.4).** M and `D_1..6` can be rebuilt from the `.so` offline, so
+  the bundle mask can be removed offline. The root's exposure then equals Phase 3's, where the
+  tables sat in `.rodata`. Step 6.10 measures it.
 
-## 5. Generation records
+Step 6.3 pins the header layout, the byte order and the version rules, and amends `table-format.md`
+and `android.md` §5 accordingly.
+
+## 5. Keytool (on the customer's backend)
+
+`hades-keytool` is a closed JVM library with a CLI (an R8-obfuscated jar; a container image is
+optional). It contains the generator's Chow, RootExt, DomainEncoding, EnvDom, Hds1 and Kdf code.
+
+```
+hades-keytool keygen  --out-root-key k.bin --out-data-seed d.bin            # once per app
+hades-keytool bundle  --package package.json --abi arm64-v8a \
+                      --root-key-file k.bin --data-seed-file d.bin --out root-arm64-v8a.hdsb
+hades-keytool domain  --root-key-file k.bin --data-seed-file d.bin --out env_dom.bin
+hades-keytool import  ...                                                    # Model B blobs
+```
+
+- `bundle` draws a fresh table seed per run. It checks that `package.json` is self-consistent and
+  matches the files it lists (SHA-256), and **refuses** otherwise.
+- `domain` output does not depend on the package: the same `env_dom` serves every package of the app.
+- It never prints or logs a key, a seed, E, W or an unmasked bundle.
+- A bundle is per package and ABI. The backend builds it once per package and serves it to every
+  device of that package. A bundle per device is a review item (§11).
+
+## 6. App flow and package updates
+
+**First use.**
+1. The app sends its package ID and ABI. The backend returns the root bundle.
+2. `Hades.init(bundle)`.
+3. The app fetches `env_dom` and calls `provision(env_dom)`.
+4. `bindToDevice()` (`harden.md` §4).
+
+The app keeps the bundle and `env_dom` in private storage and passes them on every start.
+
+**A new package** (a new app release built with a new factory package):
+- The package ID changes, so the app fetches the bundle for the new package.
+- `env_dom` still opens, because the root key and the data seed are unchanged.
+- PERSISTENT blobs still import, because E, the app tag and ê_mac are unchanged.
+- DEVICE blobs still import, because the Keystore seal survives an app update.
+
+The package seed changes only the code and the shape of the `.so`, never the format of anything the
+device stores.
+
+**Format rules.**
+- Every blob and state format carries a version.
+- A Hades release reads every format version it still supports.
+- A format change comes with an upgrade path (import the old version, export the new one) and a
+  fixture from the previous release that must still import.
+- Long-lived per-device state uses the `DEVICE` scope.
+- An uninstall deletes the state. After a reinstall the customer's backend provisions the device
+  again.
+
+**Outside Hades.** Authenticating the app to the customer's backend before it serves a bundle,
+`env_dom` or a key envelope (platform attestation, app-signature checks) is the customer's
+responsibility. The integration docs recommend it and say what each served item exposes.
+
+## 7. What the customer receives
+
+```
+hades-<version>-<package id prefix>.zip
+  hades-<version>.aar        Kotlin API + jni/<abi>/libhades.so (sealed, no customer root)
+  hades-keytool-<version>.jar
+  package.json               package ID, version, ABIs, features, request options,
+                             SHA-256 of each file, M_exp / D_exp,1..6 per ABI
+  docs/integration.md        app setup, backend setup (keytool, bundle and env_dom endpoints,
+                             Model A envelopes), package updates, errors, limits
+```
+
+`package.json` holds nothing beyond what the `.so` already gives an attacker who analyses it offline
+(`android.md` §5.4). Step 6.4 confirms this in review.
+
+## 8. Generation records
 
 The factory writes one record per generation, outside any repo:
 
 | Item | Stored | Protection |
 | --- | --- | --- |
-| Manifest: package ID, customer, timestamp, features, Hades version, generator commit, NDK, ABIs, SHA-256 of every delivered file | Yes | Integrity (append-only log) |
+| Manifest: package ID, customer, timestamp, features, options, Hades version, generator commit, NDK, ABIs, SHA-256 of every delivered file | Yes | Integrity (append-only log) |
 | Delivered package zip | Yes | Access-controlled archive |
 | Symbol map (`h_<hex>` → name) per package | Yes | Encrypted under a records key held outside the record store (KMS) |
-| Code seed | **No** (decision 2) | — |
-| Customer keys, data seed, bundles | **Never** received | — |
+| Code seed | **No** (decision 4) | — |
+| Customer keys, data seed, bundles, `env_dom` | **Never** received | — |
 
-Uses:
-- Re-delivering the same package.
-- Symbolicating a customer crash report.
-- **Tracing a leaked or cracked `.so` back to its customer and generation through its package ID.**
+Uses: re-delivering a package, symbolicating a crash report, and tracing a leaked `.so` to its
+customer and request through its package ID. The package ID is not secret.
 
-The package ID is not secret. The runtime can expose it as `Hades.packageId` for support tickets.
+## 9. What this weakens, stated openly
 
-## 6. What the customer receives
-
-```
-hades-<version>-<package id prefix>.zip
-  hades-<version>.aar        Kotlin API + jni/<abi>/libhades.so (sealed)
-  hades-keytool              closed binary (§4.3)
-  package.json               package ID, version, ABIs, features, SHA-256 of each file,
-                             M_exp/D_exp per ABI (binding input, §4.1)
-  docs/integration.md        setup, keytool, Model A backend envelope, errors, limits
-```
-
-`package.json` holds nothing beyond what the `.so` already gives an attacker who analyses it
-offline (`android.md` §5.4: M and D can be rebuilt from the file). That has to be confirmed in
-review.
-
-## 7. Oracles per sub-step
-
-| Step | Oracle | Negative control |
-| --- | --- | --- |
-| Factory build | Full emulator suite (`HadesApiTest`) passes on each of 3 generations with identical selections; constants and symbols differ pairwise | Pinned test-only seed → byte-identical `.so` (reproducibility check, CI only) |
-| Feature selection | Selected ops pass CAVP vectors; unselected ops throw `Unsupported`, and their symbols are absent (`nm` on the unstripped twin) | Build with all features vs one: KAT list and D differ |
-| Self-test root | KAT 7 over the self-test root == JVM `Root'(y)` (as `SelfCheckTest`) | Flip one self-test table byte → D differs |
-| Domain bundle | Demo decrypts a backend payload with package P + bundle(P) | Bundle(P') on P, one flipped `.so` byte, one flipped bundle byte: each fails silently (H check / AUTH), never throws on init |
-| Keytool | Bundle round-trip vs generator in-process | Modified AAR → keytool refuses; secret inside project → refuses |
-| No secret in the package | Scan the zip for the root key, data seed, E rows, ê_mac, code seed, `k_sc` in a non-sealed form | Plant one → scan fails |
-| Records | Manifest hashes == the delivered files | Altered zip → mismatch |
-
-## 8. What this weakens, stated openly
-
-- **Per-build diversification becomes per generation** (decision 3). The customer controls how often
-  it changes.
-- **The factory is a single high-value target.** It holds the generator and the records of every
-  customer. Its compromise doesn't leak customer keys, but it does undo symbol renaming for every
-  package (symbol maps). It is out of scope for the attack suite and stated in the threat model.
-- **The root moves from `.rodata` to an asset.** It is masked by the bundle KDF, which an attacker can
-  rebuild offline as today (`android.md` §5.4). Exposure equals Phase 3's; Phase 4 re-measures it on
-  the product shape.
+- **Diversification is per request, not per build** (decision 3). The customer controls how often it
+  changes.
+- **The factory is a single high-value target.** It holds the generator and every customer's
+  records. Its compromise leaks no customer key, but it undoes symbol renaming (symbol maps). It is
+  outside the attack suite and stated in the threat model.
+- **The root is rebuildable offline from the bundle** (§4). That is the same exposure as Phase 3.
+- **One root key is shared by every install of an app until Phase 7.** Whoever breaks the root of
+  one device can unwrap every Model A envelope of that app they have captured, from any device.
+- **The customer's backend holds the root key and the data seed**, and the keytool holds the root
+  key in the clear while it runs (§2). Their protection is the customer's.
 - **Closed source raises the reverse-engineering cost but proves nothing.** DCA, DFA and BGE run on
-  the binary. The attack reports stay the measure, delivered to customers and to an evaluation lab.
-
-## 9. Changes outside this plan (separate PRs)
-
-- `CLAUDE.md` and `design.md`: "open-source", "auditable", the §8 honesty posture (published to
-  customers instead of publicly) and Phase 6 (factory + keytool + package instead of Maven Central).
-- Repository visibility: making the GitHub repo private is the owner's action. Anything already
-  published under Apache 2.0 stays usable under it.
-- `PROGRESS.md`: the Phase 6 steps from §7, and the NDK open question closed by decision 1.
+  the binary. The attack reports stay the measure, delivered to customers.
 
 ## 10. Not covered
 
-- Format A (static lib + public C header with diversified names + post-link sealer).
-- Licensing: expiry, binding to `applicationId` or signing certificate. Any Java-side check is
-  hookable, so this needs its own threat analysis (with `bindToDevice`, Phase 5).
-- DUKPT (ANSI X9.24-3), ISO 9564 format 4 PIN block and secure PIN entry: Phase 7 (Payments), with
-  its own plan. Attestation and monitoring is a separate service, outside Hades (`design.md` §1).
+- Re-diversification at every customer build (a closed post-link step).
 - A factory web portal. The CLI comes first.
+- Licensing: expiry, binding to `applicationId` or to the signing certificate. A Java-side check is
+  hookable, so this needs its own threat analysis.
+- Format A: a static library plus a public C header with diversified names and a post-link sealer.
+- Per-device key exchange (ECDH): Phase 7, with its own plan.
+- AES DUKPT, ISO 9564 format 4 and secure PIN entry: Phase 8, with its own plan.
+- Platform attestation and monitoring: outside Hades (`design.md` §1).
 
 ## 11. For review
 
-1. Bundle mask over the whole root (520 KB of KDF output at init, a few ms) vs over HDSE only, with
-   the root authenticated some other way.
-2. Asset loading: native `AAssetManager` vs Kotlin passing the bytes to `init` (the bytes then sit on
-   the Kotlin heap, masked).
-3. Keep or drop the `.data` seal placeholder now that HDSE moved to the bundle.
-4. Keytool form: R8-obfuscated fat jar (needs a JDK) vs GraalVM native image.
-5. Phase placement: this plan as Phase 6, after Phase 5 (recommended: Phase 5 rewrites the seal and
-   adds external encodings, which change the bundle format), or before Phase 4 so the attacks
-   measure the product shape.
+1. **Bundle per package (recommended) or per device.** Per device means a fresh table seed per
+   device: every install gets different tables for the same key. It doesn't make the key harder to
+   recover (BGE and DCA target K), and it costs the backend one ~758 KB table generation per device.
+   Decide with step 6.9's keytool timing.
+
+## 12. Steps (one PR each)
+
+Each step closes with its correctness oracle green in CI and a negative control that proves the
+check can fail. Commits that touch the runtime or the generator carry a `Vectors:` trailer
+(`docs/git-conventions.md`).
+
+| # | Step | Oracle | Negative control | `vector-check` |
+| --- | --- | --- | --- | --- |
+| 6.1 | This plan | — | — | no |
+| 6.2 | Posture: `CLAUDE.md`, `design.md`, README describe a closed product; attack reports go to customers | — | — | no |
+| 6.3 | Runtime: the root from a bundle (§4); the generator emits bundles; the plugin and test paths use them | Whole runtime suite, sealed tests, C.1/AESAVS/differential/RFC 3394 + CAVP KW with the root loaded from a bundle; `HadesApiTest`, `DemoPayloadTest` | A bundle for another package, one flipped `.so` byte, one flipped root byte in the bundle → silent failure, no exception at init | yes |
+| 6.4 | Keytool | Keytool bundle and `env_dom` == the generator's for the same seeds; round-trip | Tampered `package.json` → refused; no secret on stdout or in logs (scan) | yes |
+| 6.5 | Factory: request → package + record | 3 generations with one selection each pass the emulator suite; constants and symbols differ pairwise; manifest == files | Pinned test-only seed → byte-identical `.so` (CI only); altered zip → manifest mismatch | yes |
+| 6.6 | Feature selection | Selected ops pass their CAVP vectors; unselected ops throw `Unsupported` and their symbols are absent (`nm` on the unstripped twin) | All features vs one: the KAT list and D differ | yes |
+| 6.7 | End to end + package update (Phase 6 definition of done) | The demo decrypts the backend payload with package P + bundle(P); after switching to P′, `env_dom` and P's PERSISTENT and DEVICE blobs import in P′ | Bundle(P) on P′ → silent failure; another app's blob → rejected | yes |
+| 6.8 | Request options (`antiInstrumentation`, `obfuscation`) | A package with each option off passes the suite | Each option reported with its control's attack number | yes |
+| 6.9 | Benchmarks | Root vs native AES latency; the masked core's worst mode (closes the `PROGRESS.md` gate question); the JNI global mutex; bundle init time; keytool time; sizes | — | no |
+| 6.10 | **Phase 6 close:** the attack suite on the product shape, `attack-report.md` v3 | BGE/DCA/DFA on the bundle-delivered root; offline bundle unmask; bundle swap between packages; code lifting | Each attack's control recovers in the same run | no |

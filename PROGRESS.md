@@ -16,9 +16,11 @@ countermeasure. `docs/attack-report.md` v2 has the before/after per layer and a 
   source-level obfuscation, the `TracerPid` debugger layer.
 - **Not measured:** Frida on the emulator (hosted-emulator infra, exit 143).
 
-**Next: Phase 6 — Product.** The first step is the Phase 6 plan: revise `docs/product.md` to the
-Phase 5 shape (its header lists what changed), open the `design.md` §8 DSL opt-outs, each with its
-own attack number (`harden.md` decision 9), and split the work into PRs below.
+**Phase 6 — Product: planned (6.1).** `docs/product.md` v2: a factory package per customer
+request; the app build uses no customer secret; `hades-keytool` runs on the customer backend; the
+root arrives at run time as a bundle bound to the package; package updates keep `env_dom`,
+PERSISTENT and DEVICE blobs. Per-device key delivery (ECDH) is a new Phase 7, before Payments
+(Phase 8). **Next: 6.2** (posture docs), then 6.3 (root from a bundle).
 
 **`harden.md` is never given to `wbc-attacker`.** Run the `attacks/local` container before every push.
 
@@ -32,16 +34,27 @@ own attack number (`harden.md` decision 9), and split the work into PRs below.
 | 3 — Android | ✅ done | Gradle plugin + per-build seed, AAR with JNI, self-check on load; demo app decrypts a backend payload |
 | 4 — Break | ✅ done | `attacks/` with BGE, DCA, DFA (+ E/seal, HDS1 forgery) vs phases 1–3; `docs/attack-report.md` gives the cost per layer |
 | 5 — Harden | ✅ done | External encodings, masking, anti-DFA, obfuscation, silent failure, `bindToDevice`; before/after metric each in `docs/attack-report.md` v2 (run 51321978242). Frida not measured (infra); null/decision-6 results recorded, not argued away |
-| 6 — Product | 🔄 next | Factory package + keytool bundle decrypts the demo payload; attacks re-run on the product shape (`docs/product.md`) |
-| 7 — Payments | ⬜ todo | AES DUKPT (X9.24-3) + ISO 9564 format 4 PIN block + secure PIN entry; vectors pass, backend decrypts the PIN block |
+| 6 — Product | 🔄 in progress | Factory package + keytool bundle decrypts the demo payload; a package switch keeps the domain and PERSISTENT/DEVICE blobs; attacks re-run on the product shape (`docs/product.md` v2) |
+| 7 — Per-device keys | ⬜ todo | Per-device key delivery (ECDH) into the protected domain; one device's envelope doesn't open on another; own plan, vectors and attack cost |
+| 8 — Payments | ⬜ todo | AES DUKPT (X9.24-3) + ISO 9564 format 4 PIN block + secure PIN entry; vectors pass, backend decrypts the PIN block |
 
 ## Next up (Phase 6)
 
 Each item is one PR. The steps of finished phases are in the git history and in each phase doc's
 oracle table (`key-domain.md` §10, `android.md` §10, `attacks.md` §7, `harden.md` §11).
 
-- [ ] Phase 6 plan: `docs/product.md` revised to the Phase 5 shape (provisioned domain, seal v2,
-  root v4, G from the table seed), the DSL opt-outs, and the step list
+Oracles and negative controls per step: `product.md` §12.
+
+- [x] 6.1 Phase 6 plan: `docs/product.md` v2, `design.md` roadmap (Phase 7 per-device keys, Phase 8 Payments)
+- [ ] 6.2 Posture docs: `CLAUDE.md`, `design.md`, README describe a closed product; reports go to customers
+- [ ] 6.3 Runtime: root from a bundle (`product.md` §4; seal v3, KAT 7 + root hash in D, no `.data` seal slot)
+- [ ] 6.4 `hades-keytool` (customer backend): keygen, bundle, domain, import
+- [ ] 6.5 `hades-factory`: request → package + record
+- [ ] 6.6 Feature selection (compile-time modules, `Unsupported`)
+- [ ] 6.7 End to end + package update (Phase 6 definition of done)
+- [ ] 6.8 Request options (`antiInstrumentation`, `obfuscation`) with their attack numbers
+- [ ] 6.9 Benchmarks (root vs native AES, masked-core worst mode, JNI mutex, bundle init, keytool time, sizes)
+- [ ] 6.10 Phase 6 close: attack suite on the product shape, `attack-report.md` v3
 
 ## Open questions
 
@@ -56,13 +69,14 @@ before/after and the honesty notes are in `docs/attack-report.md` v2 (§4 residu
 - **Frida (5.9):** before/after **not measured** — the hosted x86_64 emulator dies at boot (exit 143)
   under both `adb root` and `su`. Carries to Phase 6; the gate stays on nightly/dispatch.
 - **Masked-core latency (5.6):** `maes_bench` gates AES-128 encrypt only, at 5×. AES-256 encrypt read
-  3.91×–5.04×. Decide in Phase 6 benchmarks: gate the worst mode / lower D (D = 8 now), or accept it.
+  3.91×–5.04×. Decide in 6.9: gate the worst mode / lower D (D = 8 now), or accept it.
 - **E / domain, DEVICE (unchanged honest limits):** `env_dom` is public and identical per install; a
   debugger reads E after `provision`; E still opens PERSISTENT blobs; on the original device the
   Keystore is an oracle; no attestation, no real second device tested.
-- **Phase 6:** `product.md` §11 items (bundle mask scope, asset loading, seal placeholder, keytool
-  form). Benchmark the JNI global mutex. Decide whether `CLAUDE.md`, `design.md` and the README
-  still say "open-source" under the closed-package direction (`product.md` §9).
+- **One root key per app until Phase 7:** breaking one device's root opens every captured Model A
+  envelope of that app (`product.md` §9).
+- **Phase 6 review item:** root bundle per package (recommended) or per device — decide with the 6.9
+  keytool timing (`product.md` §11).
 
 ## Latest numbers
 

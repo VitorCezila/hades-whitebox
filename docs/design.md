@@ -32,7 +32,7 @@ measured attack cost. The name comes from the helm of Hades, which made its wear
 - FIPS 140-3 certification (reference products hold level 1; Hades only follows the same
   algorithms and self-check tests).
 - Algorithm parity with commercial products in v1: RSA, ECC, and DES are out of scope.
-- PCI certification. Phase 7 (Payments) builds to the shape of PCI MPoC's PIN requirements and
+- PCI certification. Phase 8 (Payments) builds to the shape of PCI MPoC's PIN requirements and
   measures them; it doesn't claim or pursue an evaluation.
 - Attestation and monitoring (the MPoC A&M back end). It is a separate service, not part of the
   white box; Hades only has to coexist with it.
@@ -64,7 +64,8 @@ against misuse.
 
 - Oracle attack (code lifting): the attacker copies the whole library and calls it as a black box.
   Hades mitigates with external encodings and `bindToDevice`, but does not prevent it.
-- Compromise of the build environment or the machine running `hades-keytool`.
+- Compromise of the build environment, of the in-house factory, or of the customer backend that runs
+  `hades-keytool` and holds the root key and the data seed (`product.md` §2, §9).
 - Physical side-channel attacks (power, electromagnetic).
 
 **Honesty posture:** every version publishes what the attack suite managed to break and how long
@@ -108,23 +109,28 @@ the root being unbreakable.
 
 ## 4. Architecture
 
-Hades splits into a generator that runs at build time and a native runtime that runs on the
-device, linked by the Kotlin API through JNI.
+Hades splits into a factory that builds a diversified package per customer request, a keytool that
+runs on the customer's backend, and a native runtime that runs on the device, linked by the Kotlin
+API through JNI. This is the product shape of Phase 6 (`docs/product.md`). Until it is built, the
+Gradle plugin compiles the runtime per app build, and it stays as the internal path for `demo/`,
+`hades-test/` and CI.
 
 ```mermaid
 flowchart TB
-  subgraph build["Build-time — dev machine"]
-    plugin["Gradle plugin (generator)<br/>seed per build → tables, encodings, C runtime"]
-    keytool["hades-keytool<br/>encodes known keys (Model B)"]
+  subgraph vendor["Vendor — in-house factory"]
+    factory["hades-factory (generator)<br/>code seed per request → constants, symbols, sealed .so"]
+  end
+  subgraph customer["Customer backend"]
+    keytool["hades-keytool<br/>root key + data seed → root bundle, env_dom, Model B blobs"]
+    backend["Key service<br/>Model A envelopes — AES-KW"]
   end
   subgraph runtime["Runtime — device"]
     app["App (Kotlin)"] --> api["Hades API<br/>KeyHandle"]
     api --> jni["JNI"]
     jni --> so["Native runtime (.so)<br/>white-box root · protected domain"]
   end
-  backend["Backend (network)<br/>wrapped key — AES-KW"]
-  plugin -->|"AAR: .so + Kotlin API"| api
-  keytool -->|"blobs in assets/"| so
+  factory -->|"AAR: .so + Kotlin API (no customer secret)"| api
+  keytool -->|"root bundle, env_dom (run time)"| so
   backend -->|"Model A"| so
 ```
 
@@ -156,11 +162,16 @@ once as a domain envelope wrapped under the root key, and the app keeps that env
 it to `provision` on every start. Until an engine is provisioned, every other operation is a usage
 error. The envelope format and its limits are in `docs/harden.md` §3.
 
+**Product shape (Phase 6).** The root itself also arrives at run time. The customer's backend
+serves a root bundle built by `hades-keytool` for the app's package and ABI, and the app passes it to
+`init` before `provision` (`docs/product.md` §4, §6). After an app update to a new package, only the
+bundle changes. The domain envelope, PERSISTENT blobs and DEVICE blobs keep working.
+
 ### Model B — import of a pre-encoded key (keys known at build time)
 
-1. The developer runs `hades-keytool encode --seed <build> --key <file>` on their own machine; the
-   key never goes to third parties (on-premise flow).
-2. The encoded blob goes into `assets/` or the code.
+1. The customer's backend runs `hades-keytool import` with the app's data seed. The key never goes
+   to the vendor, and it is never on a developer machine (`docs/product.md` §5).
+2. The encoded blob goes into `assets/` or is served at run time.
 3. The app calls `hades.import(blob)`, which only validates and loads; there is no decoding.
 
 ### Model C — on-device generation
@@ -211,6 +222,7 @@ clear.
 
 ```kotlin
 val hades = Hades.init(context)                  // HMAC of the .so + KATs; failure disables all calls
+                                                 // Phase 6: Hades.init(context, rootBundle) (product.md §4)
 hades.provision(domainEnvelope)                  // Phase 5: domain from the backend, root-wrapped
 hades.bindToDevice()                             // Phase 5: DEVICE scope, device secret under the Android Keystore
 
@@ -247,7 +259,7 @@ session.close()                                  // zeroizes the native memory
 Prefix `HDS_`, used by the JNI layer and testable on host:
 
 ```c
-HDS_Result HDS_Engine_Init(HDS_Engine** engine);
+HDS_Result HDS_Engine_Init(HDS_Engine** engine);       /* Phase 6: takes the root bundle (product.md §4) */
 HDS_Result HDS_Engine_Provision(HDS_Engine*, const uint8_t* env, size_t len);   /* Phase 5 */
 HDS_Result HDS_Key_Unwrap(HDS_Engine*, const uint8_t* blob, size_t len, HDS_KeyRef* out);
 HDS_Result HDS_Key_Import(HDS_Engine*, const uint8_t* blob, size_t len, HDS_KeyRef* out);
@@ -297,9 +309,10 @@ v1 covers the symmetric core; asymmetric algorithms come after v2.
 | HMAC-SHA-256 | MAC | v0.3 |
 | KDF SP 800-108 (CMAC, counter) | `derive` | v0.3 |
 | Hash_DRBG SHA-256 | `generate` | v0.3 |
-| AES DUKPT (ANSI X9.24-3-2017), AES-128/256 derivation | Per-transaction working keys | Phase 7 |
-| ISO 9564-1 format 4 PIN block | PIN encryption under a DUKPT key | Phase 7 |
-| ECDSA P-256 / ECDH | Signature, key agreement | Future |
+| ECDH (curve chosen in the Phase 7 plan) | Per-device key delivery | Phase 7 |
+| AES DUKPT (ANSI X9.24-3-2017), AES-128/256 derivation | Per-transaction working keys | Phase 8 |
+| ISO 9564-1 format 4 PIN block | PIN encryption under a DUKPT key | Phase 8 |
+| ECDSA P-256 | Signature | Future |
 | RSA PKCS#1 v1.5 / PSS | Signature | Out of roadmap |
 
 ---
@@ -328,9 +341,10 @@ produces incorrect results non-deterministically. The developer validates with k
 tests; in production, a tampered device simply cannot decrypt.
 
 **Secure by default.** Every protection above is on in the default configuration; turning one off
-is an explicit, visible opt-out in the Gradle DSL. Each published attack report states the exact
-configuration it measured. Only release builds of the runtime are ever published; a logging or
-debug variant of the `.so` is never distributed.
+is an explicit, visible opt-out: a factory request option, recorded in the package manifest
+(`docs/product.md` §3). Each attack report states the exact configuration it measured. Only release
+builds of the runtime are ever published; a logging or debug variant of the `.so` is never
+distributed.
 
 ---
 
@@ -389,12 +403,13 @@ before hardening on purpose, so that each countermeasure has a before/after numb
 | 3 — Android | Gradle plugin with DSL and per-build seed, AAR with JNI, self-check on load | Demo app decrypts a backend payload |
 | 4 — Break | `attacks/` suite with BGE, DCA, and DFA against phases 1 and 2 | Report with attack cost per layer |
 | 5 — Harden | External encodings, masking, anti-DFA, obfuscation, silent failure, `bindToDevice` | Each countermeasure with a before/after metric |
-| 6 — Product | In-house factory, sealed AAR, closed `hades-keytool`, generation records, threat model, benchmarks (`product.md`) | A factory package plus a keytool bundle decrypts the demo backend's payload; the attack suite re-run on the product shape |
-| 7 — Payments | AES DUKPT, ISO 9564 format 4 PIN block, secure PIN entry, over the protected domain | X9.24-3 and ISO 9564 vectors pass; the demo backend decrypts a PIN block with its BDK; attack cost on the DUKPT state reported |
+| 6 — Product | In-house factory, sealed AAR, closed `hades-keytool` on the customer backend, root delivered at run time, generation records, threat model, benchmarks (`product.md`) | A factory package plus a keytool bundle decrypts the demo backend's payload; after a switch to a new package, the domain and the PERSISTENT and DEVICE blobs still import; the attack suite re-run on the product shape |
+| 7 — Per-device keys | Per-device key delivery (ECDH) into the protected domain, so no single root key opens every install's envelopes | Its plan's vectors pass; the demo backend delivers a key to one device that another device's library can't open; attack cost reported |
+| 8 — Payments | AES DUKPT, ISO 9564 format 4 PIN block, secure PIN entry, over the protected domain | X9.24-3 and ISO 9564 vectors pass; the demo backend decrypts a PIN block with its BDK; attack cost on the DUKPT state reported |
 
-Phase 6 follows `product.md` (decided 2026-12-09): the customer gets binaries and integration docs,
-never the source. Phase 7 gets its own plan before any code. Attestation and monitoring stay outside
-Hades (§1, non-goals).
+Phase 6 follows `product.md` (v1 decided 2026-12-09, v2 2026-12-23): the customer gets binaries and
+integration docs, never the source, and the app build uses no customer secret. Phases 7 and 8 each
+get their own plan before any code. Attestation and monitoring stay outside Hades (§1, non-goals).
 
 ---
 
@@ -418,7 +433,11 @@ Hades (§1, non-goals).
   updates. Accepted cost: whoever lifts the encoding from one version decodes that app's blobs in
   every version (not another app's). The alternatives (an upgrade path carrying old decoders;
   re-provisioning after each update) were rejected. See `docs/key-domain.md` §1.
-- **APK size.** Hundreds of KB per static key; set a limit on embedded keys.
+- **One root key per app until Phase 7.** Every install shares the Model A root key, so breaking the
+  root on one device opens every captured envelope of that app. Phase 7 (per-device key delivery)
+  exists to close this before Phase 8 puts payment keys behind it (`docs/product.md` §9).
+- **APK size.** Hundreds of KB per static key; set a limit on embedded keys. In the product shape the
+  root is a run-time download (~758 KB per ABI), not an APK asset.
 - **Obfuscation maintenance — resolved (2026-12-18): no compiler fork.** The generator emits
   obfuscated C per code seed for the critical routines, built with the stock NDK
   (`docs/harden.md` §8). Generic whole-binary transforms are given up in exchange.
@@ -442,7 +461,8 @@ Hades (§1, non-goals).
   its metric. Never given to the `wbc-attacker` agent.
 - `docs/attack-report.md` — the measured cost of each attack per layer (v2 = the Phase 5 close).
 - `docs/table-format.md` — the root table blob (HDSR v4) and the domain file (HDSE v2).
-- `docs/product.md` — the Phase 6 delivery plan (factory, sealed AAR, closed keytool).
+- `docs/product.md` — the Phase 6 delivery plan v2 (factory, sealed AAR, keytool on the customer
+  backend, root bundle at run time, the Phase 6 steps).
 - Side-Channel Marvels (https://github.com/SideChannelMarvels) and the CHES WhibOx challenges
   (https://whibox.io/contests/).
 - NIST CMVP non-proprietary security policies (https://csrc.nist.gov/projects/cryptographic-module-validation-program)

@@ -154,8 +154,8 @@ unwrap    → Ê( H_dom ‖ Ê⁻¹(HDSE) ) = Ê(H_dom) ‖ HDSE      (root v3 o
   - Whoever recovers the root key K gets E, by comparing the tables' R-half outputs with
     `InvCipher_K`. **E now rests on the root and on running the app, not on the file.**
   - Model B blobs built into the APK can be imported only after provisioning.
-  - Product shape: `product.md` §4.1's domain bundle carries HDSE today. Phase 6 adapts it to this
-    section (§12).
+  - Product shape: `product.md` v1 §4.1's domain bundle carried HDSE. v2 §4 adapts it to this
+    section: the root, not the domain, is delivered as a bundle (§12).
 
 ## 4. `bindToDevice`: the `DEVICE` scope (5.5)
 
@@ -566,8 +566,9 @@ decision 5. Commits carry `Vectors:` and `Attack: <attack> - <after> (before: <b
 - Boolean masking above first order. It's added only if 5.6's numbers show the shuffled first-order
   core falls cheaply.
 - ARM-native tracing beyond the x86_64 emulator.
-- The product shape: Phase 6 adapts `product.md` §4.1's domain bundle to §3 and re-runs the suite.
-- Gradle DSL opt-outs (decision 9).
+- The product shape: Phase 6 adapts §3 to a root delivered at run time (`product.md` v2 §4) and
+  re-runs the suite.
+- Opt-outs (decision 9): Phase 6 offers them as factory request options (`product.md` v2 §3).
 - Replacing the Chow root with a different construction (`design.md` §3). G and anti-DFA are
   layers on top of it.
 
