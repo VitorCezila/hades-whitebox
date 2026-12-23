@@ -625,7 +625,7 @@ add_test(NAME sha_test COMMAND sha_test ${_ref_dir}/vectors ${_kdf_fixtures})
 add_test(NAME sha_detects_perturbed_reference COMMAND sha_test ${_ref_dir}/vectors ${_kdf_fixtures} --perturb-ref)
 set_tests_properties(sha_detects_perturbed_reference PROPERTIES
   PASS_REGULAR_EXPRESSION
-  "differential SHA-256 case 0 \\(len [0-9]+\\): first diverging byte: index 0.*differential HMAC case 0 .*: first diverging byte: index 0.*differential KDF case 0 .*: first diverging byte: index 0.*differential raw KDF case 0 .*: first diverging byte: index 0"
+  "differential SHA-256 case 0 \\(len [0-9]+\\): first diverging byte: index 0.*differential HMAC case 0 .*: first diverging byte: index 0.*differential KDF case 0 .*: first diverging byte: index 0.*differential raw KDF case 0 .*: first diverging byte: index 0.*KDF-XOR differs from buf \\^ KDF at len 1.*KDF-XOR differs from buf \\^ KDF at len 758480"
   FAIL_REGULAR_EXPRESSION "AddressSanitizer|UndefinedBehaviorSanitizer|runtime error:|FATAL")
 
 # Negative control: a build-dir copy of KDFCTR_gen.rsp with the RLEN=32 COUNT=0 KO flipped
