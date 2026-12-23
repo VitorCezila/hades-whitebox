@@ -77,6 +77,11 @@ int hds_maes_init(hds_maes_ctx *ctx, const hds_domain *dom, const uint8_t *e, si
 int hds_maes_init_rr(hds_maes_ctx *ctx, const hds_domain *dom, const uint8_t *h, const uint8_t *rho,
                      size_t key_len);
 
+/* The common body of both (rho == NULL: hds_maes_init). Also where the anti-instrumentation word
+ * contaminates the key (docs/harden.md §9); a guarded routine (hds_ai.h). */
+int hds_maes_init_common(hds_maes_ctx *ctx, const hds_domain *dom, const uint8_t *e, const uint8_t *rho,
+                         size_t key_len);
+
 /* FIPS-197 Cipher / InvCipher on one block given as shares; output as shares. Any buffers may
  * alias. Returns 0, or -1 on an uninitialized ctx or RNG failure (outputs zeroed). */
 int hds_maes_encrypt(hds_maes_ctx *ctx, const uint8_t in0[16], const uint8_t in1[16],

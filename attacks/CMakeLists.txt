@@ -142,6 +142,33 @@ if(EXISTS ${_lib}/libhades_sealed_nodfa.so)
     FIXTURES_REQUIRED harness_script PASS_REGULAR_EXPRESSION "HARNESS OK" FAIL_REGULAR_EXPRESSION "HARNESS FAILED")
 endif()
 
+# 5.9 debugger gate (docs/harden.md §9, §11 row 5.9): the whole harness script with the driver as a
+# gdb inferior, a real ptrace tracer. "Before": libhades_sealed_noai.so (the anti-instrumentation
+# response off) must still conform to harness.expect under the debugger, so the debugger itself
+# breaks nothing and the control falls (decision 6). "After": the shipped library under the same
+# debugger, checked SILENT (no unwrap succeeds; a refused provision is the ordinary INVALID_BLOB of
+# the contaminated root, so the driver goes on unprovisioned). The shipped library without a
+# debugger is driver_shipped above.
+find_program(HADES_GDB gdb)
+if(EXISTS ${_lib}/libhades_sealed_noai.so)
+  add_test(NAME debugger_control_noai COMMAND ${_run} -DLIB=${_lib}/libhades_sealed_noai.so -DGDB=${HADES_GDB}
+           -DOUT=${CMAKE_CURRENT_BINARY_DIR}/out_gdb_noai.txt -DMODE=check -P ${CMAKE_CURRENT_SOURCE_DIR}/common/run_driver.cmake)
+  set_tests_properties(debugger_control_noai PROPERTIES
+    FIXTURES_REQUIRED harness_script PASS_REGULAR_EXPRESSION "HARNESS OK" FAIL_REGULAR_EXPRESSION "HARNESS FAILED")
+  # Without a debugger the control computes the same function as the target.
+  add_test(NAME driver_control_noai COMMAND ${_run} -DLIB=${_lib}/libhades_sealed_noai.so
+           -DOUT=${CMAKE_CURRENT_BINARY_DIR}/out_noai.txt -DMODE=check -P ${CMAKE_CURRENT_SOURCE_DIR}/common/run_driver.cmake)
+  set_tests_properties(driver_control_noai PROPERTIES
+    FIXTURES_REQUIRED harness_script PASS_REGULAR_EXPRESSION "HARNESS OK" FAIL_REGULAR_EXPRESSION "HARNESS FAILED")
+else()
+  add_test(NAME debugger_control_noai COMMAND ${CMAKE_COMMAND} -E echo "HARNESS FAILED: libhades_sealed_noai.so not built")
+  set_tests_properties(debugger_control_noai PROPERTIES FAIL_REGULAR_EXPRESSION "HARNESS FAILED")
+endif()
+add_test(NAME debugger_shipped COMMAND ${_run} -DLIB=${_lib}/libhades_sealed.so -DGDB=${HADES_GDB} -DCONTINUE=ON
+         -DOUT=${CMAKE_CURRENT_BINARY_DIR}/out_gdb_shipped.txt -DMODE=check-silent -P ${CMAKE_CURRENT_SOURCE_DIR}/common/run_driver.cmake)
+set_tests_properties(debugger_shipped PROPERTIES
+  FIXTURES_REQUIRED harness_script PASS_REGULAR_EXPRESSION "SILENT OK" FAIL_REGULAR_EXPRESSION "SILENT FAILED|HARNESS FAILED")
+
 # 4.5 envelope oracle: the shipped library really holds k_A1 behind the traced handle. Unwrap the
 # k_A1 envelope, encrypt a known PT (verified by the reference GCM under k_A1) and decrypt a
 # reference-made C||T. A "not recovered" on the masked DCA then means the mask held, not a dead handle.

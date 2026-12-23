@@ -21,6 +21,7 @@
 
 #include <string.h>
 
+#include "hds_ai.h"
 #include "hds_cmacm.h"
 #include "hds_domain.h"
 #include "hds_embedded.h"
@@ -248,7 +249,7 @@ static void compute_kats(uint8_t o[HDS_SELFCHECK_D_INPUT_LEN]) {
     wipe(p1, sizeof p1);
 }
 
-void hds_selfcheck_md(uint8_t md[HDS_SELFCHECK_MD_LEN]) {
+HDS_AI_GUARDED void hds_selfcheck_md(uint8_t md[HDS_SELFCHECK_MD_LEN]) {
     uint8_t outs[HDS_SELFCHECK_D_INPUT_LEN];
     compute_m(md);
     compute_kats(outs);

@@ -1,6 +1,6 @@
 # Harden — Phase 5 plan (external encodings, domain off the image, bindToDevice, countermeasures)
 
-_Status: plan for review. Last updated: 2026-12-22 (§8b: material-driven obfuscation refinement + harness-conformance control, as implemented in 5.8b)._
+_Status: plan for review. Last updated: 2026-12-22 (§9: anti-instrumentation as implemented in 5.9 — init snapshot, fail-closed debugger read, host debugger gate)._
 
 This is the specification for Phase 5 of the roadmap (`design.md` §10). Phase 5 is done when
 **each countermeasure has a before/after attack number**. Each sub-step listed in `PROGRESS.md`
@@ -449,6 +449,63 @@ outputs" was shorthand for.
 - **Honest limit:** a hook placed past the checks, or a patched check that is then re-sealed (4.6),
   still works. This raises cost; it doesn't decide anything.
 
+**As implemented (5.9; user decisions of 2026-12-22).** `runtime/src/hds_ai.c`:
+
+- **Debugger probe `t`.** `/proc/thread-self/status` (the calling thread, so a tracer attached to
+  one thread only is still seen) is read by inline `openat`/`read`/`close` syscalls on x86_64 and
+  aarch64 (libc on the other ABIs, as the RNG). `t = 0xFF` if `TracerPid` is non-zero **or** if the
+  file can't be opened, read or parsed: **fail-closed** (decided 2026-12-22), so blocking the read
+  (seccomp, a ptrace syscall rewrite) does not switch the check off. No `/proc` (the Windows dev box):
+  `t = 0`.
+- **Prologue probe `p`.** The guarded list L is the critical routines of §8b (`hds_domain_to_shares`,
+  `_rr`, `hds_domain_from_shares`, `hds_engine_encode_via_shares`, `hds_engine_hds1_verify`, the root
+  `hds_root_decrypt_block` that holds the §7 fold, `HDS_Engine_Provision` with the seal KDF call site,
+  `hds_selfcheck_md`) plus the masked-core key load (`hds_maes_init_common`, `hds_maes_init`, `_rr`),
+  `hds_kw_unwrap` and every public `HDS_*` operation: 22 routines in the sealed build, 19 in the host
+  explicit build. Each is `noinline` (the checked copy is the one that runs), and its address is
+  taken in code, not from a pointer table.
+- **The reference is an init snapshot, not a value fixed at the seal** (amended 2026-12-22). The first
+  `PB = 32` bytes of each routine in L are copied once per process at the first engine allocation.
+  A hook written before that changes the bytes M hashes at provision, so the seal already gives a
+  wrong E (`android.md` §5.3); a hook written after it is what `p` sees. The snapshot avoids a seal
+  format change and a sealer that would have to locate routines in a stripped ELF.
+- **Per operation.** `hds_ai_probe` runs at the entry of every public operation (Provision, Bind,
+  NewDeviceSecret, Unwrap, Wrap, UnwrapWith, Import, Export, Encrypt, Decrypt) and stores
+  `z = t | p` in a thread-local word: `p = mask(OR over L and b of (code[b] ⊕ snap[b]))`, with
+  `mask(d) = 0 − ((d + 0xFF) >> 8)` behind a value barrier.
+- **Response.**
+  - Masked core, in `hds_maes_init_common` (every masked key load: slots, HDS1 MAC, the KATs): with
+    g fresh, `s1 ← s1 ⊕ (z & g)`, so a detection loads the random wrong key `k ⊕ g`, a new one on
+    each call.
+  - Root, in the §7 fold: `µ ← µ | z`. The OR comes after the `nodfa` override, so that control
+    drops only the anti-DFA term.
+  - The result is GCM `AUTH` on decrypt, garbage on encrypt, `INVALID_BLOB` from KW and HDS1, and a
+    refused provision (the root unwrap of `env_dom` fails). Each is the ordinary code for bad input.
+    Nothing branches on z, nothing throws.
+- **Control.** `HADES_AI_CTL_OFF`: both probes run, then z is ignored at the fold points
+  (`hades_sealed_noai`, `hades_runtime_testhooks_noai`, the plugin's
+  `-Phades.testOnly.noAntiInstrumentation=true`, refused on release).
+- **Metric.** It's measured two ways, each before (noai) vs after (shipped):
+  - **a real debugger on the host** (CI `attacks`, blocking on every PR): the harness driver as a gdb
+    inferior (`debugger_control_noai` / `debugger_shipped`). This plus `ai_test` (the real ptrace
+    tracer) are the blocking PR oracles.
+  - **Frida on the emulator** (CI `android-frida`): a pinned frida-server hook on the masked-core key
+    load while 20 GCM decrypts run. It runs on the **nightly schedule and on manual dispatch, not on
+    pull requests** (user decision 2026-12-22): `adb root` restarts adbd and the reactivecircus
+    emulator-runner tears the step down before any measurement, a GitHub-hosted-emulator infra issue,
+    not the countermeasure. Same cadence as the large DCA acquisitions (decision 4); the Frida
+    before/after is filled from the first green dispatch run.
+  The Frida hook needs a write into the code and is caught by `p`. frida-server's own ptrace attach is
+  transient, so it is not what `t` sees; the gdb gate is.
+- **Stated limits, in addition to the one above.**
+  - Memory reads (`Memory.read*`, `/proc/pid/mem`) are not instrumentation of the code: E, the slots
+    and ρ are readable without any hook, and detection spoils only the computation after it.
+  - The following are not seen: hooks past the first 32 B or outside L, Frida Stalker (no code
+    write), hardware breakpoints without a tracer, kernel hooks, an overwritten snapshot or z, and
+    the JNI functions.
+  - A developer's native debugger (lldb attached to the app) garbles Hades operations. That is the
+    behaviour, not a bug.
+
 ## 10. Phase 5 close (5.10)
 
 - Re-run every Phase 4 attack (BGE, DCA, DFA on the root; DCA on the masked core; E rebuild and
@@ -474,7 +531,7 @@ decision 5. Commits carry `Vectors:` and `Attack: <attack> - <after> (before: <b
 | 5.7 | Anti-DFA redundancy (rounds 7–10, root v4) | All root vectors (C.1, §11 differential, KW) unchanged; v4 body = v3 body + P′; JVM evaluator P = P′ on every block; `root_fault_test` (faults in rounds 7–10 of either path and a patched table byte contaminate, KW → `INVALID_BLOB`) | Contamination off (`root_fault_test_nodfa`): the same fault gives a deterministic 4-byte DFA differential; v3 rejected by the v4 loader | Share of phoenixAES-exploitable faults injected into the live library, `hades_sealed_nodfa` → `hades_sealed` (Phase 4: 200/200 effective in the clear half) | yes |
 | 5.8a | Verify decoys (`n = 7`) | Whole runtime suite under code seeds s1..s3 (hds1 T9: 8 constant pairs, real present, shares fresh), sealed tests, plugin test | Decoys off (`hades_sealed_nodecoy`): forged as in 4.7 | HDS1 forgery candidates and queries per blob (before: 118 / 1 observation, run 50144852209) | yes |
 | 5.8b | Source-level obfuscation | Whole runtime suite under code seeds s1..s3, sealed tests, plugin test | `hades_sealed_noobf` (identity header) and the shipped library both conform to the one `harness.expect` (semantics preserved; raw diff precluded by random IVs) | Static time-to-locate the domain unmask (shipped vs `hades_sealed_noobf`) | yes |
-| 5.9 | Anti-instrumentation | `HadesApiTest` and `DemoPayloadTest` green on the emulator with no instrumentation | Detection off (test-only): the Frida hook reads its target and the op stays correct | Pinned `frida-server` hook (before: works; after: op output is garbage) | yes |
+| 5.9 | Anti-instrumentation | `HadesApiTest` and `DemoPayloadTest` green on the emulator with no instrumentation; whole runtime suite (incl. `ai_test`: corrupted snapshot per guarded routine, a real ptrace tracer) under code seeds s1..s3 | Detection off (test-only, `noai`): `ai_test_noai` stays correct under the same stimuli; the Frida hook reads its target and the op stays correct; the gdb-run driver conforms to `harness.expect` | Harness under gdb, blocking on PR (before: `noai` conforms; after: shipped checked silent); pinned `frida-server` hook on nightly/dispatch, ops correct out of 20 (before: `noai`; after: shipped) | yes |
 | 5.10 | **Phase 5 close:** re-run all attacks, `attack-report.md` v2 | — | Each attack's control recovers in the same run | Every Phase 4 row, before and after | no |
 
 ## 12. Not covered (explicit)

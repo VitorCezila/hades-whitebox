@@ -7,6 +7,7 @@
  * (or a file), one per line, so a tracer can wrap the whole process.
  *
  * usage: hades_driver <library.so> [--script FILE] [--test-rng zero] [--env-dom FILE]
+ *                     [--continue-unprovisioned]
  *
  *   --test-rng zero   ATTACK CONTROL ONLY: before init, install an all-zero RNG stream through
  *                     hds_test_set_rng. Only the never-shipped hooks library exports it; with any
@@ -14,6 +15,9 @@
  *   --env-dom FILE    the backend's domain envelope (docs/harden.md §3). The library is
  *                     unprovisioned until HDS_Engine_Provision runs over it; without this every
  *                     key operation returns NOT_PROVISIONED (which lets a script probe the gate).
+ *   --continue-unprovisioned  a refused provision is reported on stderr and the script still runs
+ *                     (every key operation then fails NOT_PROVISIONED). For the 5.9 debugger gate,
+ *                     where the refusal is the ordinary INVALID_BLOB of a contaminated root.
  *
  * Commands (hex is lower or upper case; "-" is an empty field):
  *   unwrap  <blob>                     Model A envelope       -> ok k<n> | err <CODE>
@@ -310,7 +314,7 @@ static uint8_t *read_all(const char *path, size_t *len) {
 int main(int argc, char **argv) {
     FILE *in = stdin;
     const char *lib = NULL, *script = NULL, *env_dom = NULL;
-    int zero = 0, i;
+    int zero = 0, keep_going = 0, i;
     char *line = NULL;
     size_t cap = 0;
     HDS_Engine *e = NULL;
@@ -323,6 +327,8 @@ int main(int argc, char **argv) {
         } else if (strcmp(argv[i], "--test-rng") == 0 && i + 1 < argc && strcmp(argv[i + 1], "zero") == 0) {
             zero = 1;
             i++;
+        } else if (strcmp(argv[i], "--continue-unprovisioned") == 0) {
+            keep_going = 1;
         } else if (lib == NULL && argv[i][0] != '-') {
             lib = argv[i];
         } else {
@@ -331,7 +337,8 @@ int main(int argc, char **argv) {
         }
     }
     if (lib == NULL) {
-        fprintf(stderr, "usage: hades_driver <library.so> [--script FILE] [--test-rng zero] [--env-dom FILE]\n");
+        fprintf(stderr, "usage: hades_driver <library.so> [--script FILE] [--test-rng zero] [--env-dom FILE] "
+                        "[--continue-unprovisioned]\n");
         return 2;
     }
     api.h = dlopen(lib, RTLD_NOW | RTLD_LOCAL);
@@ -376,8 +383,9 @@ int main(int argc, char **argv) {
         r = api.provision(e, env, n);
         free(env);
         if (r != HDS_OK) {
-            fprintf(stderr, "hades_driver: provision failed (%d)\n", (int)r);
-            return 2;
+            fprintf(stderr, "hades_driver: provision failed (%d)%s\n", (int)r,
+                    keep_going ? ", continuing unprovisioned" : "");
+            if (!keep_going) return 2;
         }
     }
     while (getline(&line, &cap, in) != -1) run(e, line);

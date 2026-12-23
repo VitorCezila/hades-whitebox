@@ -51,7 +51,7 @@ include_directories(${CMAKE_CURRENT_SOURCE_DIR}/obf)
 # --- The runtime itself. Never links the reference oracle. ---
 set(_runtime_sources src/hds_root.c src/hds_kw.c src/hds_rng.c src/hds_domain.c src/hds_maes.c
                      src/hds_gcm.c src/hds_kwm.c src/hds_cmacm.c src/hds_engine.c
-                     src/hds_sha256.c src/hds_session.c)
+                     src/hds_sha256.c src/hds_session.c src/hds_ai.c)
 # hds_session.c: the SESSION secret's mutex and pthread_atfork (docs/android.md §6).
 find_package(Threads REQUIRED)
 add_library(hades_runtime STATIC ${_runtime_sources})
@@ -80,6 +80,17 @@ target_compile_definitions(hades_runtime_testhooks_nodfa PUBLIC HADES_TEST_HOOKS
 target_link_libraries(hades_runtime_testhooks_nodfa PUBLIC Threads::Threads)
 if(WIN32)
   target_link_libraries(hades_runtime_testhooks_nodfa PUBLIC bcrypt)
+endif()
+
+# TEST-ONLY: the hooks twin with the anti-instrumentation response switched off (HADES_AI_CTL_OFF,
+# docs/harden.md §9, §11 row 5.9): both probes still run, the detection word is ignored at the fold
+# points. Only ai_test_noai links it: the negative control.
+add_library(hades_runtime_testhooks_noai STATIC ${_runtime_sources})
+target_include_directories(hades_runtime_testhooks_noai PUBLIC include)
+target_compile_definitions(hades_runtime_testhooks_noai PUBLIC HADES_TEST_HOOKS HADES_AI_CTL_OFF)
+target_link_libraries(hades_runtime_testhooks_noai PUBLIC Threads::Threads)
+if(WIN32)
+  target_link_libraries(hades_runtime_testhooks_noai PUBLIC bcrypt)
 endif()
 
 # --- Tests ---
@@ -148,6 +159,18 @@ add_executable(root_fault_test_nodfa test/root_fault_test.c test/maes_support.c 
 target_compile_definitions(root_fault_test_nodfa PRIVATE ROOT_FAULT_EXPECT_NODFA)
 target_link_libraries(root_fault_test_nodfa PRIVATE hades_runtime_testhooks_nodfa)
 add_test(NAME root_fault_test_nodfa COMMAND root_fault_test_nodfa ${HADES_TEST_BLOB_DIR})
+# Anti-instrumentation (docs/harden.md §9, §11 row 5.9): a clean process gives z = 0 and correct
+# GCM / KW / HDS1; a corrupted prologue snapshot and a real ptrace tracer each give silent,
+# non-deterministic garbage through the ordinary result codes, and correct output again once the
+# stimulus is gone. ai_test_noai is the negative control: the same stimuli, the response off, every
+# output correct.
+add_executable(ai_test test/ai_test.c test/maes_support.c test/test_support.c)
+target_link_libraries(ai_test PRIVATE hades_runtime_testhooks hades_test_aes_ref)
+add_test(NAME ai_test COMMAND ai_test ${HADES_TEST_BLOB_DIR})
+add_executable(ai_test_noai test/ai_test.c test/maes_support.c test/test_support.c)
+target_compile_definitions(ai_test_noai PRIVATE AI_EXPECT_NOAI)
+target_link_libraries(ai_test_noai PRIVATE hades_runtime_testhooks_noai hades_test_aes_ref)
+add_test(NAME ai_test_noai COMMAND ai_test_noai ${HADES_TEST_BLOB_DIR})
 # Root per-block latency (informative, docs/harden.md §7; never fails on a number).
 add_executable(root_bench test/root_bench.c test/test_support.c)
 target_link_libraries(root_bench PRIVATE hades_runtime)
@@ -891,6 +914,24 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
       COMMAND ${HADES_GENERATOR} seal ${_secret_args} --so $<TARGET_FILE:hades_sealed_nodecoy>
               --out $<TARGET_FILE:hades_sealed_nodecoy>
       COMMENT "Hades: sealing libhades_sealed_nodecoy.so (attack control, HDS1 verify decoys off)"
+      VERBATIM)
+
+    # hades_sealed_noai is hades_sealed with the anti-instrumentation response switched off
+    # (HADES_AI_CTL_OFF): the debugger and prologue probes still run, the detection word is ignored at
+    # the fold points, so a debugger or an inline hook leaves the operations correct. The "before" of
+    # 5.9 (docs/harden.md §9, §11 row 5.9). Same embedded data as the shipped library; never shipped.
+    add_library(hades_sealed_noai SHARED ${_runtime_sources} src/hds_selfcheck.c src/hds_engine_embedded.c ${_emb_c})
+    add_dependencies(hades_sealed_noai hades_embedded_data)
+    target_include_directories(hades_sealed_noai PRIVATE include)
+    target_compile_definitions(hades_sealed_noai PRIVATE HADES_EMBEDDED HADES_EXPORT_API HADES_AI_CTL_OFF)
+    set_target_properties(hades_sealed_noai PROPERTIES C_VISIBILITY_PRESET hidden POSITION_INDEPENDENT_CODE ON
+                                                       LIBRARY_OUTPUT_DIRECTORY ${_sealed_dir})
+    target_link_options(hades_sealed_noai PRIVATE -Wl,-z,text -s)
+    target_link_libraries(hades_sealed_noai PRIVATE Threads::Threads)
+    add_custom_command(TARGET hades_sealed_noai POST_BUILD
+      COMMAND ${HADES_GENERATOR} seal ${_secret_args} --so $<TARGET_FILE:hades_sealed_noai>
+              --out $<TARGET_FILE:hades_sealed_noai>
+      COMMENT "Hades: sealing libhades_sealed_noai.so (attack control, anti-instrumentation response off)"
       VERBATIM)
 
     # hades_sealed_noobf is hades_sealed WITHOUT the per-seed hds_obf_cf.h on its include path, so

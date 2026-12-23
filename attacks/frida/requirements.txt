@@ -1,0 +1,6 @@
+# Frida client for the 5.9 gate (docs/harden.md §11 row 5.9). Pinned with hashes; its version must
+# equal FRIDA_VERSION in attacks/tools/pins.env (the frida-server pushed to the emulator).
+#   python3 -m pip install --require-hashes -r attacks/frida/requirements.txt
+frida==17.32.1 \
+    --hash=sha256:618b0c5ddcba988900665f76b77fbb57eb6a980420e464061f7d25383792f8eb \
+    --hash=sha256:18f8bea358719f78624581cb1134da4f09dbd7aaf2b9cf951448a956af355bf4

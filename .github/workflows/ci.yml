@@ -305,6 +305,94 @@ jobs:
           if-no-files-found: ignore
 
   # -------------------------------------------------------------------------
+  # 5.9 anti-instrumentation, measured with Frida (docs/harden.md §9, §11 row 5.9). A pinned
+  # frida-server (attacks/frida/pins.env, SHA-256 checked) runs as root on the x86_64 emulator;
+  # attacks/frida/gate.py hooks the masked-core key load of :hades-test's plugin-built libhades.so
+  # while FridaProbeTest decrypts 20 platform-GCM ciphertexts. Before: the noai build
+  # (-Phades.testOnly.noAntiInstrumentation, response off) must stay 20/20 correct under the hook,
+  # or the job is red (the harness is broken, decision 6). After: the shipped build's correct/garbage
+  # split is recorded in build/frida/summary.txt.
+  #
+  # DISPATCH / NIGHTLY, NOT ON PULL REQUESTS (user decision 2026-12-22): `adb root` restarts adbd and
+  # the reactivecircus emulator-runner tears the step down (exit 143) before the measurement, a
+  # GitHub-hosted-emulator infra issue, not the countermeasure. The blocking PR oracles for 5.9 are
+  # the host debugger gate (job `attacks`: debugger_control_noai / debugger_shipped) and the runtime
+  # `ai_test` (real ptrace tracer); this gate runs on the nightly schedule and on manual dispatch,
+  # the same cadence as the large DCA acquisitions (docs/harden.md decision 4). The Frida before/after
+  # number is filled into docs/attack-report.md from the first green dispatch run.
+  # -------------------------------------------------------------------------
+  android-frida:
+    name: Anti-instrumentation (Frida on the emulator)
+    if: ${{ github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Set up JDK
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: ${{ env.JAVA_VERSION }}
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v6
+
+      - name: Set up Python (Frida client)
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+
+      - name: Frida client (pinned, hash-checked)
+        run: python3 -m pip install --require-hashes -r attacks/frida/requirements.txt
+
+      - name: Cache the NDK
+        uses: actions/cache@v6
+        with:
+          path: /usr/local/lib/android/sdk/ndk/28.2.13676358
+          key: ndk-${{ runner.os }}-${{ env.ANDROID_NDK }}
+
+      - name: Install SDK platform, NDK and CMake
+        run: bash .github/scripts/install-android-sdk.sh "$ANDROID_PLATFORM" "$ANDROID_NDK" "$ANDROID_CMAKE"
+
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      - name: Frida gate - noai control vs shipped (x86_64 emulator, API 34)
+        # reactivecircus/android-emulator-runner v2.38.0, pinned by commit.
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
+        env:
+          ANDROID_NDK_HOME: /usr/local/lib/android/sdk/ndk/28.2.13676358
+        with:
+          api-level: 34
+          arch: x86_64
+          target: default
+          disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim
+          script: bash .github/scripts/frida-probe.sh
+
+      - name: Frida summary
+        if: always()
+        run: cat build/frida/summary.txt 2>/dev/null || echo "no summary (the gate failed before the shipped run)"
+
+      # The shipped (last-built) app APK carries the stripped, sealed libhades.so the attacker
+      # works from; the unstripped copy used to resolve the gate's offset is never uploaded.
+      - name: Upload Frida gate logs
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: android-frida-results
+          path: |
+            build/frida/*.log
+            build/frida/summary.txt
+            hades-test/build/outputs/apk/debug/*.apk
+          if-no-files-found: ignore
+
+  # -------------------------------------------------------------------------
   # Security oracle (Phase 4, docs/attacks.md §4). Builds the MEASURED configuration (Release, no
   # sanitizer, -fvisibility=hidden, -z text, stripped, sealed; EXAMPLE secrets only: FIPS-197 C.1
   # root key, example seeds) and the never-shipped controls, checks the harness against reference-
@@ -351,13 +439,22 @@ jobs:
       # (libhades_sealed_m52.so, the 5.6 "before"), the anti-DFA contamination off
       # (libhades_sealed_nodfa.so, the 5.7 "before"), the HDS1 verify decoys off
       # (libhades_sealed_nodecoy.so, the 5.8a "before"), the source-level obfuscation off
-      # (libhades_sealed_noobf.so, the 5.8b "before": the straight-line, identity-header build).
+      # (libhades_sealed_noobf.so, the 5.8b "before": the straight-line, identity-header build), the
+      # anti-instrumentation response off (libhades_sealed_noai.so, the 5.9 "before").
+      # gdb is the real ptrace tracer of the 5.9 debugger gate (debugger_control_noai /
+      # debugger_shipped in the offline ctest below); a missing gdb fails the gate, never skips it.
+      - name: Debugger for the 5.9 gate
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends gdb
+          gdb --version | head -1
+
       - name: Release sealed library + attack controls (example secrets)
         run: |
           cmake -S runtime -B build/runtime-rel -DCMAKE_BUILD_TYPE=Release -DHADES_ATTACK_CONTROLS=ON \
             -DHADES_TEST_BLOB_DIR="$PWD/generator/build/test-blobs" \
             -DHADES_GENERATOR="$PWD/generator/build/install/generator/bin/generator"
-          cmake --build build/runtime-rel --target hades_sealed hades_sealed_th hades_sealed_stagea hades_sealed_m52 hades_sealed_m52_th hades_sealed_nodfa hades_sealed_nodecoy hades_sealed_noobf
+          cmake --build build/runtime-rel --target hades_sealed hades_sealed_th hades_sealed_stagea hades_sealed_m52 hades_sealed_m52_th hades_sealed_nodfa hades_sealed_nodecoy hades_sealed_noobf hades_sealed_noai
           ls -l build/runtime-rel/sealed/*.so
 
       # 5.6 latency (docs/harden.md section 6 "Fixing D"): the masked core per block, 5.2 core vs the

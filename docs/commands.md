@@ -62,6 +62,9 @@ ctest --test-dir build/reference --output-on-failure
 # relabelled scope, gates, engine-struct leak scan; device_detects_wrong_dsec / _skipped_pad controls);
 # runtime SHA-256 / HMAC / SP 800-108 KDF for the self-check (sha_test: the same vector runners as
 # sha_kat, 18,000-case differential vs reference, the generator's kdf/ fixtures = seal contract);
+# anti-instrumentation (ai_test, harden.md §9: clean z = 0; each guarded routine's corrupted prologue
+# snapshot and, on Linux, a real forked ptrace tracer -> silent non-deterministic garbage through the
+# ordinary codes, correct again after; ai_test_noai = the same stimuli with the response off, all correct);
 # negative controls in all.
 # exportTestBlobs writes ~380 MB of example-key blobs under generator/build/ (gitignored), plus
 # domain/d{1,2,3}.hdse (HDSE v2: E, HDS1 app tag, ê_mac; d1_v1.hdse is the rejected v1 control),
@@ -110,6 +113,12 @@ ctest --test-dir build/runtime --output-on-failure --verbose
 ./gradlew :hades-test:connectedDebugAndroidTest       # HadesApiTest on an emulator/device (x86_64 lib only)
 #   negative control: add -Phades.testOnly.perturbDecrypt=true -> the decrypt tests (6 since 5.5) must fail
 #   (.github/scripts/android-it-control.sh checks the JUnit XML; CI job android-it, API 34 emulator)
+#   5.9 Frida gate (CI job android-frida; NIGHTLY + manual dispatch only, not on PRs: adb root vs the
+#   emulator-runner is infra-flaky, so the blocking 5.9 oracles are the gdb gate below + ai_test):
+#   gh workflow run ci.yml --ref <branch>  (then the job runs bash .github/scripts/frida-probe.sh;
+#   booted x86_64 emulator, adb root, Python client from attacks/frida/requirements.txt)
+#   -> noai (-Phades.testOnly.noAntiInstrumentation=true) must stay correct under the hook; shipped split
+#      recorded in build/frida/summary.txt. FridaProbeTest is skipped unless -e fridaProbe true.
 
 # Demo + example backend (android.md §9, §10 row 3.8; closes Phase 3). :demo (debug only, exampleSecrets(),
 # arm64-v8a + x86_64) ships the envelope.bin / payload.bin that :demo:backend (JVM CLI, JDK AES-KW + AES/GCM,
@@ -123,18 +132,22 @@ ctest --test-dir build/runtime --output-on-failure --verbose
 # G-off root = the 5.3 "before", hooks lib with the zero-mask RNG, pre-seal image) are built only with
 # HADES_ATTACK_CONTROLS=ON. The 5.6 "before" is hades_sealed_m52 (the 5.2 masked core + libc getrandom; _m52_th adds the hooks for the zero-mask gate); the
 # 5.7 "before" is hades_sealed_nodfa (both root paths run, the anti-DFA contamination is off); the
+# 5.8a/5.8b "before" are hades_sealed_nodecoy / hades_sealed_noobf; the 5.9 "before" is hades_sealed_noai
+# (anti-instrumentation probes run, response off), gated under gdb (debugger_control_noai must conform,
+# debugger_shipped is checked silent; gdb is required, never skipped); the
 # LD_PRELOAD shim attacks/rng/zero_getrandom.c measures RNG neutralization (rng_preload_* tests).
 ./gradlew :generator:exportTestBlobs :generator:installDist
 cmake -S runtime -B build/runtime-rel -DCMAKE_BUILD_TYPE=Release -DHADES_ATTACK_CONTROLS=ON \
   -DHADES_TEST_BLOB_DIR=$PWD/generator/build/test-blobs -DHADES_GENERATOR=$PWD/generator/build/install/generator/bin/generator
-cmake --build build/runtime-rel --target hades_sealed hades_sealed_th hades_sealed_stagea hades_sealed_gid hades_sealed_m52 hades_sealed_m52_th hades_sealed_nodfa
+cmake --build build/runtime-rel --target hades_sealed hades_sealed_th hades_sealed_stagea hades_sealed_gid hades_sealed_m52 hades_sealed_m52_th hades_sealed_nodfa hades_sealed_nodecoy hades_sealed_noobf hades_sealed_noai
 cmake -S attacks -B build/attacks -DHADES_ATTACK_LIB_DIR=$PWD/build/runtime-rel/sealed \
   -DHADES_TEST_BLOB_DIR=$PWD/generator/build/test-blobs
 cmake --build build/attacks
 ctest --test-dir build/attacks --output-on-failure   # driver vs reference-made inputs, key check, report format
 #   dev machine without Linux (Docker, attacks/local/README.md): iterate here, let CI confirm:
-#   docker compose -f attacks/local/compose.yml run --rm attacks [offline|masked|ctest <args>|shell]
-#   driver: build/attacks/hades_driver <lib.so> [--script F] [--test-rng zero] [--env-dom F]   (commands: driver.c header;
+#   docker compose -f attacks/local/compose.yml run --rm attacks [offline|masked|runtime|ctest <args>|shell]
+#   (runtime = the Debug ASan/UBSan C runtime suite on Linux, incl. ai_test's real ptrace tracer)
+#   driver: build/attacks/hades_driver <lib.so> [--script F] [--test-rng zero] [--env-dom F] [--continue-unprovisioned]   (commands: driver.c header;
 #   incl. export persistent|session|device, device-bind, device-new; DEVICE harness: driver_device_shipped)
 #   key check: hds_keycheck root_c1 <hex>   report: python3 attacks/common/report.py --help
 #   tools (pinned, attacks/tools/pins.env): bash attacks/tools/fetch-tools.sh build/tools && bash attacks/tools/build-tools.sh build/tools

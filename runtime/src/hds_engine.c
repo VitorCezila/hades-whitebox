@@ -60,6 +60,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "hds_ai.h"
 #include "hds_cmacm.h"
 #include "hds_domain.h"
 #include "hds_engine_internal.h"
@@ -212,6 +213,7 @@ static HDS_Result acquire_slot(HDS_Engine *engine, HDS_KeyRef ref, uint32_t requ
 static HDS_Result engine_alloc(HDS_Engine **engine, const hds_root *root) {
     HDS_Engine *e;
     unsigned i;
+    hds_ai_arm(); /* the prologue snapshot, once per process (docs/harden.md §9) */
     e = (HDS_Engine *)calloc(1, sizeof *e);
     if (e == NULL) return HDS_ERR_INTERNAL;
     e->root = *root;
@@ -220,9 +222,6 @@ static HDS_Result engine_alloc(HDS_Engine **engine, const hds_root *root) {
     *engine = e;
     return HDS_OK;
 }
-
-/* ê = E(x) via fresh shares; defined below, forward-declared for the decoy provisioning. */
-static int encode_via_shares(const hds_domain *d, const uint8_t *x, size_t n, uint8_t *e);
 
 /* Encode the fixed decoy MAC keys through the just-set domain (docs/harden.md §8). Called from
  * every path that sets engine->dom. A per-decoy RNG failure leaves that ê zeroed (a zero decoy key
@@ -235,7 +234,7 @@ static void provision_decoys(HDS_Engine *engine) {
         for (k = 0; k < HDS_DOMAIN_MAC_KEY_LEN; k++) {
             raw[k] = (uint8_t)(hds_obf_decoy_a[i][k] ^ hds_obf_decoy_b[i][k]);
         }
-        if (encode_via_shares(&engine->dom, raw, HDS_DOMAIN_MAC_KEY_LEN, engine->dec_mac_e[i]) != 0) {
+        if (hds_engine_encode_via_shares(&engine->dom, raw, HDS_DOMAIN_MAC_KEY_LEN, engine->dec_mac_e[i]) != 0) {
             memset(engine->dec_mac_e[i], 0, HDS_DOMAIN_MAC_KEY_LEN);
         }
     }
@@ -289,7 +288,7 @@ HDS_Result hds_engine_set_provisioned(HDS_Engine *engine, const hds_domain *dom)
 /* ê = E(x) for n ≤ 32 clear bytes, via fresh shares (x ⊕ r, r); x itself is not copied. 0 or -1.
  * Flattened dispatcher (docs/harden.md §8b; states HDS_CF_ENC_*): S0 draws r (fail → S2), S1 masks
  * and encodes through the domain, S2 is the failure cleanup, S3 the success return. */
-static int encode_via_shares(const hds_domain *d, const uint8_t *x, size_t n, uint8_t *e) {
+HDS_AI_GUARDED int hds_engine_encode_via_shares(const hds_domain *d, const uint8_t *x, size_t n, uint8_t *e) {
     uint8_t r[HDS_DEVICE_SECRET_LEN], m[HDS_DEVICE_SECRET_LEN];
     size_t i;
     int cf_ret = 0;
@@ -360,8 +359,8 @@ static HDS_Result device_bind(HDS_Engine *engine, const uint8_t d_sec[HDS_DEVICE
     device_unbind(engine);
     ok = hds_kdf_hmac_sha256(d_sec, HDS_DEVICE_SECRET_LEN, DEV_LABEL_MAC, sizeof DEV_LABEL_MAC - 1u,
                              NULL, 0, k_dev, sizeof k_dev) == 0 &&
-         encode_via_shares(&engine->dom, k_dev, sizeof k_dev, engine->e_dev) == 0 &&
-         encode_via_shares(&engine->dom, d_sec, HDS_DEVICE_SECRET_LEN, engine->e_dsec) == 0;
+         hds_engine_encode_via_shares(&engine->dom, k_dev, sizeof k_dev, engine->e_dev) == 0 &&
+         hds_engine_encode_via_shares(&engine->dom, d_sec, HDS_DEVICE_SECRET_LEN, engine->e_dsec) == 0;
     wipe(k_dev, sizeof k_dev);
     if (!ok) {
         device_unbind(engine);
@@ -371,13 +370,15 @@ static HDS_Result device_bind(HDS_Engine *engine, const uint8_t d_sec[HDS_DEVICE
     return HDS_OK;
 }
 
-HDS_Result HDS_Engine_BindDevice(HDS_Engine *engine, const uint8_t *d_sec, size_t len) {
+HDS_AI_GUARDED HDS_Result HDS_Engine_BindDevice(HDS_Engine *engine, const uint8_t *d_sec, size_t len) {
+    hds_ai_probe(); /* docs/harden.md §9: z for this operation */
     if (engine == NULL || d_sec == NULL || len != HDS_DEVICE_SECRET_LEN) return HDS_ERR_ARG;
     if (!engine->provisioned) return HDS_ERR_NOT_PROVISIONED;
     return device_bind(engine, d_sec);
 }
 
-HDS_Result HDS_Engine_NewDeviceSecret(HDS_Engine *engine, uint8_t *out, size_t len) {
+HDS_AI_GUARDED HDS_Result HDS_Engine_NewDeviceSecret(HDS_Engine *engine, uint8_t *out, size_t len) {
+    hds_ai_probe(); /* docs/harden.md §9: z for this operation */
     uint8_t d_sec[HDS_DEVICE_SECRET_LEN];
     HDS_Result res = HDS_ERR_INTERNAL;
     if (engine == NULL || out == NULL || len != HDS_DEVICE_SECRET_LEN) return HDS_ERR_ARG;
@@ -450,7 +451,8 @@ void HDS_Engine_Free(HDS_Engine *engine) {
     free(engine);
 }
 
-HDS_Result HDS_Key_Unwrap(HDS_Engine *engine, const uint8_t *blob, size_t len, HDS_KeyRef *out) {
+HDS_AI_GUARDED HDS_Result HDS_Key_Unwrap(HDS_Engine *engine, const uint8_t *blob, size_t len, HDS_KeyRef *out) {
+    hds_ai_probe(); /* docs/harden.md §9: z for this operation */
     uint8_t buf[ENVELOPE_256 - 8u]; /* Ê(H ‖ k) */
     uint8_t h[H_LEN];
     size_t key_len;
@@ -482,8 +484,9 @@ HDS_Result HDS_Key_Unwrap(HDS_Engine *engine, const uint8_t *blob, size_t len, H
 
 /* ---- Key-to-key: wrap / unwrap under a KEK handle (key-domain §9.1) -------------------------- */
 
-HDS_Result HDS_Key_Wrap(HDS_Engine *engine, HDS_KeyRef key, HDS_KeyRef kek, uint8_t *out,
+HDS_AI_GUARDED HDS_Result HDS_Key_Wrap(HDS_Engine *engine, HDS_KeyRef key, HDS_KeyRef kek, uint8_t *out,
                         size_t *out_len) {
+    hds_ai_probe(); /* docs/harden.md §9: z for this operation */
     const hds_slot *ks = NULL, *kk = NULL;
     hds_maes_ctx ctx;
     uint8_t h[H_LEN], r[H_LEN];
@@ -528,8 +531,9 @@ HDS_Result HDS_Key_Wrap(HDS_Engine *engine, HDS_KeyRef key, HDS_KeyRef kek, uint
     return res;
 }
 
-HDS_Result HDS_Key_UnwrapWith(HDS_Engine *engine, HDS_KeyRef kek, const uint8_t *blob, size_t len,
+HDS_AI_GUARDED HDS_Result HDS_Key_UnwrapWith(HDS_Engine *engine, HDS_KeyRef kek, const uint8_t *blob, size_t len,
                               HDS_KeyRef *out) {
+    hds_ai_probe(); /* docs/harden.md §9: z for this operation */
     const hds_slot *kk = NULL;
     hds_maes_ctx ctx;
     uint8_t p0[H_LEN + HDS_SLOT_MAX_KEY], p1[H_LEN + HDS_SLOT_MAX_KEY], h[H_LEN];
@@ -621,8 +625,8 @@ static void hds1_header(const uint8_t tag[HDS_DOMAIN_TAG_LEN], unsigned wire, co
  * indistinguishable constant pairs and cannot tell which is the real tag (attack 4.7). Only the real
  * pair (key index 0) decides. Returns 0 valid, 1 invalid, -1 on a cipher/RNG failure.
  */
-static int hds1_verify_decoyed(const HDS_Engine *engine, const uint8_t mac_e[HDS_DOMAIN_MAC_KEY_LEN],
-                               const uint8_t *msg, size_t len, const uint8_t *tag, size_t tlen) {
+HDS_AI_GUARDED int hds_engine_hds1_verify(const HDS_Engine *engine, const uint8_t mac_e[HDS_DOMAIN_MAC_KEY_LEN],
+                                          const uint8_t *msg, size_t len, const uint8_t *tag, size_t tlen) {
     enum { N = HDS_OBF_DECOYS + 1 };
     hds_maes_ctx ctx;
     uint8_t t0[N][16], t1[N][16];
@@ -708,7 +712,8 @@ static int hds1_verify_decoyed(const HDS_Engine *engine, const uint8_t mac_e[HDS
     return cf_ret;
 }
 
-HDS_Result HDS_Key_Import(HDS_Engine *engine, const uint8_t *blob, size_t len, HDS_KeyRef *out) {
+HDS_AI_GUARDED HDS_Result HDS_Key_Import(HDS_Engine *engine, const uint8_t *blob, size_t len, HDS_KeyRef *out) {
+    hds_ai_probe(); /* docs/harden.md §9: z for this operation */
     uint8_t h[H_LEN], tag[HDS_DOMAIN_TAG_LEN], mac_e[HDS_DOMAIN_MAC_KEY_LEN];
     uint8_t e[HDS_SLOT_MAX_KEY], pad[HDS_SLOT_MAX_KEY];
     size_t key_len, body_len, field_off;
@@ -750,7 +755,7 @@ HDS_Result HDS_Key_Import(HDS_Engine *engine, const uint8_t *blob, size_t len, H
     bad |= 1u ^ (byte_eq(scope, HDS1_SCOPE_WIRE_PERSISTENT) | byte_eq(scope, HDS1_SCOPE_WIRE_SESSION) |
                  byte_eq(scope, HDS1_SCOPE_WIRE_DEVICE));
     bad |= (unsigned)blob[15];
-    rc = hds1_verify_decoyed(engine, mac_e, blob, body_len, blob + body_len, HDS_CMAC_TAG_LEN);
+    rc = hds_engine_hds1_verify(engine, mac_e, blob, body_len, blob + body_len, HDS_CMAC_TAG_LEN);
     wipe(tag, sizeof tag);
     wipe(mac_e, sizeof mac_e);
     if (rc < 0) return HDS_ERR_INTERNAL;
@@ -779,8 +784,9 @@ HDS_Result HDS_Key_Import(HDS_Engine *engine, const uint8_t *blob, size_t len, H
     return res;
 }
 
-HDS_Result HDS_Key_Export(HDS_Engine *engine, HDS_KeyRef key, uint32_t scope, uint8_t *out,
+HDS_AI_GUARDED HDS_Result HDS_Key_Export(HDS_Engine *engine, HDS_KeyRef key, uint32_t scope, uint8_t *out,
                           size_t *out_len) {
+    hds_ai_probe(); /* docs/harden.md §9: z for this operation */
     const hds_slot *s = NULL;
     hds_maes_ctx ctx;
     uint8_t buf[HDS1_MAX_LEN], tag[HDS_DOMAIN_TAG_LEN], mac_e[HDS_DOMAIN_MAC_KEY_LEN];
@@ -954,14 +960,16 @@ static HDS_Result gcm_encrypt(HDS_Engine *engine, HDS_KeyRef ref, const HDS_Ciph
     return r;
 }
 
-HDS_Result HDS_Cipher_Encrypt(HDS_Engine *engine, HDS_KeyRef ref, HDS_CipherParams *params,
+HDS_AI_GUARDED HDS_Result HDS_Cipher_Encrypt(HDS_Engine *engine, HDS_KeyRef ref, HDS_CipherParams *params,
                               const uint8_t *in, size_t len, uint8_t *out, size_t *out_len) {
+    hds_ai_probe(); /* docs/harden.md §9: z for this operation */
     if (params == NULL) return HDS_ERR_ARG;
     return gcm_encrypt(engine, ref, params, NULL, params->iv, in, len, out, out_len);
 }
 
-HDS_Result HDS_Cipher_Decrypt(HDS_Engine *engine, HDS_KeyRef ref, const HDS_CipherParams *params,
+HDS_AI_GUARDED HDS_Result HDS_Cipher_Decrypt(HDS_Engine *engine, HDS_KeyRef ref, const HDS_CipherParams *params,
                               const uint8_t *in, size_t len, uint8_t *out, size_t *out_len) {
+    hds_ai_probe(); /* docs/harden.md §9: z for this operation */
     const hds_slot *s = NULL;
     hds_gcm_ctx g;
     uint8_t tag[HDS_GCM_TAG_LEN];
@@ -999,6 +1007,7 @@ HDS_Result HDS_Cipher_Decrypt(HDS_Engine *engine, HDS_KeyRef ref, const HDS_Ciph
 HDS_Result hds_test_cipher_encrypt_iv(HDS_Engine *engine, HDS_KeyRef ref,
                                       const HDS_CipherParams *params, const uint8_t *in, size_t len,
                                       uint8_t *out, size_t *out_len) {
+    hds_ai_probe(); /* as HDS_Cipher_Encrypt */
     if (params == NULL) return HDS_ERR_ARG;
     return gcm_encrypt(engine, ref, params, params->iv, NULL, in, len, out, out_len);
 }

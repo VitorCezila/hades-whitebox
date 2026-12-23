@@ -33,6 +33,7 @@ class HadesPlugin : Plugin<Project> {
         val testNoSymbolMap = project.providers.gradleProperty("hades.testOnly.noSymbolMap").map { it.toBoolean() }.orElse(false)
         val testUnstripped = project.providers.gradleProperty("hades.testOnly.unstrippedCopy").map { it.toBoolean() }.orElse(false)
         val testPerturb = project.providers.gradleProperty("hades.testOnly.perturbDecrypt").map { it.toBoolean() }.orElse(false)
+        val testNoAi = project.providers.gradleProperty("hades.testOnly.noAntiInstrumentation").map { it.toBoolean() }.orElse(false)
         val nativeSha = project.providers.provider { HadesBuildTask.nativeSourcesSha256() }
 
         components.onVariants { variant ->
@@ -56,6 +57,7 @@ class HadesPlugin : Plugin<Project> {
                 t.testNoSymbolMap.set(testNoSymbolMap)
                 t.testUnstrippedCopy.set(testUnstripped)
                 t.testPerturbDecrypt.set(testPerturb)
+                t.testNoAntiInstrumentation.set(testNoAi)
                 t.projectRootDir.set(project.rootProject.layout.projectDirectory)
                 t.ndkDir.set(components.sdkComponents.ndkDirectory)
                 t.sdkDir.set(components.sdkComponents.sdkDirectory)

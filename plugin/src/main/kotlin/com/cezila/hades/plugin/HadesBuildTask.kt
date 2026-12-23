@@ -65,6 +65,8 @@ abstract class HadesBuildTask : DefaultTask() {
     @get:Input abstract val testNoSymbolMap: Property<Boolean>
     @get:Input abstract val testUnstrippedCopy: Property<Boolean>
     @get:Input abstract val testPerturbDecrypt: Property<Boolean>
+    /** The 5.9 attack control: anti-instrumentation response off (docs/harden.md §9, §11 row 5.9). */
+    @get:Input abstract val testNoAntiInstrumentation: Property<Boolean>
 
     @get:Internal abstract val projectRootDir: DirectoryProperty
     @get:Internal abstract val ndkDir: DirectoryProperty
@@ -96,7 +98,8 @@ abstract class HadesBuildTask : DefaultTask() {
         if (release && example) {
             throw GradleException("Hades: exampleSecrets() is for the demo and tests only; a release variant must set rootKeyFile and dataSeedFile")
         }
-        if (release && (testNoSymbolMap.get() || testUnstrippedCopy.get() || testPerturbDecrypt.get())) {
+        if (release && (testNoSymbolMap.get() || testUnstrippedCopy.get() || testPerturbDecrypt.get() ||
+                testNoAntiInstrumentation.get())) {
             throw GradleException("Hades: hades.testOnly.* properties are refused on a release variant")
         }
         if (example && (rootKeyFile.isPresent || dataSeedFile.isPresent)) {
@@ -153,6 +156,7 @@ abstract class HadesBuildTask : DefaultTask() {
                     "-DHADES_GEN_DIR=${gen.invariantSeparatorsPath}",
                     "-DHADES_SYMBOL_MAP=${if (testNoSymbolMap.get()) "OFF" else "ON"}",
                     "-DHADES_TEST_PERTURB_DECRYPT=${if (testPerturbDecrypt.get()) "ON" else "OFF"}",
+                    "-DHADES_TEST_NO_ANTI_INSTRUMENTATION=${if (testNoAntiInstrumentation.get()) "ON" else "OFF"}",
                 )
                 run(tools.cmake, "--build", b.path)
                 val linked = File(b, "libhades.so")

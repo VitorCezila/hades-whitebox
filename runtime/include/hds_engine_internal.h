@@ -88,6 +88,14 @@ HDS_Result hds_engine_init_unprovisioned(HDS_Engine **engine, const hds_root *ro
  * the host explicit init is provisioned at creation). Returns HDS_OK or HDS_ERR_ARG. */
 HDS_Result hds_engine_set_provisioned(HDS_Engine *engine, const hds_domain *dom);
 
+/* ê = E(x) for n ≤ 32 clear bytes, via fresh shares; 0 or -1. Guarded routine (hds_ai.h). */
+int hds_engine_encode_via_shares(const hds_domain *d, const uint8_t *x, size_t n, uint8_t *e);
+
+/* HDS1 verify with decoys (docs/harden.md §8a): 0 valid, 1 invalid, -1 on a cipher/RNG failure.
+ * Guarded routine (hds_ai.h). */
+int hds_engine_hds1_verify(const HDS_Engine *engine, const uint8_t mac_e[HDS_DOMAIN_MAC_KEY_LEN],
+                           const uint8_t *msg, size_t len, const uint8_t *tag, size_t tlen);
+
 #ifdef HADES_TEST_HOOKS
 /* Copies the slot of a valid ref (ê, alg, usage, key_len). Returns HDS_OK or HDS_ERR_BAD_HANDLE. */
 HDS_Result hds_test_slot_peek(HDS_Engine *engine, HDS_KeyRef ref, hds_slot *out);

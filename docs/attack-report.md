@@ -4,8 +4,9 @@ _Status: Phase 4 complete. Steps 4.3 (BGE), 4.4 (DCA, DFA) on the root, 4.5 (DCA
 working-key core), 4.6 (E rebuild + re-seal, T3) and 4.7 (HDS1 forgery oracle, T4) measured.
 Phase 5 in progress: 5.3 (root external encoding G on the A half), 5.4 (domain off the image) and
 5.5 (`bindToDevice`, code lifting of an exported blob), 5.6 (masking), 5.7 (anti-DFA
-redundancy), 5.8a (HDS1 verify decoys) and 5.8b (source-level obfuscation — no measured
-locate-cost gain) measured in §5. Rewritten per release, not appended (`docs/attacks.md` §5)._
+redundancy), 5.8a (HDS1 verify decoys), 5.8b (source-level obfuscation — no measured locate-cost
+gain) and 5.9 (anti-instrumentation — host debugger layer bypassed, Frida measurement pending), all
+measured in §5. Rewritten per release, not appended (`docs/attacks.md` §5)._
 
 This report gives the measured cost of each attack on each layer of Hades. **It makes no security
 claim.** A recovered key is a measured break. A key that isn't recovered is a measured cost ("not
@@ -451,3 +452,55 @@ What this means, and the decision taken.
   substantial generator work with its own measure loop. Recorded as a null result; revisited, if at
   all, in 5.10 or a later obfuscation pass. The honest posture (`CLAUDE.md` §8) is to publish that
   this layer, as built, does not move the attacker's number.
+
+### 5.9 Anti-instrumentation (debugger + prologue-hook probes)
+
+5.9 computes a detection word `z` at the entry of every operation and, on detection, silently
+contaminates the masked-core key load and the root anti-DFA fold (garbage out, no error). `z`
+combines a **debugger** probe (`TracerPid` of `/proc/thread-self/status`, read by inline syscalls,
+fail-closed) and a **prologue** probe (an OR fold of the first 32 bytes of 22 guarded routines
+against a snapshot taken once at the first engine allocation). Measured two ways; `wbc-attacker`
+worked from the public header, the driver, the harness and the stripped `.so` only.
+
+**Host debugger (gdb), CI `attacks` gate + `wbc-attacker`.**
+
+| Attack | Before (`noai`, response off) | After (shipped) | Cost | Moved? | Run |
+| --- | --- | --- | --- | --- | --- |
+| Run the harness under a gdb tracer, no help | `HARNESS OK` 180/180 (the debugger alone breaks nothing) | provision refused, every op `NOT_PROVISIONED`, `SILENT OK` 0/51 unwraps | — | the response fires | CI `debugger_control_noai` / `debugger_shipped`, run 51173739526 |
+| Neutralise the probe, keep the lib correct under gdb | — | **`HARNESS OK` 180/180** restored | ~0.85 s/run, 131 `read(2)`-buffer rewrites; ~1 h to develop | **bypassed** | `attacks/antiinstr/untrace_tracerpid.py` (local container) |
+
+The bypass writes **no code**: a gdb `catch syscall read` rewrites the `TracerPid` digits in the
+just-filled stack buffer to `0`, so the fold reads "not traced" and the image self-check stays
+intact. The `TracerPid` string and the ~40-instruction probe are plaintext in `.rodata`, located in
+~15–20 min. **The debugger layer is defeated.**
+
+**Hooks, breakpoints and memory reads (`wbc-attacker`, host).**
+
+| Placement | Before (`noai`) | After (shipped) | Moved? |
+| --- | --- | --- | --- |
+| Software breakpoint / byte patch present at provision, anywhere in a non-writable segment | `HARNESS FAILED` | `HARNESS FAILED` | **no** — this is the older seal self-check (HMAC over the non-writable segments), equal on both builds, not a 5.9 gain |
+| Hardware breakpoint on a key-handling prologue (`HDS_Key_Unwrap`), TracerPid neutralised | — | **`HARNESS OK`**, fires 51×, reads engine/blob pointers | undetected |
+| Plain process memory read at that breakpoint | — | **`HARNESS OK`**, 96 B of the engine struct read | 5.9 has no effect |
+
+So the only instrumentation 5.9's prologue probe can catch that the older seal cannot is a **code
+write after provisioning** — an inline hook of the kind Frida installs. `wbc-attacker` did not place
+one (it used hardware breakpoints, which write no code, to sidestep); that case is the Android/Frida
+measurement below. Hardware breakpoints, watchpoints, single-step and memory reads are not detected
+(stated limits, `harden.md` §9), and key confidentiality under a memory read is governed by the
+masking / E-off-image layers (4.6, 5.4, 5.6), not by 5.9.
+
+**Frida on the emulator (CI `android-frida`, nightly/dispatch).** The gate hooks the masked-core key
+load through a pinned `frida-server` (an inline trampoline, written **after** provisioning) while the
+app decrypts; the `noai` control must stay correct, the shipped split is the "after". _Not yet
+obtained: runs 51173739526 and 51182960158 both died on emulator/adb bring-up — `adb root` restarts
+adbd and the reactivecircus emulator-runner tears the step down (exit 143) before any measurement, a
+GitHub-hosted-emulator infra issue, not the countermeasure. The job was moved to the nightly schedule
+and manual dispatch (off the PR path, user decision 2026-12-22); the before/after is filled here from
+the first green dispatch run. The blocking PR oracles for 5.9 are the host gdb gate (above) and
+`ai_test`'s real ptrace tracer._
+
+**Verdict so far.** The debugger (`TracerPid`) layer is **bypassed** at ~0.85 s with no code touched.
+The code-integrity detection that remains is the older seal self-check (not a 5.9 gain), blind to
+hardware breakpoints and memory reads. 5.9's one genuinely new catch — a post-provision inline hook
+via the prologue checksum — is pending the Frida run. As with 5.8b, a layer that did not move the
+attacker's number is recorded as such (`CLAUDE.md` §1, §8), not argued away.

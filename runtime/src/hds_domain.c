@@ -3,6 +3,7 @@
 
 #include <string.h>
 
+#include "hds_ai.h"
 #include "hds_obf_cf.h"
 #include "hds_rng.h"
 
@@ -78,7 +79,7 @@ void hds_domain_load_raw(hds_domain *d, const uint8_t body[HDS_DOMAIN_BODY_LEN])
 /* Flattened dispatcher (docs/harden.md §8b; states HDS_CF_DOM_*): S0 draws the second share,
  * S1 unmasks every byte, S2 is the RNG-failure cleanup, S3 the success return. Identity header →
  * straight line; per-seed header → the shuffled, barriered dispatcher of the shipped build. */
-int hds_domain_to_shares(const hds_domain *d, const uint8_t *e, size_t n, uint8_t *s0, uint8_t *s1) {
+HDS_AI_GUARDED int hds_domain_to_shares(const hds_domain *d, const uint8_t *e, size_t n, uint8_t *s0, uint8_t *s1) {
     size_t j;
     uint8_t cf_acc = 0;
     uint32_t st = HDS_CF_BARRIER(HDS_CF_DOM_S0);
@@ -117,7 +118,7 @@ int hds_domain_to_shares(const hds_domain *d, const uint8_t *e, size_t n, uint8_
 
 /* Flattened like hds_domain_to_shares (same HDS_CF_DOM_* states); the per-byte block additionally
  * folds ρ into the second share. */
-int hds_domain_to_shares_rr(const hds_domain *d, const uint8_t *h, const uint8_t *rho, size_t n,
+HDS_AI_GUARDED int hds_domain_to_shares_rr(const hds_domain *d, const uint8_t *h, const uint8_t *rho, size_t n,
                             uint8_t *s0, uint8_t *s1) {
     size_t j;
     uint8_t cf_acc = 0;
@@ -162,7 +163,7 @@ void hds_domain_rr(const hds_domain *d, const uint8_t *in, const uint8_t *rho, s
 }
 
 /* Flattened dispatcher (states HDS_CF_DFS_*): S0 recombines every byte, S1 returns. */
-void hds_domain_from_shares(const hds_domain *d, const uint8_t *s0, const uint8_t *s1, size_t n,
+HDS_AI_GUARDED void hds_domain_from_shares(const hds_domain *d, const uint8_t *s0, const uint8_t *s1, size_t n,
                             uint8_t *e) {
     size_t j;
     uint8_t cf_acc = 0;
