@@ -145,6 +145,12 @@ This implements `design.md` §6, "Diversified result codes" and "Diversified sym
     `INTERNAL`. Every table in `.rodata` that is read as an *index* is bounded where it is used
     (`SRC[j] & 15` in the root; the KAT output offsets are immediates). A tampered entry gives a
     wrong value, never an out-of-bounds access.
+- **Amended in step 6.3 (2026-12-23, `product.md` §4):** the root is no longer in the image. The
+  shipped init is `HDS_Engine_Init(HDS_Engine **engine, const uint8_t *bundle, size_t len)`: it
+  validates the bundle's public structure only (`table-format.md`, HDSB v1), unmasks the body into
+  a heap copy the engine owns (wiped and freed by `HDS_Engine_Free`) and binds the root unchecked.
+  `hds_emb_root`, `hds_emb_root_kat_in` and the `.data` seal slot are gone; `hds_emb_package_id`
+  (16 B, `.rodata`) is new. Kotlin: `Hades.init(context, bundle)`, `Hades.packageId`, `Hades.abi`.
 
 ## 5. Self-check on load and the seal
 
@@ -197,8 +203,20 @@ The KATs run in this order, each output appended in full:
   [Taglen = 128]` Count = 0. The outputs are 64 ‖ 32 ‖ 32 ‖ 24 ‖ 16 ‖ 32 ‖ 16 = 216 B, in table
   order: KAT 2 and 3 are Enc(pt) ‖ Dec(ct), and KAT 6 is C ‖ T. The JVM computes Root'(y) by the
   `key-domain.md` §4 formula with the JDK's AES, never through the tables (`SelfCheck.kt`).
+- **Amended in step 6.3 (2026-12-23, seal v3, `product.md` §4):** the digest is split. `D_16` =
+  SHA-256 of KATs 1–6 (200 B) keys the bundle mask at init. `D_full` = SHA-256(out_1..6 ‖
+  Root''(y) ‖ SHA-256(HDSR)) keys the seal at provision: KAT 7 runs over the **delivered** root on
+  the bundle's y (drawn from the table seed, `"hades/selftest-root/v1"`), and the delivered root's
+  hash enters D because M no longer covers it.
 
 ### 5.3 The seal
+
+**Superseded by seal v3 in step 6.3 (2026-12-23):** W travels in the root bundle, not in `.data`,
+and is the pure mask `KDF(M_exp ‖ D_full, "hades/seal/v3", ∅, 8·176)`; at provision
+`HDSE_used = unwrap(env_dom) ⊕ W ⊕ KDF(M ‖ D_full, "hades/seal/v3", ∅, 8·176)` (`product.md` §4,
+`table-format.md` HDSB v1). There is no marker and no `seal` command: `generator measure` computes
+`M_exp` without modifying the file, and `generator bundle` builds the bundle (`--test-dump-md`
+writes `M_exp ‖ D_16 ‖ D_full`). The text below is the Phase 3 design (seal v1), kept as history.
 
 ```
 W = HDSE ⊕ KDF(K_I = M_exp ‖ D_exp, label = "hades/seal/v1", context = ∅, L = 8·176)

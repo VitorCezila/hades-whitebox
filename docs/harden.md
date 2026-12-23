@@ -137,6 +137,10 @@ unwrap    → Ê( H_dom ‖ Ê⁻¹(HDSE) ) = Ê(H_dom) ‖ HDSE      (root v3 o
   On an untouched `.so` the two KDF terms cancel. A patched segment or a failing KAT gives a garbage
   HDSE, silently, as in Phase 3. W reveals nothing about HDSE. The `.data` slot keeps its size, so
   the sealer, the marker and the refusals of `android.md` §5.3 are unchanged except for the label.
+  **Superseded in step 6.3 by seal v3** (`product.md` §4, `table-format.md` HDSB v1): W moves
+  into the root bundle and is keyed by `M_exp ‖ D_full`, with D_full covering KAT 7 over the
+  delivered root and that root's hash; the `.data` slot, the marker and the sealer are gone.
+  The provisioning formula keeps its shape with the label `"hades/seal/v3"`.
 - **API.**
   - C: `HDS_Engine_Provision(HDS_Engine*, const uint8_t* env, size_t len)`.
   - Kotlin: `Hades.provision(envelope: ByteArray)`. The envelope is root-wrapped, so it carries no

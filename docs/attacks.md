@@ -157,6 +157,12 @@ it.
     re-seals: the patched-not-resealed copy is driven silent (`SILENT OK`), the re-sealed copy
     passes the harness (`HARNESS OK`). The negative control `domain_seal_negctl_unsealed` detects
     the pre-seal marker first and prints `COST COLLAPSED` without reconstruction or decode.
+    (Retired in step 6.3: seal v3 writes nothing into the library, so no pre-seal image exists.)
+- **Step 6.3 (2026-12-23), inputs only:** the root moved into the root bundle (`product.md` §4).
+  The driver loads `lib<t>.hdsb` (or `--bundle`); the table-carving attacks remove the bundle mask
+  with the build's `lib<t>.pkg` (`hades_tables.read_target`, **assisted unmask**, the same exposure
+  as the earlier root in `.rodata`); `dfa_live.py` faults bundle-body bytes. The real offline unmask
+  and the re-measured numbers are step 6.10.
 - **As built in 4.7** (2026-12-18, `attacks/hds1/`):
   - `forge.py` measures the HDS1 import-verify forgery oracle (T4). The verify's fold
     `(t0 ⊕ T_blob) ⊕ t1 = T ⊕ T_blob` is register-only, so TracerGrind's `[M]` channel (memory

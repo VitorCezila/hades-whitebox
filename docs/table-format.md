@@ -217,3 +217,61 @@ or §9.2 or to this layout bumps `version`.
 
 **v1** (152 B: header with `version = 1`, `body_len = 136`, then E only) is retired with step 2.8:
 the runtime rejects it, and the generator writes it only as a test control.
+
+---
+
+# Root bundle — HDSB v1
+
+_Status: implemented by `generator/` (`Bundle.kt`, `Measure.kt`, `SelfCheck.kt`) and `runtime/`
+(`hds_engine_embedded.c`, `hds_selfcheck.c`). Last updated: 2026-12-23 (step 6.3, seal v3). The
+formulas are `product.md` §4._
+
+Since step 6.3 the `.so` holds no root. The root reaches the app at run time as a **root bundle**,
+built per package and ABI (by `generator bundle` today, by `hades-keytool` from step 6.4) and passed
+to `HDS_Engine_Init(engine, bundle, len)`. It is a build output that holds the root tables (masked)
+and is never committed (`.gitignore`: `*.hdsb`).
+
+Header (28 bytes, little-endian, **public**: anyone can read it):
+
+| Offset | Size | Field | Value |
+| --- | --- | --- | --- |
+| 0 | 4 | magic | ASCII `HDSB` |
+| 4 | 1 | version | `1` |
+| 5 | 1 | ABI | `1` arm64-v8a, `2` armeabi-v7a, `3` x86_64, `4` x86, `0x7f` host (test only) |
+| 6 | 2 | reserved | `0` |
+| 8 | 16 | package ID | the package the bundle is masked for |
+| 24 | 4 | body_len | `758,480` |
+
+Then `body_len` bytes of masked body:
+
+```
+body          = HDSR v4 (the full root blob above, header included, 758,288 B) ‖ y (16 B) ‖ W (176 B)
+W_s           = W ⊕ KDF(K_I = M_exp ‖ D_16, label "hades/bundle-w/v1", context = package ID, L = 8·176)
+h_W           = SHA-256(W_s)                                               (the stored bytes)
+masked body   = ((HDSR ‖ y) ⊕ KDF(K_I = M_exp ‖ D_16, label "hades/bundle/v1",
+                                  context = package ID ‖ h_W (48 B), L = 8·758,304)) ‖ W_s
+D_16          = SHA-256(out_1 ‖ … ‖ out_6)                                  KATs 1–6, android.md §5.2 (200 B)
+D_full        = SHA-256(out_1 ‖ … ‖ out_6 ‖ Root''(y) ‖ SHA-256(HDSR))      (248 B of input)
+W             = KDF(K_I = M_exp ‖ D_full, label "hades/seal/v3", context ∅, L = 8·176)
+```
+
+The KDF is the counter-mode KDF of `android.md` §5 (SP 800-108r1 §4.1, HMAC-SHA-256, fixed input
+`label ‖ 0x00 ‖ context ‖ [L]_32`). `M_exp` is the measure of `android.md` §5.1 over the stripped
+`.so`. y is 16 bytes from `DRBG(table_seed, "hades/selftest-root/v1")`; `Root''(y)` is computed
+with the JDK's AES, never through the tables.
+
+**What a reader checks.** Only the public structure: total length `28 + body_len`, magic, version,
+reserved bytes and `body_len`. A mismatch is `HDS_ERR_INVALID_BLOB` at init (input validation).
+The runtime **ignores** the header's package ID and ABI: it unmasks with its own package ID
+(`.rodata`, under M), so a bundle for another package, or a flipped byte anywhere in the `.so` or
+the body, gives a garbage root, y or W, and init still returns `HDS_OK`; every key operation then
+fails like a bad input. The header's package ID is for the app (`Hades.bundlePackageId` against
+`Hades.packageId`) to tell it needs a new bundle: a usage check, not tamper detection.
+
+**Versioning.** A change to the header, the body layout, the mask or the W formula bumps `version`.
+A new HDSR version inside the body changes `body_len` and therefore also bumps it.
+
+**The measure file `lib<t>.pkg`** (internal builds, the precursor of `package.json`, step 6.5) is
+the text `package_id=<32 hex>`, `m_exp=<64 hex>`, `d_16=<64 hex>`, one per line, written by
+`generator measure` and read by `generator bundle`. None of it is secret beyond the `.so`: anyone
+with the file recomputes it (`android.md` §5.4).
