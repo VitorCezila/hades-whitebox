@@ -7,44 +7,31 @@
 
 ## Current focus
 
-**Phase 5 — Harden: step 5.10, re-run all attacks and close.**
-5.8b (source-level obfuscation) is done (PR #48): the five critical routines compile through a
-per-build flattened dispatcher (seed-shuffled, register-barriered state numbers, dead cases, split
-seal label) from the generator header `hds_obf_cf.h`, material-driven (crypto stays single-source;
-decided 2026-12-22). It is semantics-preserving (shipped and the `noobf` control conform to the one
-harness oracle). **But the measured security benefit is null:** `wbc-attacker` located the domain
-unmask in ~10–15 min in both builds — the crypto leaf's bit-density signature is untouched, the
-exported `HDS_*` entry points keep the call graph recoverable, and the dispatcher's per-build magic
-constants actually fingerprint the ~6 protected routines (making them enumerable). Recorded as a
-null result (`CLAUDE.md` §1/§8), not argued away; a deeper obfuscation (data-flow of the affine leaf
-+ defusing the fingerprint) is left to 5.10 or later (user decision 2026-12-22).
-5.9 (anti-instrumentation) is done (PR #49): a per-op detection word — a `TracerPid` probe (inline
-syscalls, fail-closed) and a prologue-checksum probe over 22 guarded routines snapshotted at init —
-silently contaminates the masked-core key load and the root anti-DFA fold on detection (no throw, no
-distinct code). Blocking oracles green: `ai_test` (a real forked ptrace tracer, Linux) and the host
-gdb gate (`attacks` job: shipped goes silent under gdb, `noai` conforms). **Measured security: the
-debugger (`TracerPid`) layer is bypassable** — `wbc-attacker` restored HARNESS OK 180/180 under gdb
-in ~0.85 s by rewriting the `read(2)` buffer, no code touched; hardware breakpoints and memory reads
-are undetected; software-breakpoint/patch detection is the older seal self-check, not a 5.9 gain
-(recorded, `CLAUDE.md` §1/§8). The one new catch — a post-provision inline hook, the Frida case — is
-measured by the `android-frida` gate, which runs nightly/on dispatch (off the PR path, user decision
-2026-12-22: `adb root` vs the emulator-runner is infra-flaky) alongside the large DCA acquisitions
-(`harden.md` decision 4); its before/after is pending the first green dispatch run.
-5.10 (re-run every Phase 4 attack on the hardened build; `attack-report.md` with before/after
-columns) is next; it is crypto, so it enters plan mode.
-The plan is `docs/harden.md`, decided 2026-12-18:
-- the domain (HDSE) leaves the `.so` and is provisioned by the backend under the root — done in 5.4;
-- `bindToDevice` = the `DEVICE` scope over an Android Keystore key — done in 5.5;
-- obfuscation is generator source-level (no O-LLVM fork);
-- anti-instrumentation goes last, measured with Frida on the emulator;
-- large DCA acquisitions run nightly or on dispatch.
+**Phase 5 — Harden: DONE (5.10 closed it, PR #50).** Every Phase 4 attack was re-run on the hardened
+default build in one CI dispatch run (51321978242, commit `8c81f4e`), each countermeasure with a
+test-only control attacked in the same run. `docs/attack-report.md` is rewritten as **v2**: one
+before/after table per layer, plus a `wbc-attacker` blind end-to-end pass.
+- **Moved, measured:** root external encoding G (BGE A-half **8/8 → 0/8**, verified vs true K10);
+  domain E off the image (rebuildable → not in the file); DEVICE binding (lift+E recovered → DEVICE
+  blob without `d_sec` not recovered); HDS1 verify decoys (forged → 0 imported); inline-syscall RNG
+  (`LD_PRELOAD` reaches the 5.2 core → 0 on shipped).
+- **Did not move / decision 6 not met, recorded as such (`CLAUDE.md` §1/§8):** masked-core DCA (the
+  5.2 control resists at N=5000 too; shipped is alignment-resistant, 0 usable traces, not DCA-proven);
+  live DFA (held by KW/RFC-3394 integrity, not the anti-DFA duplicate); source-level obfuscation (no
+  static locate gain, not whole-program CFF); the `TracerPid` debugger layer (bypassed ~0.9 s, no code
+  touched; hw breakpoints + memory reads undetected).
+- **Not measured:** the Frida-on-emulator hook — the hosted x86_64 emulator dies at boot (exit 143)
+  under both `adb root` and `su`; effort bounded (user decision 2026-12-23), recorded "not measured
+  (infra)". The `su` fix stays in; the gate carries to Phase 6 on the nightly/dispatch cadence.
+- **Named residuals for later (not Phase 5):** G material off the image; deeper obfuscation
+  (affine-leaf data flow + fingerprint defusal); the transient round-9 ptrace fault; masked-DCA
+  per-trace re-alignment; syscall-level RNG zeroing (`attack-report.md` §4).
 
-Every countermeasure PR measures before (a test-only control with that countermeasure off) and after
-(the shipped build) in the same CI run. Phase 4 + the 5.3–5.6 results are in `docs/attack-report.md`.
-5.7 is done (PR #46): root format v4 runs rounds 7–10 twice from the shared round-6 state, with an
-independently encoded duplicate, contaminating branch-free on divergence. 5.8 split into 5.8a
-(verify decoys, done, PR #47) and 5.8b (source-level obfuscation, done, PR #48; flattened dispatcher,
-material-driven — semantics-preserving but no locate-cost gain, recorded null).
+**Next: Phase 6 — Product.** Factory package + closed `hades-keytool` bundle decrypts the demo
+payload; re-run the suite on the product shape (`docs/product.md`). First step is the Phase 6 plan.
+Open the DSL opt-outs (`design.md` §8 "secure by default") here, each with its own attack number
+(`harden.md` decision 9); reconcile `product.md` §4.1 with `harden.md` §3.
+
 **`harden.md` is never given to `wbc-attacker`.** Run the `attacks/local` container before every push.
 
 ## Milestones
@@ -56,8 +43,8 @@ material-driven — semantics-preserving but no locate-cost gain, recorded null)
 | 2 — Key domain | ✅ done | `KeyHandle`, `unwrap`/`wrap`/`import`, AES-GCM over encoded key; round-trip + differential vs BoringSSL |
 | 3 — Android | ✅ done | Gradle plugin + per-build seed, AAR with JNI, self-check on load; demo app decrypts a backend payload |
 | 4 — Break | ✅ done | `attacks/` with BGE, DCA, DFA (+ E/seal, HDS1 forgery) vs phases 1–3; `docs/attack-report.md` gives the cost per layer |
-| 5 — Harden | 🔄 in progress (plan done) | External encodings, masking, anti-DFA, obfuscation, silent failure, `bindToDevice`; before/after metric each |
-| 6 — Product | ⬜ todo | Factory package + keytool bundle decrypts the demo payload; attacks re-run on the product shape (`docs/product.md`) |
+| 5 — Harden | ✅ done | External encodings, masking, anti-DFA, obfuscation, silent failure, `bindToDevice`; before/after metric each in `docs/attack-report.md` v2 (run 51321978242). Frida not measured (infra); null/decision-6 results recorded, not argued away |
+| 6 — Product | 🔄 next | Factory package + keytool bundle decrypts the demo payload; attacks re-run on the product shape (`docs/product.md`) |
 | 7 — Payments | ⬜ todo | AES DUKPT (X9.24-3) + ISO 9564 format 4 PIN block + secure PIN entry; vectors pass, backend decrypts the PIN block |
 
 ## Next up (Phase 1)
@@ -122,37 +109,28 @@ Each item is one PR; its oracle, negative control and before/after metric are in
 - [x] 5.8a HDS1 verify decoys (n=7 genuine CMAC pairs; forgery 118→5 candidates, 0 imported)
 - [x] 5.8b Source-level obfuscation (flattened dispatcher); semantics-preserving, but time-to-locate unchanged (~10–15 min both ways) — recorded null
 - [x] 5.9 Anti-instrumentation (TracerPid + prologue-checksum probes; silent contamination). Host debugger layer bypassed (gdb, ~0.85 s, no code touched) — recorded null; Frida on dispatch/nightly
-- [ ] 5.10 Re-run all attacks; `attack-report.md` with before/after (closes Phase 5)
+- [x] 5.10 Re-run all attacks on one commit; `attack-report.md` v2 with before/after per layer + blind pass (PR #50, run 51321978242). Frida not measured (hosted-emulator infra); closes Phase 5
 
 ## Open questions
 
+_Phase 5 is closed; the items below are residuals it measured and named, plus Phase 6 inputs. Full
+before/after and the honesty notes are in `docs/attack-report.md` v2 (§4 residuals)._
+
+- **Named residuals for a later pass (not Phase 6 crypto unless re-scoped):** G material off the image
+  (G blocks the A-half carving but is reconstructable offline); deeper obfuscation (affine-leaf
+  data-flow + defusing the dispatcher fingerprint; 5.8b was a measured null); the transient round-9
+  ptrace fault reading the root output before the KW check; masked-DCA implementation-aware per-trace
+  re-alignment; syscall-level RNG zeroing. None were pursued in 5.10 (user decisions 2026-12-22/23).
+- **Frida (5.9):** before/after **not measured** — the hosted x86_64 emulator dies at boot (exit 143)
+  under both `adb root` and `su`. Carries to Phase 6; the gate stays on nightly/dispatch.
 - **Masked-core latency (5.6):** `maes_bench` gates AES-128 encrypt only, at 5×. AES-256 encrypt read
-  3.91× (run 50940321564) and 5.04× (run 50935309465). Either gate the worst mode and lower D (D = 8
-  now), or accept AES-256 above 5×.
-- **Masked core (5.6):** decision 6 is not met for DCA, because the 5.2 control also resists at
-  N = 5000. Not measured: implementation-aware re-alignment and syscall-level RNG zeroing → 5.8 / 5.10.
-- **Anti-DFA (5.7):** decision 6 is not met: live faults recover neither the `nodfa` control nor the
-  shipped build (KW integrity + seal v2 block both). Not measured: a ptrace round-9 fault reading the
-  root output before the KW check; faults at the shared round-7 input (stated limit) → 5.9 / 5.10.
-- **Root:** G (5.3) blocks BGE on the A half but is lifted offline by the 4.6 tail reconstruction. A
-  G whose material is off the image is still needed → 5.10.
-- **E / domain:** `env_dom` is public and the same for every install. A debugger reads E after
-  `provision`. E still opens PERSISTENT blobs (`harden.md` §3).
-- **DEVICE (5.5):** on the original device the Keystore is an oracle. No attestation. No real second
-  device or process restart tested.
-- **HDS1 forgery (4.7):** 5.8a decoys block the memory-trace extractor, but a debugger still forges
-  and 5.8b obfuscation did not raise the locate cost (null) → carries to 5.10 / a later pass.
-- **Obfuscation (5.8b):** source-level CFF gave no locate-cost gain and the dispatcher fingerprints
-  the protected routines. A real gain needs affine-leaf data-flow obfuscation + fingerprint defusal
-  (substantial generator work) → 5.10 or a later obfuscation pass; not pursued now (user, 2026-12-22).
-- **Anti-instrumentation (5.9):** the `TracerPid` debugger response is bypassed without touching code
-  (`read(2)`-buffer rewrite, ~0.85 s); hardware breakpoints and plain memory reads are undetected;
-  code-patch detection is the older seal check, not a 5.9 gain. The prologue-checksum catch of a
-  post-provision inline hook is unmeasured on the PR path. **Frida before/after pending** a green
-  `android-frida` dispatch run (the gate dies on `adb root` vs the emulator-runner; infra, not the
-  countermeasure) → carries to 5.10.
+  3.91×–5.04×. Decide in Phase 6 benchmarks: gate the worst mode / lower D (D = 8 now), or accept it.
+- **E / domain, DEVICE (unchanged honest limits):** `env_dom` is public and identical per install; a
+  debugger reads E after `provision`; E still opens PERSISTENT blobs; on the original device the
+  Keystore is an oracle; no attestation, no real second device tested.
 - **Phase 6:** `product.md` §11 items (bundle mask scope, asset loading, seal placeholder, keytool
-  form). Reconcile `product.md` §4.1 with `harden.md` §3. Benchmark the JNI global mutex.
+  form). Reconcile `product.md` §4.1 with `harden.md` §3. Open the `design.md` §8 DSL opt-outs here,
+  each with its own attack number. Benchmark the JNI global mutex.
 
 ## Latest numbers
 
@@ -169,17 +147,19 @@ _(One line per area, latest only. Full detail and run links: `docs/attack-report
 - Plain + 3 code seeds: 58/58 and 59/59 each (run 51047913526)
 - Android (API 34 emulator): HadesApiTest 15/15, DemoPayloadTest 3/3 (run 50935309465); plugin TestKit 4/4 (run 48127400810)
 
-**Security (Release sealed, example secrets; `wbc-attacker`):**
-- Root BGE (5.3): A half 8/8 → **0/8** key bytes with G; stage-A gate 16/16 (run 50682757307)
-- Root DCA/DFA: stage C not recovered (DCA 8 A-half candidates, 0 correct; emulated DFA 200 faults, no master, unchanged on v4) (runs 50682757307, 51055437464)
-- Root live DFA (5.7), round-9 table faults, N = 200: `nodfa` control and shipped both **not recovered**, 0 exploitable, 0 re-sealed (run 51055437464)
-- Masked core DCA (5.6), N = 5000: zero-mask gate recovers in 48 traces; 5.2 control not recovered at order 1/2 (acq 4040 s); shipped **0 alignable traces** (run 50940321564)
-- RNG neutralization (5.6): `LD_PRELOAD` getrandom 5,795 calls on the control → **0** on shipped (run 50935309465)
-- E rebuild offline (5.4): before 74 s CPU → KEY MATCH; after 186 s, **0 hits** — E left the image (run 50805959641)
-- Code lifting (5.5): PERSISTENT + E → KEY MATCH; DEVICE without d_sec **not recovered** (run 50869788296)
-- Anti-instrumentation (5.9): host gdb — shipped SILENT 0/51 unwraps (before: `noai` HARNESS OK 180/180), but **bypassed**: `read(2)`-buffer TracerPid rewrite restores HARNESS OK 180/180, ~0.85 s, no code touched; hw breakpoints + memory reads undetected; code-patch detection is the older seal, not a 5.9 gain (run 51182960158, `attacks/antiinstr/`). Frida emulator before/after **pending** a green dispatch run
-- HDS1 forgery (5.8a), verify decoys n=7 (paired run 51085430867): `nodecoy` before forges (6 candidates, 1 imported, 6 queries); shipped after **not recovered** (5 candidates, 0 imported, 6 queries) — memory-trace extractor only; register read of the fold and E→k_mac lift (4.6) unaffected
-- Source-level obfuscation (5.8b, run 51135778143): static time-to-locate the domain unmask **~10–15 min on both** `noobf` and shipped — **no gain**; the GF(2) affine leaf signature is untouched, exported `HDS_*` keep the call graph, and the dispatcher's per-build constants fingerprint the ~6 protected routines (enumerable). Semantics-preserving (both conform to the harness oracle). Recorded null
+**Security (Release sealed, example secrets; `wbc-attacker`). Phase 5 close — all from one run
+51321978242, commit `8c81f4e`, unless marked historical:**
+- Root BGE/G (5.3): verified A-half bytes **8/8** correct on `gid` (G=identity, = true K10[0..7]) → **0/8** on shipped (no candidate emitted); stage-A gate 16/16 KEY MATCH (decision-6 control)
+- Root DCA: stage-A gate 16/16 (32 traces); `gid`/shipped stage C not recovered (ranks 8 raw bytes, 0 verified)
+- Root live DFA (5.7), round-9 faults, N = 200: `nodfa` and shipped both **not recovered**, 0 exploitable, 0 re-sealed — decision 6 not met (held by KW integrity, not the duplicate)
+- Masked core DCA (5.6), N = 5000: zero-mask gate recovers in 48 traces; 5.2 control (`m52`) not recovered at order 1/2; shipped **0 usable traces** (alignment-resistant) — decision 6 not met
+- RNG neutralization (5.6): `LD_PRELOAD` getrandom reaches `m52` → **0** calls on shipped (inline syscall)
+- E rebuild offline (5.4): before 74 s → KEY MATCH (historical, run 50805959641); after **not rebuilt**, 210 s, 0 hits — E left the image
+- Code lifting (5.5): PERSISTENT + E → KEY MATCH, DEVICE+`d_sec` gate → KEY MATCH; DEVICE without `d_sec` **not recovered** (5 imports rejected)
+- HDS1 forgery (5.8a), decoys n=7: `nodecoy` forges (6 candidates, 1 imported) → shipped **not recovered** (5 candidates, 0 imported); `[M]`-trace extractor only — debugger fold read / E→k_mac lift unaffected
+- Obfuscation (5.8b): static time-to-locate the domain unmask **~10–15 min on both** `noobf` and shipped — **no gain**; not whole-program CFF (100 funcs both, top func identical size, +2.3 % `.text`). Recorded null
+- Anti-instrumentation (5.9): host gdb — shipped SILENT 0/51 unwraps (`noai` HARNESS OK 180/180), but **bypassed** — `read(2)`-buffer TracerPid rewrite restores HARNESS OK 180/180, ~0.9 s, no code touched; hw breakpoints + memory reads undetected (historical, run 51182960158). **Frida emulator before/after: not measured (hosted-emulator infra, exit 143)**
+- Blind end-to-end on shipped: **no clear key** under debugger + TracerPid-bypass + full memory scan; round-9 ptrace fault and masked-DCA re-alignment **not built within budget**
 
 **Cost / size:**
 - Masked-core latency (5.6, D = 8): AES-128 enc 2.91×, AES-256 enc 3.91× the 5.2 core (run 50940321564)
