@@ -574,6 +574,14 @@ set(_forge_common --keycheck $<TARGET_FILE:hds_keycheck>
                   --env-dom ${_env_dom}
                   --code-seed ${_code_seed_label})
 
+# Forgery budgets. One traced driver run per query (6 queries). Since 6.3 every traced run also
+# traces the bundle unmask at init (758 KB KDF-XOR) and the root hash at provision: ~475 s and ~35 GB
+# of text per run (CI run 51423190289), against ~42 s and 4.3 GB in Phase 5 (run 51321978242, whole
+# forgery 255 s). The attack and its queries are unchanged; only the budget grows so the 6 queries fit
+# (the acquisition deadline is 0.6 of the CPU budget). User decision 2026-12-23.
+set(_forge_budget 6000)
+set(_forge_timeout 4200)
+
 # GATE / BEFORE (oracle, §7 row 4.7; step 5.8a "before"): against the pre-countermeasure control
 # libhades_sealed_nodecoy.so (the HDS1 verify decoys switched off), the never-issued forged blob is
 # ACCEPTED after the oracle recovers its tag, and the imported key passes a reference GCM check under
@@ -586,8 +594,8 @@ if(EXISTS ${_lib}/libhades_sealed_nodecoy.so)
   add_test(NAME hds1_forge_gate_nodecoy COMMAND ${PYTHON3} ${_forge}
            --library ${_lib}/libhades_sealed_nodecoy.so ${_forge_common} --gate
            --out ${CMAKE_CURRENT_BINARY_DIR}/reports/hds1_forge_nodecoy.json
-           --budget-cpu-s 1800)
-  set_tests_properties(hds1_forge_gate_nodecoy PROPERTIES LABELS needs_tools TIMEOUT 1200
+           --budget-cpu-s ${_forge_budget})
+  set_tests_properties(hds1_forge_gate_nodecoy PROPERTIES LABELS needs_tools TIMEOUT ${_forge_timeout}
     PASS_REGULAR_EXPRESSION "FORGERY ACCEPTED" FAIL_REGULAR_EXPRESSION "GATE FAILED")
 
   # NEGATIVE CONTROL (§7 row 4.7), paired with the BEFORE gate: the SAME forged blob against the SAME
@@ -610,8 +618,8 @@ endif()
 add_test(NAME hds1_forge_target_shipped COMMAND ${PYTHON3} ${_forge}
          --library ${_lib}/libhades_sealed.so ${_forge_common} --target
          --out ${CMAKE_CURRENT_BINARY_DIR}/reports/hds1_forge_shipped.json
-         --budget-cpu-s 1800)
-set_tests_properties(hds1_forge_target_shipped PROPERTIES LABELS needs_tools TIMEOUT 1200
+         --budget-cpu-s ${_forge_budget})
+set_tests_properties(hds1_forge_target_shipped PROPERTIES LABELS needs_tools TIMEOUT ${_forge_timeout}
   PASS_REGULAR_EXPRESSION "FORGERY NOT RECOVERED" FAIL_REGULAR_EXPRESSION "FORGERY ACCEPTED")
 
 # Tool-free self-test of the tag-extraction math (mirrors masked_dca_selftest): recover_tag must

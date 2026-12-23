@@ -405,7 +405,7 @@ jobs:
   attacks:
     name: Attack harness (Phase 4)
     runs-on: ubuntu-latest
-    timeout-minutes: 240  # the nightly/dispatch run captures thousands of masked-core DCA traces (5.2)
+    timeout-minutes: 330  # nightly/dispatch: thousands of masked-core DCA traces (5.2); 6.3: the forgery step grew to ~2 h
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -663,9 +663,11 @@ jobs:
       # RECOVERED; it turns red only if the forgery unexpectedly succeeds (a real break of the decoys).
       # The tool-free negative control (hds1_forge_negctl_noracle: the same blob on the control, oracle
       # skipped -> rejected) runs in the main ctest step above.
+      # Since 6.3 each traced run also traces the bundle unmask (~475 s per query vs ~42 s), so the two
+      # tests take up to ~70 min each (attacks/CMakeLists.txt, _forge_budget / _forge_timeout).
       - name: 4.7 HDS1 forgery-oracle before/after (tools present)
         if: steps.masked.outputs.needed == 'true'
-        timeout-minutes: 50
+        timeout-minutes: 150
         run: |
           export HADES_TOOLS_DIR="$PWD/build/tools"
           export HADES_DRIVER="$PWD/build/attacks/hades_driver"
