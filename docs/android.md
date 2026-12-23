@@ -125,8 +125,8 @@ This implements `design.md` §6, "Diversified result codes" and "Diversified sym
   (§10 row 3.6 checks the output).
 - **Exports.** `-fvisibility=hidden`, a version script `{ global: JNI_OnLoad; local: *; };`, and
   natives bound with `RegisterNatives`, so no `Java_*` symbol exists. The JNI registration table
-  still names the Kotlin methods: the Kotlin API is public and open source, so those names are not
-  secret.
+  still names the Kotlin methods: the Kotlin API ships in the AAR and its public names survive R8,
+  so those names are not secret.
 
 ## 4. Embedded root and domain
 

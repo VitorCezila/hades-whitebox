@@ -16,11 +16,13 @@ countermeasure. `docs/attack-report.md` v2 has the before/after per layer and a 
   source-level obfuscation, the `TracerPid` debugger layer.
 - **Not measured:** Frida on the emulator (hosted-emulator infra, exit 143).
 
-**Phase 6 — Product: planned (6.1).** `docs/product.md` v2: a factory package per customer
-request; the app build uses no customer secret; `hades-keytool` runs on the customer backend; the
-root arrives at run time as a bundle bound to the package; package updates keep `env_dom`,
-PERSISTENT and DEVICE blobs. Per-device key delivery (ECDH) is a new Phase 7, before Payments
-(Phase 8). **Next: 6.2** (posture docs), then 6.3 (root from a bundle).
+**Phase 6 — Product: in progress (6.1 plan, 6.2 posture done).** `docs/product.md` v2: a factory
+package per customer request; the app build uses no customer secret; `hades-keytool` runs on the
+customer backend; the root arrives at run time as a bundle bound to the package; package updates
+keep `env_dom`, PERSISTENT and DEVICE blobs. `CLAUDE.md`, `design.md` and the README now describe
+a closed product whose attack reports go to customers; LICENSE is a proprietary notice (making the
+repo private is the owner's action). Per-device key delivery (ECDH) is Phase 7, before Payments
+(Phase 8). **Next: 6.3** (root from a bundle — crypto, plan mode).
 
 **`harden.md` is never given to `wbc-attacker`.** Run the `attacks/local` container before every push.
 
@@ -46,7 +48,7 @@ oracle table (`key-domain.md` §10, `android.md` §10, `attacks.md` §7, `harden
 Oracles and negative controls per step: `product.md` §12.
 
 - [x] 6.1 Phase 6 plan: `docs/product.md` v2, `design.md` roadmap (Phase 7 per-device keys, Phase 8 Payments)
-- [ ] 6.2 Posture docs: `CLAUDE.md`, `design.md`, README describe a closed product; reports go to customers
+- [x] 6.2 Posture docs: `CLAUDE.md`, `design.md`, README describe a closed product; reports go to customers
 - [ ] 6.3 Runtime: root from a bundle (`product.md` §4; seal v3, KAT 7 + root hash in D, no `.data` seal slot)
 - [ ] 6.4 `hades-keytool` (customer backend): keygen, bundle, domain, import
 - [ ] 6.5 `hades-factory`: request → package + record
