@@ -413,7 +413,12 @@ int main(int argc, char **argv) {
     }
     while (getline(&line, &cap, in) != -1) run(e, line);
     free(line);
-    api.free_engine(e);
+    /* No HDS_Engine_Free: the process exits here, and since 6.3 the free wipes the engine's
+     * 758 KB bundle body. That wipe would be the last thing in every trace, after the final
+     * decrypt: a 758k-record tight loop that fills the masked-DCA period-detection window, so the
+     * batched trace never segments (CI run 51411780085, masked_dca_gate_zerorng: 0 of 48). An
+     * attacker's driver has no reason to free the engine either. */
+    (void)api.free_engine;
     if (in != stdin) fclose(in);
     return 0;
 }
