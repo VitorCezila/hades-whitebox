@@ -27,27 +27,26 @@ xz -dkf "$out/frida-server.xz"
 python3 -c "import frida, sys; v = frida.__version__; print('frida client', v); sys.exit(v != '$FRIDA_VERSION')"
 
 # The attacker's device: root, SELinux permissive, frida-server as a daemon.
-# adb root restarts adbd as root (frida-server needs it to ptrace the app). The device goes offline
-# for a moment, so wait for it back and for boot to settle before any further adb command.
-adb root
-adb wait-for-device
-for _ in $(seq 1 120); do
-  [[ "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r\n')" == "1" ]] && break
-  sleep 1
-done
-adb shell setenforce 0 || true
+# We do NOT call `adb root`: on the GitHub-hosted emulator it restarts adbd, the device goes
+# offline for a moment, and the reactivecircus emulator-runner tears the whole step down (exit 143)
+# before any measurement (runs 51173739526, 51182960158). The AOSP `default` system image ships an
+# `su` that gives root per-command without restarting adbd, so frida-server is launched through
+# `su 0` instead. The adb shell itself stays the unprivileged shell user throughout.
+# The runner only starts this script once the emulator has booted, so no boot-completed wait is
+# needed; the push to /data/local/tmp and the chmod work as the shell user.
+adb shell 'su 0 setenforce 0 || setenforce 0 || true'
 adb push "$out/frida-server" /data/local/tmp/frida-server
 adb shell chmod 755 /data/local/tmp/frida-server
-adb shell 'pkill -f frida-server 2>/dev/null; true'
-# Launch detached: the command backgrounds on the device and nohup drops the pty, so the adb shell
-# returns at once (a device-side `-D` can keep the connection open and hang the step).
-adb shell 'nohup /data/local/tmp/frida-server </dev/null >/dev/null 2>&1 &'
+adb shell 'su 0 sh -c "pkill -f frida-server 2>/dev/null; true"'
+# Launch detached as root via su: the command backgrounds on the device and nohup drops the pty, so
+# the adb shell returns at once (a device-side `-D` can keep the connection open and hang the step).
+adb shell 'su 0 sh -c "nohup /data/local/tmp/frida-server </dev/null >/dev/null 2>&1 &"'
 up=0
 for _ in $(seq 1 20); do
-  if adb shell 'ps -A 2>/dev/null || ps 2>/dev/null' | grep -q frida-server; then up=1; break; fi
+  if adb shell 'su 0 sh -c "ps -A 2>/dev/null || ps 2>/dev/null"' | grep -q frida-server; then up=1; break; fi
   sleep 1
 done
-[[ "$up" == 1 ]] || { echo "FRIDA GATE FAILED: frida-server did not start on the device"; exit 1; }
+[[ "$up" == 1 ]] || { echo "FRIDA GATE FAILED: frida-server did not start on the device (su 0)"; exit 1; }
 adb forward tcp:27042 tcp:27042
 
 nm="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-nm"

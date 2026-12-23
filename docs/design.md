@@ -315,10 +315,10 @@ contain the performance cost.
 | Domain off the image | Offline rebuild of E from the `.so` | The domain (E, app tag, MAC key) is delivered once by the backend, wrapped under the root, and is not stored in the `.so` (`docs/harden.md` §3) |
 | Masking | DCA | Intermediate values split into random shares, dummy rounds, operation order varied per run |
 | Redundancy | DFA | Duplicated computation of the last rounds; divergence contaminates the output |
-| Binary obfuscation | Static reverse engineering | Control-flow flattening, opaque predicates and split constants emitted at source level by the generator per code seed (stock NDK, no compiler fork; decided 2026-12-18, `docs/harden.md` §8), stripped symbols |
+| Binary obfuscation | Static reverse engineering | Control-flow flattening, opaque predicates and split constants emitted at source level by the generator per code seed (stock NDK, no compiler fork; decided 2026-12-18, `docs/harden.md` §8), stripped symbols. **Measured (5.8b/5.10): no static locate-cost gain** — the transform is semantics-preserving but does not move the time to locate the critical routines; recorded null (`docs/attack-report.md` §2.6) |
 | Self-check on load | Patching the `.so` | HMAC-SHA-256 over code and read-only data plus KATs for each algorithm; the expected MAC is written into the linked `.so` by a post-link step of the Gradle plugin (it cannot exist before linking) |
 | Diversified constants | Fault injection and patching of checks; cross-app signatures | Seed-derived result codes and enums with high Hamming distance; seed-derived symbol names (§6) |
-| Anti-instrumentation | Frida, debugger | Detection of `ptrace` and of trampolines in the library's functions |
+| Anti-instrumentation | Frida, debugger | Per-op detection word: a `TracerPid` probe (inline syscalls, fail-closed) plus a prologue checksum over 22 guarded routines, folded into the domain/key derivation so a detected process computes garbage (silent). **Measured (5.9/5.10): the `TracerPid` debugger layer is bypassable** (gdb `read(2)`-buffer rewrite, ~0.9 s, no code touched); hardware breakpoints and memory reads are undetected; the one new catch (a post-provision inline hook, the Frida case) is **not measured** — the hosted x86_64 emulator dies at boot (`docs/attack-report.md` §2.7) |
 | `bindToDevice` | Library copied to another device | `DEVICE` export scope: blobs padded and MACed under a per-install secret held by an Android Keystore key (`docs/harden.md` §4) |
 
 **Silent failure.** When the self-check or the anti-DFA check detects something, Hades does not
@@ -350,7 +350,15 @@ separates the project from a tutorial implementation.
   minutes).
 - **DCA:** collects memory-access traces with emulator instrumentation and runs correlation
   analysis, supported by the Side-Channel Marvels tools (Deadpool, Daredevil).
-- **DFA:** injects faults into the last rounds and attempts differential analysis.
+- **DFA:** injects faults into the last rounds and attempts differential analysis, both by table
+  re-execution and live against the sealed `.so` (anti-DFA redundancy, v4 root).
+
+Phase 5 added to the suite, run against the hardened build with a test-only control per
+countermeasure: external encoding G on the root A half, the offline E-rebuild / re-seal, DEVICE-blob
+code lifting, masked-core DCA at N=5000, the HDS1 import-verify forgery oracle, the static
+obfuscation locate measure, and the anti-instrumentation gates (host gdb; `ai_test`'s forked ptrace
+tracer; the Frida-on-emulator gate, currently blocked by hosted-emulator infra). Each cost, with its
+CI run, is in `docs/attack-report.md` (v2 = the Phase 5 close).
 
 ### Metrics published per version
 

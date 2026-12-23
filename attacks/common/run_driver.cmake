@@ -30,7 +30,13 @@ if(DEFINED GDB)
     message(FATAL_ERROR "HARNESS FAILED: gdb not found (the 5.9 debugger gate needs it; never skipped)")
   endif()
   list(JOIN _args " " _argline)
-  execute_process(COMMAND ${GDB} -q -nx -batch -ex "run ${_argline} > ${OUT}" -ex "quit $_exitcode"
+  set(_gdb_x)
+  if(GDB_X)
+    # 5.10: a gdb Python script loaded before the run (an attack script, e.g.
+    # attacks/antiinstr/untrace_tracerpid.py); the harness check below decides what it achieved.
+    set(_gdb_x -iex "set debuginfod enabled off" -x ${GDB_X})
+  endif()
+  execute_process(COMMAND ${GDB} -q -nx -batch ${_gdb_x} -ex "run ${_argline} > ${OUT}" -ex "quit $_exitcode"
                           --args ${DRIVER}
                   OUTPUT_VARIABLE _gdb_out ERROR_VARIABLE _err RESULT_VARIABLE _rc)
   string(REGEX MATCH "process [0-9]+" _gdb_pid "${_gdb_out}")

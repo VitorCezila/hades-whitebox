@@ -1,6 +1,8 @@
 # Harden — Phase 5 plan (external encodings, domain off the image, bindToDevice, countermeasures)
 
-_Status: plan for review. Last updated: 2026-12-22 (§9: anti-instrumentation as implemented in 5.9 — init snapshot, fail-closed debugger read, host debugger gate)._
+_Status: Phase 5 complete (5.10 closed it). Last updated: 2026-12-23 (§10: the close as run — every
+countermeasure re-measured on one commit, `docs/attack-report.md` rewritten v2; the Frida gate is the
+one item not measured, blocked by hosted-emulator infra)._
 
 This is the specification for Phase 5 of the roadmap (`design.md` §10). Phase 5 is done when
 **each countermeasure has a before/after attack number**. Each sub-step listed in `PROGRESS.md`
@@ -512,6 +514,27 @@ outputs" was shorthand for.
   re-seal; HDS1 forgery) on the hardened default build, plus 5.5's lifting and 5.9's Frida hook.
 - Rewrite `docs/attack-report.md` with **before / after** columns per layer.
 - Update `PROGRESS.md`. Amend `design.md` where a step changed it.
+
+**As run (2026-12-23, dispatch run 51321978242, commit `8c81f4e`).** Every countermeasure's control
+and the shipped build were built and attacked in one run; `attack-report.md` is rewritten as v2 with
+a per-layer before/after table, and a security-oracle blind pass is folded in (§3 there). Results:
+
+- **Moved, measured:** root external encoding G (BGE A-half 8/8 → 0/8, verified vs true K10); domain
+  E off the image (rebuildable → not in the file); DEVICE binding (lift+E recovered → DEVICE blob
+  without `d_sec` not recovered); HDS1 verify decoys (forged → 0 imported); the inline-syscall RNG
+  (`LD_PRELOAD` reaches the 5.2 core → 0 on shipped).
+- **Did not move / decision 6 not met, recorded as such:** masked-core DCA (the 5.2 control also
+  resists at N=5000; shipped is alignment-resistant, 0 usable traces, not DCA-proven); live DFA (held
+  by KW/RFC-3394 integrity, not the anti-DFA duplicate); source-level obfuscation (no static
+  locate-cost gain, not whole-program CFF); the `TracerPid` debugger layer (bypassed ~0.9 s, no code
+  touched), with hardware breakpoints and memory reads undetected.
+- **Not measured:** the Frida-on-emulator hook — the GitHub-hosted x86_64 emulator dies at boot (exit
+  143) under both `adb root` and `su`; effort was bounded (user decision 2026-12-23) and this is
+  recorded "not measured (infra)". The gate stays on the nightly/dispatch cadence for Phase 6.
+- **Blind pass:** no clear key surfaced under a debugger + memory scan on the shipped stack; the
+  transient round-9 ptrace fault and an implementation-aware masked-DCA re-alignment were not built
+  within budget. Both, plus G-material-off-the-image and deeper obfuscation, are named residuals
+  (`attack-report.md` §4) for a later pass, not Phase 5 work.
 
 ## 11. Oracles per sub-step
 
