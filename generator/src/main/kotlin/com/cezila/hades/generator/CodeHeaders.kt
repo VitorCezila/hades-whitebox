@@ -33,7 +33,7 @@ internal object CodeHeaders {
     private val OBF_CF_PERSONALIZATION = "hades/obf/v1".toByteArray(Charsets.US_ASCII)
 
     /** The seal KDF label split at its point of use (docs/harden.md §8b; hds_engine_embedded.c). */
-    private val SEAL_LABEL = "hades/seal/v2".toByteArray(Charsets.US_ASCII)
+    private val SEAL_LABEL = SelfCheck.SEAL_LABEL // "hades/seal/v3" (product.md §4)
 
     /** One flattened critical routine (docs/harden.md §8b): its dispatcher has [states] live block
      * states S0..S{states-1} and [dead] never-produced labels D0..D{dead-1}. Normative and
