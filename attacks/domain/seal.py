@@ -73,7 +73,7 @@ import time
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "root"))
 from hades_tables import (Root, Domain, carve_hdsr_full, RootExt,  # noqa: E402
-                          HDSR_PREFIX_LEN)
+                          HDSR_PREFIX_LEN, read_target)
 
 # --------------------------------------------------------------------------- KATs (D)
 # out_1..out_6 are PUBLISHED vector outputs, in the docs/android.md 5.2 order and layout
@@ -538,8 +538,9 @@ def main():
     ap.add_argument("--gate", action="store_true")
     a = ap.parse_args()
 
-    with open(a.library, "rb") as f:
-        data = f.read()
+    # Seal v3 (6.3): the root is in the bundle; read_target appends the ASSISTED-unmasked bundle
+    # body after the file bytes so the HDSR carve finds it (outside every PT_LOAD of segs).
+    data = read_target(a.library)
     segs = parse_loads(data)
     # Carve the full HDSR body: on v3 the 61,952-B external-encoding tail follows
     # the evaluated prefix and carries G on the A-half; attach it so the offline

@@ -369,10 +369,87 @@ def carve_hdse(data):
     return None
 
 
-def load_target(path):
-    """Read a .so/.hdsr file; return (Root, stage, Domain|None)."""
+# ---------------------------------------------------------------- root bundle (6.3)
+# Since seal v3 (docs/product.md section 4) the library holds no root: it comes at run time in a
+# root bundle HDSB v1 = header(28) || (HDSR || y) XOR KDF(M_exp || D_16, "hades/bundle/v1",
+# package ID || SHA-256(W_s)) || W_s, with W_s = W XOR KDF(M_exp || D_16, "hades/bundle-w/v1", package ID). ASSISTED UNMASK: the mask is removed here with the build's own measure file
+# lib<t>.pkg (package_id, m_exp, d_16), standing in for the offline unmask an attacker would
+# rebuild from the .so (M_exp is an HMAC under k_sc, which is in the image; D_16 is public). The
+# real offline unmask is built and measured in step 6.10; until then every table-carving number
+# here is "with the bundle unmasked", the same exposure as the earlier root in .rodata.
+BUNDLE_HEADER_LEN = 28
+BUNDLE_LABEL = b"hades/bundle/v1"
+BUNDLE_W_LABEL = b"hades/bundle-w/v1"
+BUNDLE_W_LEN = 176
+
+
+def kdf_ctr_sha256(ki, label, context, n):
+    """SP 800-108r1 section 4.1 counter mode, PRF HMAC-SHA-256, counter before the fixed input
+    label || 0x00 || context || [8n]_32 (the published Hades KDF, docs/android.md section 5)."""
+    import hashlib
+    import hmac
+    fixed = label + b"\x00" + context + struct.pack(">I", 8 * n)
+    out = bytearray()
+    i = 1
+    while len(out) < n:
+        out += hmac.new(ki, struct.pack(">I", i) + fixed, hashlib.sha256).digest()
+        i += 1
+    return bytes(out[:n])
+
+
+def read_measure(path):
+    """Parse a lib<t>.pkg file: dict package_id / m_exp / d_16 -> bytes."""
+    fields = {}
+    with open(path, "r") as f:
+        for line in f:
+            line = line.strip()
+            if line and "=" in line:
+                k, v = line.split("=", 1)
+                fields[k] = bytes.fromhex(v)
+    return fields
+
+
+def unmask_bundle(bundle, measure):
+    """ASSISTED UNMASK (see above): the bundle body (HDSR || y || W) in the clear."""
+    if len(bundle) < BUNDLE_HEADER_LEN or bundle[:4] != b"HDSB" or bundle[4] != 1:
+        raise ValueError("not an HDSB v1 bundle")
+    import hashlib
+    body_len, = struct.unpack_from("<I", bundle, 24)
+    body = bundle[BUNDLE_HEADER_LEN:BUNDLE_HEADER_LEN + body_len]
+    ki = measure["m_exp"] + measure["d_16"]
+    pid = measure["package_id"]
+    # product.md section 4: the last 176 B (W) have their own mask; the root || y mask's context is
+    # package ID || SHA-256(stored W), so W is bound to the root.
+    w_off = len(body) - BUNDLE_W_LEN
+    h_w = hashlib.sha256(body[w_off:]).digest()
+    ks = (kdf_ctr_sha256(ki, BUNDLE_LABEL, pid + h_w, w_off)
+          + kdf_ctr_sha256(ki, BUNDLE_W_LABEL, pid, BUNDLE_W_LEN))
+    return bytes(a ^ b for a, b in zip(body, ks))
+
+
+def bundle_paths(lib_path):
+    """The build's bundle and measure files next to a library: lib<t>.so -> (lib<t>.hdsb, lib<t>.pkg)."""
+    base = lib_path[:-3] if lib_path.endswith(".so") else lib_path
+    return base + ".hdsb", base + ".pkg"
+
+
+def read_target(path):
+    """The bytes the table carvers search: the file itself and, when the build's lib<t>.hdsb and
+    lib<t>.pkg sit next to a library, the ASSISTED-UNMASKED bundle body appended after it (so the
+    HDSR magic is found there; nothing else in the analysis changes)."""
+    import os
     with open(path, "rb") as f:
         data = f.read()
+    hdsb, pkg = bundle_paths(path)
+    if path.endswith(".so") and os.path.isfile(hdsb) and os.path.isfile(pkg):
+        with open(hdsb, "rb") as f:
+            data += unmask_bundle(f.read(), read_measure(pkg))
+    return data
+
+
+def load_target(path):
+    """Read a .so (with its bundle, assisted unmask) or .hdsr file; return (Root, stage, Domain|None)."""
+    data = read_target(path)
     body, stage = carve_hdsr(data)
     return Root(body), stage, carve_hdse(data)
 
@@ -381,8 +458,7 @@ if __name__ == "__main__":
     import sys
     if len(sys.argv) != 2:
         sys.exit("usage: hades_tables.py <library.so|blob.hdsr>")
-    with open(sys.argv[1], "rb") as _f:
-        _data = _f.read()
+    _data = read_target(sys.argv[1])
     _body, _stage = carve_hdsr(_data)
     _dom = carve_hdse(_data)
     print("HDSR found: stage=%d body=%d bytes" % (_stage, len(_body)))
