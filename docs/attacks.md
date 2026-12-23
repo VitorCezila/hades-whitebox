@@ -1,6 +1,8 @@
 # Attacks — Phase 4 plan (targets, harness, metrics per layer)
 
-_Status: plan for review. Last updated: 2026-12-08._
+_Status: Phase 4 complete (4.7 closed it); as-built notes in §4. Last updated: 2026-12-18. The
+harness, decision 6 and the report format carry into Phase 5, whose controls and re-runs are in
+`harden.md` §1, §11 and `attack-report.md` v2._
 
 This is the specification for Phase 4 of the roadmap (`design.md` §10): an `attacks/` suite run
 against the Phase 1–3 artifacts. Phase 4 is done when **a report gives the attack cost per layer**.
@@ -223,7 +225,8 @@ key check can succeed, so a "not recovered" on the target means something.
 
 - **On-device tracing.** Phase 4 traces the x86-64 host build. ARM `.so` emulation (e.g. QEMU-based
   tracing) and on-device Frida runs are left for Phase 5, where `bindToDevice` and
-  anti-instrumentation are measured.
+  anti-instrumentation are measured. (As run: `bindToDevice` was measured; the Frida emulator gate
+  was not, because of hosted-emulator infra, `attack-report.md` §2.7.)
 - Physical side channels (power, EM): out of scope (`design.md` §2).
 - Code lifting as a "break": out of scope; only `bindToDevice` mitigates it (`design.md` §11).
 - Countermeasures of any kind (Phase 5).

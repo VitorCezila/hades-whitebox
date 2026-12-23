@@ -33,8 +33,9 @@ cannot be reviewed safely). These rules keep every commit and branch self-descri
 | `chore` | Anything else (gitignore, housekeeping) |
 
 **Scopes** — the repo areas from CLAUDE.md §6: `reference`, `generator`, `runtime`, `jni`,
-`hades`, `keytool`, `attacks`, `demo`, plus `ci`, `git` and `claude` (`.claude/` agents and skills). Omit the scope only when a change
-genuinely spans the repo (e.g. `docs: ...`).
+`hades`, `plugin`, `keytool`, `attacks`, `demo`, plus `android` (the emulator / instrumented-test
+jobs), `ci`, `git` and `claude` (`.claude/` agents and skills). Two areas may be joined with a comma
+(`runtime,attacks`). Omit the scope only when a change genuinely spans the repo (e.g. `docs: ...`).
 
 **Trailers (required where they apply)**
 - `Vectors: <sets> - pass (CI run <id>)` — any commit touching the cipher, generator or runtime.

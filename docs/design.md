@@ -3,7 +3,7 @@
 White-box cryptography library for Android. This document is the source of truth for the project;
 `CLAUDE.md` and the code defer to it.
 
-_Last updated: 2026-12-18_
+_Last updated: 2026-12-23 (amended as built at the Phase 5 close)_
 
 ---
 
@@ -199,7 +199,8 @@ A blob carries its format version. Importing an older-version `PERSISTENT` blob 
 (never through plaintext). Persistence across builds is resolved by the data/code seed split (§11).
 Phase 2 ships `wrap(key, kek)` (RFC 3394) and `PERSISTENT`; Phase 3 adds `SESSION` (HDS1 scope
 byte `0x02`, bound to a per-process secret that a `fork()` child does not inherit;
-`docs/android.md` §6), and `DEVICE` comes in Phase 5.
+`docs/android.md` §6), and Phase 5 adds `DEVICE` (HDS1 scope byte `0x03`, step 5.5,
+`docs/harden.md` §4).
 
 ---
 
@@ -349,7 +350,8 @@ separates the project from a tutorial implementation.
 - **BGE:** recovers the key from plain Chow via the tables; serves as the baseline (breaks in
   minutes).
 - **DCA:** collects memory-access traces with emulator instrumentation and runs correlation
-  analysis, supported by the Side-Channel Marvels tools (Deadpool, Daredevil).
+  analysis, with the Side-Channel Marvels tools (TracerGrind, Daredevil; JeanGrey/phoenixAES for
+  DFA) at pinned commits (`docs/attacks.md` §1).
 - **DFA:** injects faults into the last rounds and attempts differential analysis, both by table
   re-execution and live against the sealed `.so` (anti-DFA redundancy, v4 root).
 
@@ -436,6 +438,11 @@ Hades (§1, non-goals).
 - `docs/key-domain.md` — the Phase 2 protected domain, handles and HDS1 blob.
 - `docs/android.md` — the Phase 3 plan: Gradle plugin, sealed self-check, `SESSION`, JNI, demo.
 - `docs/attacks.md` — the Phase 4 plan: attack targets, harness, metrics per layer.
+- `docs/harden.md` — the Phase 5 plan and as-built notes: every countermeasure, its control and
+  its metric. Never given to the `wbc-attacker` agent.
+- `docs/attack-report.md` — the measured cost of each attack per layer (v2 = the Phase 5 close).
+- `docs/table-format.md` — the root table blob (HDSR v4) and the domain file (HDSE v2).
+- `docs/product.md` — the Phase 6 delivery plan (factory, sealed AAR, closed keytool).
 - Side-Channel Marvels (https://github.com/SideChannelMarvels) and the CHES WhibOx challenges
   (https://whibox.io/contests/).
 - NIST CMVP non-proprietary security policies (https://csrc.nist.gov/projects/cryptographic-module-validation-program)

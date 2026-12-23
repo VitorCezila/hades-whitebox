@@ -1,6 +1,12 @@
 # Android — Phase 3 plan (plugin, embedded runtime, self-check, JNI, demo)
 
-_Status: plan for review. Last updated: 2026-12-08._
+_Status: Phase 3 complete (3.8 closed it). Last updated: 2026-12-08._
+
+_Superseded since, by Phase 5 (this text is kept as the Phase 3 record): HDSE is no longer sealed
+into the `.so` (§4, §5.3). The backend delivers it as `env_dom` and `provision` loads it, and the
+seal is v2, a pure mask with no HDSE in it (`harden.md` §3). The root is HDSR v4
+(`table-format.md`). The Kotlin API adds `provision` and `bindToDevice` (`harden.md` §3, §4).
+Anti-instrumentation, listed as "not covered" in §11, is `harden.md` §9._
 
 This is the specification for Phase 3 of the roadmap (`design.md` §10): a Gradle plugin with a DSL
 and a per-build seed, an AAR with JNI, and a self-check on load. Phase 3 is done when **the demo

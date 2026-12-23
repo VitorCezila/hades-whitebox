@@ -113,12 +113,14 @@ ctest --test-dir build/runtime --output-on-failure --verbose
 ./gradlew :hades-test:connectedDebugAndroidTest       # HadesApiTest on an emulator/device (x86_64 lib only)
 #   negative control: add -Phades.testOnly.perturbDecrypt=true -> the decrypt tests (6 since 5.5) must fail
 #   (.github/scripts/android-it-control.sh checks the JUnit XML; CI job android-it, API 34 emulator)
-#   5.9 Frida gate (CI job android-frida; NIGHTLY + manual dispatch only, not on PRs: adb root vs the
-#   emulator-runner is infra-flaky, so the blocking 5.9 oracles are the gdb gate below + ai_test):
+#   5.9 Frida gate (CI job android-frida; NIGHTLY + manual dispatch only, not on PRs; the blocking 5.9
+#   oracles are the gdb gate below + ai_test):
 #   gh workflow run ci.yml --ref <branch>  (then the job runs bash .github/scripts/frida-probe.sh;
-#   booted x86_64 emulator, adb root, Python client from attacks/frida/requirements.txt)
+#   booted x86_64 emulator, frida-server started through `su 0` (no adb root), Python client from
+#   attacks/frida/requirements.txt)
 #   -> noai (-Phades.testOnly.noAntiInstrumentation=true) must stay correct under the hook; shipped split
 #      recorded in build/frida/summary.txt. FridaProbeTest is skipped unless -e fridaProbe true.
+#   Status: not measured. The hosted emulator dies at boot (exit 143), docs/attack-report.md §2.7.
 
 # Demo + example backend (android.md §9, §10 row 3.8; closes Phase 3). :demo (debug only, exampleSecrets(),
 # arm64-v8a + x86_64) ships the envelope.bin / payload.bin that :demo:backend (JVM CLI, JDK AES-KW + AES/GCM,
