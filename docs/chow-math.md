@@ -1,6 +1,10 @@
 # Chow white-box AES-128 — math plan (decryption root)
 
-_Status: plan for review. Last updated: 2026-12-01._
+_Status: implemented (Phase 1); the differential of §11 passes in CI. Last updated: 2026-12-01.
+Later layers on top of this root, not repeated here: the domain encoding E on bytes 8..15
+(`key-domain.md` §4, root v2), the external encoding G on bytes 0..7 (`harden.md` §2, v3) and the
+anti-DFA duplicate of rounds 7–10 (`harden.md` §7, v4). The current blob layout is
+`table-format.md`._
 
 This is the specification that the Phase 1 generator (`generator/`, Kotlin), the C runtime
 (`runtime/`) and the differential test implement. It gives every formula with its source. If code

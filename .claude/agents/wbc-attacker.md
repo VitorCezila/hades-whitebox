@@ -21,9 +21,12 @@ number, not an opinion.
 ## What to run
 
 - **BGE** against the plain Chow root: recover the key from the tables. This is the baseline.
-- **DCA**: collect memory-access/execution traces (emulator instrumentation, or the Side-Channel
-  Marvels tooling — Deadpool, Daredevil) and run correlation analysis.
-- **DFA**: inject faults into the last rounds and attempt differential analysis.
+- **DCA**: collect memory-access/execution traces (the Side-Channel Marvels tooling pinned in
+  `attacks/tools/pins.env`: TracerGrind + texttrace, Daredevil) and run correlation analysis.
+- **DFA**: inject faults into the last rounds and attempt differential analysis (JeanGrey /
+  phoenixAES), on extracted tables and on the live library.
+- Every number must come with its weakened control recovering in the same run (decision 6,
+  `docs/attacks.md` §7); otherwise report "decision 6 not met".
 - Whatever else a motivated attacker would try against the specific construction in front of you.
 
 ## What to report

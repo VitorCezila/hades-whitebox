@@ -52,6 +52,8 @@ under `docs/`. It's written in plan mode, committed after approval, and ships wi
   trailer with the measured number, before and after.
 - Never weaken a vector, skip a test, or loosen an expected value. If something fails, the code is
   wrong.
+- Before every push, run the Linux container (`attacks/local/README.md`: `offline`, `runtime`, and
+  the attack being touched) plus `./gradlew :generator:test`.
 - Compile locally to catch errors. CI runs on pull requests, not on branch pushes: push, open a draft
   PR (`gh pr create --draft`) and treat its CI run as the test result
   (`"/c/Program Files/GitHub CLI/gh.exe" run watch` / `run view --log`).

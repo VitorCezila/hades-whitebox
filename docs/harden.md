@@ -495,8 +495,9 @@ outputs" was shorthand for.
     load while 20 GCM decrypts run. It runs on the **nightly schedule and on manual dispatch, not on
     pull requests** (user decision 2026-12-22): `adb root` restarts adbd and the reactivecircus
     emulator-runner tears the step down before any measurement, a GitHub-hosted-emulator infra issue,
-    not the countermeasure. Same cadence as the large DCA acquisitions (decision 4); the Frida
-    before/after is filled from the first green dispatch run.
+    not the countermeasure. Same cadence as the large DCA acquisitions (decision 4). The plan was
+    to fill the Frida before/after from the first green dispatch run. None came: at the close it
+    is recorded as not measured (§10).
   The Frida hook needs a write into the code and is caught by `p`. frida-server's own ptrace attach is
   transient, so it is not what `t` sees; the gdb gate is.
 - **Stated limits, in addition to the one above.**

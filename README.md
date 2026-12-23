@@ -27,19 +27,38 @@ side-channel attacks (power, EM).
 
 ## Status
 
-**Early — Phase 1 (core).** Nothing here is usable yet. The reference AES (the test oracle, in
-`reference/`) passes the FIPS-197 and NIST AESAVS known-answer tests on the host; the Chow white-box
-root is next. No attack results have been published yet. Progress is
-tracked in [`PROGRESS.md`](PROGRESS.md).
+**Phases 0–5 done (core, key domain, Android, break, harden); Phase 6 (product) is next.** Not yet
+released, and not ready for production use.
 
-## Design
+- A Chow white-box AES-128 root (with an external encoding and an anti-DFA duplicate of rounds 7–10)
+  unwraps backend keys into a protected domain. A masked AES-128/256 core runs GCM, AES-KW and CMAC
+  over the encoded keys. Blobs are exported as `PERSISTENT`, `SESSION` or `DEVICE`
+  (`bindToDevice`, through the Android Keystore).
+- A Gradle plugin builds a diversified, sealed `libhades.so` per app. It has a self-check on load,
+  and tampering makes operations fail silently. A Kotlin API exposes only opaque `KeyHandle`s.
+- Correctness: FIPS-197, AESAVS, RFC 3394 and NIST CAVP (KW, GCM, CMAC, SHA-256, HMAC, KDF) vectors,
+  plus a differential against BoringSSL, all in CI.
+- Security: the attack suite's measured costs, each countermeasure before and after, including the
+  ones that did **not** move, are in [`docs/attack-report.md`](docs/attack-report.md).
 
-The full design — threat model, architecture, API, protections, roadmap — lives in
-[`docs/design.md`](docs/design.md).
+Progress is tracked in [`PROGRESS.md`](PROGRESS.md).
+
+## Documentation
+
+| Document | What it covers |
+| --- | --- |
+| [`docs/design.md`](docs/design.md) | Source of truth: threat model, architecture, API, protections, roadmap |
+| [`docs/attack-report.md`](docs/attack-report.md) | Measured attack cost per layer, the latest release |
+| [`docs/commands.md`](docs/commands.md) | Every build, test and attack command, with what each suite covers |
+| [`docs/table-format.md`](docs/table-format.md) | The root table blob (HDSR v4) and the domain file (HDSE v2) |
+| [`docs/chow-math.md`](docs/chow-math.md), [`key-domain.md`](docs/key-domain.md), [`android.md`](docs/android.md), [`attacks.md`](docs/attacks.md), [`harden.md`](docs/harden.md) | The specification of each phase, 1 to 5, with its decisions and oracles |
+| [`docs/product.md`](docs/product.md) | The Phase 6 delivery plan (factory, sealed AAR, keytool) |
+| [`docs/git-conventions.md`](docs/git-conventions.md) | Commits, branches, PRs |
 
 ## Build
 
 `./gradlew assemble` (requires JDK 21, Android SDK platform 37, NDK 28.2.13676358 and CMake 3.22.1).
+Tests and the attack suite: [`docs/commands.md`](docs/commands.md).
 
 ## License
 

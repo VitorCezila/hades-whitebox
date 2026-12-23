@@ -1,5 +1,10 @@
 # T3 — domain encoding `E` rebuild + re-seal
 
+> **Phase 4 record.** This describes the attack on seal v1, where `W = HDSE ⊕ KDF(M ‖ D)` carried the
+> domain in the `.so`. Since 5.4 the domain is delivered by the backend (`env_dom`, `provision`),
+> and seal v2 is a pure mask with no `HDSE` in it, so the same `seal.py` run on the shipped library
+> finds nothing (`docs/attack-report.md` §2.3). The 74 s rebuild is the historical baseline.
+
 Step 4.6 (`docs/attacks.md` §3 T3, §7 row 4.6; `docs/android.md` §5 seal,
 `docs/key-domain.md` §3 encoding `E`). Attacker-side, standard-library-only Python 3.
 The attack reads only the compiled library, the public C header

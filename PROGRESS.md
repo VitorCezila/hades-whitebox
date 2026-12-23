@@ -7,30 +7,18 @@
 
 ## Current focus
 
-**Phase 5 — Harden: DONE (5.10 closed it, PR #50).** Every Phase 4 attack was re-run on the hardened
-default build in one CI dispatch run (51321978242, commit `8c81f4e`), each countermeasure with a
-test-only control attacked in the same run. `docs/attack-report.md` is rewritten as **v2**: one
-before/after table per layer, plus a `wbc-attacker` blind end-to-end pass.
-- **Moved, measured:** root external encoding G (BGE A-half **8/8 → 0/8**, verified vs true K10);
-  domain E off the image (rebuildable → not in the file); DEVICE binding (lift+E recovered → DEVICE
-  blob without `d_sec` not recovered); HDS1 verify decoys (forged → 0 imported); inline-syscall RNG
-  (`LD_PRELOAD` reaches the 5.2 core → 0 on shipped).
-- **Did not move / decision 6 not met, recorded as such (`CLAUDE.md` §1/§8):** masked-core DCA (the
-  5.2 control resists at N=5000 too; shipped is alignment-resistant, 0 usable traces, not DCA-proven);
-  live DFA (held by KW/RFC-3394 integrity, not the anti-DFA duplicate); source-level obfuscation (no
-  static locate gain, not whole-program CFF); the `TracerPid` debugger layer (bypassed ~0.9 s, no code
-  touched; hw breakpoints + memory reads undetected).
-- **Not measured:** the Frida-on-emulator hook — the hosted x86_64 emulator dies at boot (exit 143)
-  under both `adb root` and `su`; effort bounded (user decision 2026-12-23), recorded "not measured
-  (infra)". The `su` fix stays in; the gate carries to Phase 6 on the nightly/dispatch cadence.
-- **Named residuals for later (not Phase 5):** G material off the image; deeper obfuscation
-  (affine-leaf data flow + fingerprint defusal); the transient round-9 ptrace fault; masked-DCA
-  per-trace re-alignment; syscall-level RNG zeroing (`attack-report.md` §4).
+**Phase 5 — Harden: done (5.10, PR #50).** Every Phase 4 attack was re-run on the hardened default
+build in one CI dispatch run (51321978242, commit `8c81f4e`), with a test-only control for each
+countermeasure. `docs/attack-report.md` v2 has the before/after per layer and a blind pass.
+- **Moved:** root external encoding G, domain E off the image, DEVICE binding, HDS1 verify decoys,
+  the inline-syscall RNG.
+- **Did not move, or decision 6 not met (recorded as such):** masked-core DCA, live DFA,
+  source-level obfuscation, the `TracerPid` debugger layer.
+- **Not measured:** Frida on the emulator (hosted-emulator infra, exit 143).
 
-**Next: Phase 6 — Product.** Factory package + closed `hades-keytool` bundle decrypts the demo
-payload; re-run the suite on the product shape (`docs/product.md`). First step is the Phase 6 plan.
-Open the DSL opt-outs (`design.md` §8 "secure by default") here, each with its own attack number
-(`harden.md` decision 9); reconcile `product.md` §4.1 with `harden.md` §3.
+**Next: Phase 6 — Product.** The first step is the Phase 6 plan: revise `docs/product.md` to the
+Phase 5 shape (its header lists what changed), open the `design.md` §8 DSL opt-outs, each with its
+own attack number (`harden.md` decision 9), and split the work into PRs below.
 
 **`harden.md` is never given to `wbc-attacker`.** Run the `attacks/local` container before every push.
 
@@ -47,69 +35,13 @@ Open the DSL opt-outs (`design.md` §8 "secure by default") here, each with its 
 | 6 — Product | 🔄 next | Factory package + keytool bundle decrypts the demo payload; attacks re-run on the product shape (`docs/product.md`) |
 | 7 — Payments | ⬜ todo | AES DUKPT (X9.24-3) + ISO 9564 format 4 PIN block + secure PIN entry; vectors pass, backend decrypts the PIN block |
 
-## Next up (Phase 1)
+## Next up (Phase 6)
 
-- [x] Reference AES in C, validated against FIPS-197 (the oracle)
-- [x] Chow math plan written and reviewed against the paper (`docs/chow-math.md`; root = inverse cipher)
-- [x] Chow table generator (Kotlin/JVM): blob format v1 in `docs/table-format.md`
-- [x] C runtime consuming the tables (`runtime/`: v1 blob loader + chow-math §8 evaluator)
-- [x] Differential test closes: `whitebox(key, block) == reference(key, block)` (`runtime/test/differential_test.c`)
-- [x] AES-KW unwrap over the white-box root, RFC 3394 §4.1 (128-bit KEK) (`runtime/src/hds_kw.c`)
+Each item is one PR. The steps of finished phases are in the git history and in each phase doc's
+oracle table (`key-domain.md` §10, `android.md` §10, `attacks.md` §7, `harden.md` §11).
 
-## Next up (Phase 2)
-
-Each item is one PR; its oracle and negative control are in `docs/key-domain.md` §10.
-
-- [x] Key-domain plan (`docs/key-domain.md`; persistence, KW failure, ext. reference, scopes decided)
-- [x] 2.2 Reference AES-256, GCM, CMAC in `reference/` + FIPS-197 C.3, AESAVS 256, CAVP GCM/CMAC
-- [x] 2.3 Domain encoding E (data seed) + masked AES-128/256 core, enc + dec, with leak scan
-- [x] 2.4 Root format v2 (E on bytes 8..15); KW unwrap writes ê, raw path internal only
-- [x] 2.5 Engine, handle table, `HDS_Key_Unwrap` (Model A `H ‖ k` envelope), usage, result codes
-- [x] 2.6 AES-GCM encrypt/decrypt over a handle (masked GHASH)
-- [x] 2.7 `wrap(key, kek)` / unwrap with a KEK handle (RFC 3394 via masked AES)
-- [x] 2.8 HDS1 import / export `PERSISTENT` (CMAC under the data-seed MAC key; HDSE v2 carries tag + ê_mac)
-- [x] 2.9 BoringSSL differential in CI (closes Phase 2)
-
-## Next up (Phase 3)
-
-Each item is one PR; its oracle and negative control are in `docs/android.md` §10.
-
-- [x] Phase 3 plan (`docs/android.md`; self-check entangled, GCM IV per-slot cap, code seed per release, JVM backend)
-- [x] 3.2 Reference + runtime SHA-256 / HMAC-SHA-256 / SP 800-108 HMAC KDF (CAVP, RFC 4231)
-- [x] 3.3 Generator emits diversified `hds_consts.h` + `hds_symbols.h` from the code seed
-- [x] 3.4 `SESSION` scope + per-slot GCM IV counter
-- [x] 3.5 Embedded root + sealed HDSE + self-check on load (host shared lib, tamper sweep)
-- [x] 3.6 Gradle plugin: DSL, seeds, NDK build per ABI, seal, jniLibs
-- [x] 3.7 JNI + Kotlin API (`Hades`, `KeyHandle`), emulator tests
-- [x] 3.8 `demo/` + JVM backend: demo decrypts a backend payload (closes Phase 3)
-
-## Next up (Phase 4)
-
-Each item is one PR; its oracle and negative control are in `docs/attacks.md` §7.
-
-- [x] Phase 4 plan (`docs/attacks.md`; targets, separation, pinned SCM tooling, example secrets only)
-- [x] 4.2 Harness: Release `hades_sealed` target, driver, control builds, `attacks` CI job, report format
-- [x] 4.3 Root: BGE (`wbc-attacker`)
-- [x] 4.4 Root: DCA and DFA (`wbc-attacker`)
-- [x] 4.5 Masked working-key core: DCA (`wbc-attacker`)
-- [x] 4.6 E rebuild + re-seal cost (`wbc-attacker`)
-- [x] 4.7 HDS1 verify forgery oracle; `docs/attack-report.md` complete (closes Phase 4)
-
-## Next up (Phase 5)
-
-Each item is one PR; its oracle, negative control and before/after metric are in `docs/harden.md` §11.
-
-- [x] Phase 5 plan (`docs/harden.md`; domain off the image, DEVICE scope, source-level obfuscation, Frida on emulator)
-- [x] 5.2 DCA acquisition baseline for the masked core (cheaper capture, nightly thousands; `wbc-attacker`)
-- [x] 5.3 Root v3: external encoding G (64-bit linear) on the A half (BGE A-half 8/16 → 0/16)
-- [x] 5.4 Domain off the image: backend `env_dom` under the root, `provision`, seal v2
-- [x] 5.5 `bindToDevice`: `DEVICE` scope over an Android Keystore key
-- [x] 5.6 Masking: per-round masks, shuffling, dummy rounds, slot re-randomization
-- [x] 5.7 Anti-DFA: duplicated rounds 7–10 (root v4), branch-free contamination
-- [x] 5.8a HDS1 verify decoys (n=7 genuine CMAC pairs; forgery 118→5 candidates, 0 imported)
-- [x] 5.8b Source-level obfuscation (flattened dispatcher); semantics-preserving, but time-to-locate unchanged (~10–15 min both ways) — recorded null
-- [x] 5.9 Anti-instrumentation (TracerPid + prologue-checksum probes; silent contamination). Host debugger layer bypassed (gdb, ~0.85 s, no code touched) — recorded null; Frida on dispatch/nightly
-- [x] 5.10 Re-run all attacks on one commit; `attack-report.md` v2 with before/after per layer + blind pass (PR #50, run 51321978242). Frida not measured (hosted-emulator infra); closes Phase 5
+- [ ] Phase 6 plan: `docs/product.md` revised to the Phase 5 shape (provisioned domain, seal v2,
+  root v4, G from the table seed), the DSL opt-outs, and the step list
 
 ## Open questions
 
@@ -129,8 +61,8 @@ before/after and the honesty notes are in `docs/attack-report.md` v2 (§4 residu
   debugger reads E after `provision`; E still opens PERSISTENT blobs; on the original device the
   Keystore is an oracle; no attestation, no real second device tested.
 - **Phase 6:** `product.md` §11 items (bundle mask scope, asset loading, seal placeholder, keytool
-  form). Reconcile `product.md` §4.1 with `harden.md` §3. Open the `design.md` §8 DSL opt-outs here,
-  each with its own attack number. Benchmark the JNI global mutex.
+  form). Benchmark the JNI global mutex. Decide whether `CLAUDE.md`, `design.md` and the README
+  still say "open-source" under the closed-package direction (`product.md` §9).
 
 ## Latest numbers
 

@@ -1,6 +1,18 @@
 # Product delivery — plan (in-house factory, sealed AAR, closed keytool)
 
-_Status: plan for review. Last updated: 2026-12-09._
+_Status: plan for review, written before Phase 5. Last updated: 2026-12-09. **Revise it before
+Phase 6 starts** (the first `PROGRESS.md` step)._
+
+_Out of date since Phase 5, to be resolved in that revision rather than patched here:_
+- _§4.1: the bundle carries `HDSR v2 (520,208 B) ‖ HDSE`. The root is now v4 (758,288 B,
+  `table-format.md`), and HDSE no longer travels with the root: the backend delivers it as
+  `env_dom` through `provision` (`harden.md` §3). §4.3's "about 520 KB per ABI" changes with it._
+- _§4.1, §4.2: the entanglement is described as the Phase 3 seal. The seal is v2 now (a pure mask,
+  `harden.md` §3)._
+- _§2: the root's external encoding G (`harden.md` §2) and the anti-DFA duplicate (§7) are drawn
+  from the code seed today. Decision 7 there moves G to the keytool's table seed in this shape._
+- _§8: "Phase 4 re-measures it on the product shape" means Phase 6 (the attack suite re-run)._
+- _§11 item 5 is decided: this plan is Phase 6, after Phase 5 (`design.md` §10)._
 
 This plan changes **how Hades reaches a customer**. Today every consuming app applies the open
 Gradle plugin, which compiles the runtime from source with the app's NDK and diversifies it per

@@ -44,6 +44,9 @@ Then, with the `work` volume populated (paths relative to `/work/repo`):
 
 ## Measured result (commit 66d28df, branch sec/runtime-anti-instrumentation)
 
+The Q1 bypass was re-run at the Phase 5 close (`debugger_bypass_shipped`, ~0.9 s,
+`docs/attack-report.md` §2.7). That report is the current source; this table is the 5.9 run.
+
 | Q | before (noai, 5.9 response off) | after (shipped) | cost | moved? |
 |---|---|---|---|---|
 | Q1 debugger | HARNESS OK under gdb | plain gdb: SILENT; + `untrace_tracerpid.py`: **HARNESS OK 180/180** | ~0.85 s/run, 131 buffer rewrites; ~1 h RE+script | bypassed |

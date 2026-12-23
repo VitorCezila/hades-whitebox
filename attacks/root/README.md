@@ -1,5 +1,11 @@
 # T1 BGE — attack on the plain Chow AES-128 decryption root
 
+> **Phase 4 record.** The BGE, DCA and DFA sections below describe the 4.3/4.4 attacks on root v2
+> (A half clear, `HDSE` carvable from the `.so`). Since Phase 5 the root carries the external
+> encoding G on the A half (v3) and the anti-DFA duplicate (v4), and `HDSE` is no longer in the
+> `.so`. The current numbers, each with its control, are in `docs/attack-report.md` §2.1. The live
+> DFA section at the end is the 5.7 measurement.
+
 Step 4.3 (`docs/attacks.md` §3, §7). Attacker-side, stdlib-only Python 3. The attack
 reads only the compiled library and the published format (`docs/table-format.md`,
 `docs/chow-math.md`); it does not read `runtime/` or `generator/` sources.
@@ -285,8 +291,8 @@ collected for phoenixAES.
   cannot locate the seal slot `W` or the KAT input `y`, so no valid `W'` can be written. The
   campaign reports this per run (`resealed=0`).
 - **Result:** neither build is recovered live; the two are indistinguishable through this
-  surface. By the Decision-6 rule (`docs/attack-report.md` §5.6) a shipped "not recovered"
-  counts only if the control recovers in the same run, so this campaign is **not** a measured
+  surface. By the Decision-6 rule (`docs/attack-report.md` §1, `docs/attacks.md` §7) a shipped
+  "not recovered" counts only if the control recovers in the same run, so this campaign is **not** a measured
   gain for the duplicate — the duplicate's effect is simply not observable through the public
   interface, where KW integrity already rejects a faulted Model-A unwrap. A fault read that
   bypasses integrity (a `ptrace` transient state fault plus a memory read of the plaintext at

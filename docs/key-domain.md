@@ -1,8 +1,13 @@
 # Key domain — Phase 2 plan (protected domain, handles, blobs)
 
-_Status: plan for review. Last updated: 2026-12-07 (step 2.5 decisions in §6, §7; step 2.6 in §8;
-step 2.7 usage split and KEK rules in §6, §9.1; step 2.8 HDSE v2 carrier, import decision and
-export signature in §9.2)._
+_Status: Phase 2 complete (2.9 closed it). Last updated: 2026-12-07 (step 2.5 decisions in §6, §7;
+step 2.6 in §8; step 2.7 usage split and KEK rules in §6, §9.1; step 2.8 HDSE v2 carrier, import
+decision and export signature in §9.2)._
+
+_Superseded since, by later phases (this text is kept as the Phase 2 record): the root is v4, not v2
+(`table-format.md`); the engine no longer receives HDSE at init but through `provision`
+(`harden.md` §3); the masked core of §5.2 is replaced by `harden.md` §6 and survives only as the
+`hades_sealed_m52` control. The SESSION and DEVICE scopes are added in place, in §9.2._
 
 This is the specification for Phase 2 of the roadmap (`design.md` §10): `KeyHandle`,
 `unwrap`/`wrap`/`import`, AES-GCM over an encoded key and diversified blobs. Each sub-step listed

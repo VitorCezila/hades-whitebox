@@ -79,7 +79,7 @@ Each round is 57,344 B. After the nine rounds comes:
 | --- | --- | --- | --- |
 | T10 | `[j 0..15][x 0..255]` | u8 | 4,096 |
 
-`9 × 57,344 + 4,096 = 520,192`. This part is the same in v1, v2 and v3 (only the A-half round-1
+`9 × 57,344 + 4,096 = 520,192`. This part is the same in v1 to v4 (only the A-half round-1
 TyiTables and A-half T10 differ between versions, per the semantics above).
 
 ### Root external-encoding layers (v3 and v4, `docs/harden.md` §2)
@@ -186,12 +186,16 @@ _Status: implemented by `generator/` (`DomainEncoding.kt`, `DataDomain.kt`) and 
 
 The generator → runtime hand-off for everything the per-app **data seed** drives
 (`docs/key-domain.md` §1): the working-key domain encoding E (§3), the HDS1 app tag and the HDS1
-MAC key as ê_mac = E(k_mac) (§9.2). The root tables (HDSR v2, above) fold the same E onto bytes
+MAC key as ê_mac = E(k_mac) (§9.2). The root tables (HDSR, above) fold the same E onto bytes
 8..15, so a root only works with the HDSE of its own data seed; the generator CLI writes both
 (`--emit-domain`). The file holds E, the tag and ê_mac, never a clear key or a seed. Whoever holds
 it decodes every ê of the app (and k_mac), so it is a build output and is never committed
-(`.gitignore`: `*.hdse`). The runtime embeds it in the `.so` in Phase 3; until then, tests load it
-from `exportTestBlobs`.
+(`.gitignore`: `*.hdse`).
+
+Where it lives has changed per phase. In Phase 2 the host tests load it from `exportTestBlobs`. In
+Phase 3 it was sealed into the `.so` (`android.md` §5.3, seal v1). Since Phase 5 (step 5.4) it is
+not in the `.so` at all: the backend delivers it once as the root-wrapped envelope `env_dom`, and
+`provision` writes it into the engine (`harden.md` §3, seal v2). The layout below is unchanged.
 
 | Offset | Size | Field | Value |
 | --- | --- | --- | --- |
