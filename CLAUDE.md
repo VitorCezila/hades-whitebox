@@ -142,8 +142,10 @@ generator/       table generator (Chow) and encodings; Gradle plugin
 runtime/         native core in C/NDK (white-box root + protected domain)
 jni/             JNI bridge
 hades/           public Kotlin API (KeyHandle, operations)  → packaged as an AAR
-keytool/         hades-keytool (Model B)
-attacks/         BGE, DCA, DFA — run in CI against every build
+hades-test/      debug-only app: the plugin with exampleSecrets(), emulator API tests
+plugin/          Gradle plugin com.cezila.hades (standalone build; generator + runtime bundled)
+keytool/         hades-keytool (Model B) — Phase 6, not yet created
+attacks/         BGE, DCA, DFA, E/seal, HDS1, anti-instrumentation — run in CI against every build
 demo/            Android app + example backend (wrapped keys)
 ```
 

@@ -1,5 +1,10 @@
 # T2 DCA — attack on the masked working-key AES-GCM core
 
+> **Phase 4/5.2 record.** The target described below is the 4.5 core (one mask pair per
+> invocation). Since 5.6 the shipped core has per-round tables, per-byte remasking, shuffling and
+> dummy rounds, and the 4.5/5.2 core survives only as the `hades_sealed_m52` control. The current
+> numbers (N = 5000, both builds) are in `docs/attack-report.md` §2.2.
+
 Step 4.5 (`docs/attacks.md` §2 row T2, §3, §7 row 4.5). Attacker-side, stdlib-only Python 3
 (`dca.py`). The attack reads only the compiled library, the target driver
 (`attacks/common/driver.c`) and the published docs (`docs/key-domain.md` §5, §8,
@@ -143,8 +148,8 @@ versus ~20 s/trace at one process per trace. The per-trace cost (`per_trace_s`, 
 
 The shipped-target trace count is a build variable (`attacks/CMakeLists.txt`):
 `HADES_MDCA_TARGET_TRACES` (+ `HADES_MDCA_CPU_S`, `HADES_MDCA_PER_PROC`), with the ctest timeout
-computed from them. CI passes **2000 traces** on `schedule`/`workflow_dispatch` and the **50-trace
-smoke** default on a pull request; the number is recorded from the nightly/dispatch run. The gate and
+computed from them. CI passes **5000 traces** (`cpu_s = 5400`) on `schedule`/`workflow_dispatch` and
+the **50-trace smoke** default on a pull request; the number is recorded from the nightly/dispatch run. The gate and
 its shuffled control batch all 48 clear-gate traces in one process. The attack caps the TracerGrind
 processes it launches (`--cap-traces`; the signed value model separates the clear gate in a few dozen
 traces; validated at N=24 and N=48 on a synthetic clear-AES trace) and the pure-Python CPA columns

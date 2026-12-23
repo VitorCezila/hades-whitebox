@@ -1,5 +1,10 @@
 # T4 — HDS1 import-verify forgery oracle
 
+> **Phase 4 record.** Since 5.8a the import verify also computes `n = 7` decoy CMAC share pairs.
+> Against them this extractor yields 5 candidates and 0 imports on the shipped library, while the
+> `hades_sealed_nodecoy` control still forges (`docs/attack-report.md` §2.5). The debugger-read
+> route described below is not affected by the decoys.
+
 Step 4.7 (`docs/attacks.md` §3 T4, §7 row 4.7; `docs/key-domain.md` §9.2). Attacker-side,
 standard-library-only Python 3. The attack reads only the compiled library, the public C header
 (`runtime/include/hds_engine.h`), the target driver (`attacks/common/driver.c`), the published
