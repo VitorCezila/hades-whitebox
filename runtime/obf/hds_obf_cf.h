@@ -102,7 +102,7 @@ static inline uint32_t hds_cf_barrier(uint32_t v) { return v; }
 #define HDS_CF_SEAL_S4 0x00000004u
 #define HDS_CF_SEAL_D0 0xD5000000u
 
-/* Split constant: the seal KDF label "hades/seal/v2" (hds_engine_embedded.c), stored as two halves
+/* Split constant: the seal KDF label "hades/seal/v3" (hds_engine_embedded.c), stored as two halves
  * A, B with A ^ B == the label, joined into a local buffer at the point of use so the cleartext
  * label is not a contiguous constant in the per-seed image. Identity default: A = 0, B = label. */
 #define HDS_CF_SEAL_LABEL_LEN 13
@@ -110,7 +110,7 @@ __attribute__((unused)) static const uint8_t hds_cf_seal_label_a[HDS_CF_SEAL_LAB
     0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
 };
 __attribute__((unused)) static const uint8_t hds_cf_seal_label_b[HDS_CF_SEAL_LABEL_LEN] = {
-    'h', 'a', 'd', 'e', 's', '/', 's', 'e', 'a', 'l', '/', 'v', '2',
+    'h', 'a', 'd', 'e', 's', '/', 's', 'e', 'a', 'l', '/', 'v', '3',
 };
 
 #endif /* HADES_HDS_OBF_CF_H */

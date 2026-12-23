@@ -153,13 +153,14 @@ static uintptr_t ai_target(unsigned i) {
 #ifdef HADES_EMBEDDED
     case 19: return (uintptr_t)&HDS_Engine_Init;
     case 20: return (uintptr_t)&HDS_Engine_Provision;
-    case 21: return (uintptr_t)&hds_selfcheck_md;
+    case 21: return (uintptr_t)&hds_selfcheck_md16;
+    case 22: return (uintptr_t)&hds_selfcheck_mdfull;
 #endif
     default: return 0;
     }
 }
 #ifdef HADES_EMBEDDED
-#define AI_N 22u
+#define AI_N 23u
 #else
 #define AI_N 19u
 #endif
