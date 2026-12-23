@@ -117,8 +117,8 @@ class HadesApiTest {
 
     @Test
     fun sessionAcrossTwoInstances() {
-        Hades.init(context).use { a ->
-            Hades.init(context).use { b ->
+        Hades.init(context, rootBundle(context)).use { a ->
+            Hades.init(context, rootBundle(context)).use { b ->
                 provision(a)
                 provision(b)
                 val k = bytes(32)
@@ -151,7 +151,7 @@ class HadesApiTest {
     @Test
     fun deviceExportRestartImport() {
         val keys = listOf(bytes(16), bytes(32))
-        val blobs = Hades.init(context).use { a ->
+        val blobs = Hades.init(context, rootBundle(context)).use { a ->
             provision(a)
             val binding = a.bindToDevice()
             Log.i("HadesApiTest", "bindToDevice: $binding") // the Keystore backing this emulator gives
@@ -169,7 +169,7 @@ class HadesApiTest {
             }
         }
         // A new instance stands in for a restart: it must unseal the same secret from the Keystore.
-        Hades.init(context).use { b ->
+        Hades.init(context, rootBundle(context)).use { b ->
             provision(b)
             assertFalse("second bind drew a fresh secret", b.bindToDevice().fresh)
             for ((k, blob) in keys.zip(blobs)) b.import(blob).use { assertPlatformCiphertextDecrypts(b, it, k) }
@@ -178,7 +178,7 @@ class HadesApiTest {
 
     @Test
     fun deviceScopeGates() {
-        Hades.init(context).use { h ->
+        Hades.init(context, rootBundle(context)).use { h ->
             expect<HadesException.Usage> { h.bindToDevice() } // not provisioned
             provision(h)
             h.unwrap(envelope(ALG_AES128, USAGE_DECRYPT or USAGE_EXPORT, bytes(16))).use { key ->
@@ -204,13 +204,13 @@ class HadesApiTest {
     /** Negative control (harden.md §11 row 5.5): a deleted Keystore key stands in for another device. */
     @Test
     fun lostKeystoreKeyVoidsDeviceBlobs() {
-        val blob = Hades.init(context).use { a ->
+        val blob = Hades.init(context, rootBundle(context)).use { a ->
             provision(a)
             a.bindToDevice()
             a.unwrap(envelope(ALG_AES256, USAGE_DECRYPT or USAGE_EXPORT, bytes(32))).use { a.export(it, Scope.DEVICE) }
         }
         KeyStore.getInstance("AndroidKeyStore").apply { load(null) }.deleteEntry("hades.device.v1")
-        Hades.init(context).use { b ->
+        Hades.init(context, rootBundle(context)).use { b ->
             provision(b)
             assertTrue("bind after the Keystore key was lost must draw a fresh secret", b.bindToDevice().fresh)
             val before = runCatching { b.import(blob) }
@@ -222,7 +222,7 @@ class HadesApiTest {
 
     @Test
     fun provisioningGate() {
-        Hades.init(context).use { h ->
+        Hades.init(context, rootBundle(context)).use { h ->
             // Before provision, every key operation is a usage error (docs/harden.md §3).
             expect<HadesException.Usage> { h.unwrap(envelope(ALG_AES128, USAGE_DECRYPT, bytes(16))) }
             val env = context.assets.open("env_dom.bin").use { it.readBytes() }
@@ -233,6 +233,62 @@ class HadesApiTest {
             // The real envelope provisions; the gate opens.
             provision(h)
             h.unwrap(envelope(ALG_AES128, USAGE_DECRYPT, bytes(16))).close()
+        }
+    }
+
+    // ------------------------------------------------------------------------------ root bundle
+
+    @Test
+    fun bundleMatchesThisBuild() {
+        val bundle = rootBundle(context)
+        assertEquals("bundle length", Hades.BUNDLE_LEN, bundle.size)
+        assertArrayEquals("bundle header package ID", Hades.packageId, Hades.bundlePackageId(bundle))
+        assertEquals("package ID length", 16, Hades.packageId.size)
+        assertEquals("structurally bad bundle has no package ID", null, Hades.bundlePackageId(bundle.copyOf(100)))
+    }
+
+    @Test
+    fun structurallyBadBundleIsInvalidBlob() {
+        val bundle = rootBundle(context)
+        expect<HadesException.InvalidBlob> { Hades.init(context, bundle.copyOf(bundle.size - 1)) }
+        expect<HadesException.InvalidBlob> { Hades.init(context, bundle.copyOf().also { it[0] = 'X'.code.toByte() }) }
+        expect<HadesException.InvalidBlob> { Hades.init(context, bundle.copyOf().also { it[4] = 2 }) }
+    }
+
+    /**
+     * Negative control (docs/product.md §4): a tampered bundle body (a root byte, a y byte, a W byte)
+     * initializes without an exception, and then no key works: either env_dom is rejected, or the
+     * domain is garbage and the envelope fails its header (silent failure, docs/android.md §5).
+     */
+    @Test
+    fun tamperedBundleFailsSilently() {
+        val good = rootBundle(context)
+        val env = context.assets.open("env_dom.bin").use { it.readBytes() }
+        val k = bytes(16)
+        val wrapped = envelope(ALG_AES128, USAGE_DECRYPT, k)
+        Hades.init(context, good).use { h ->
+            h.provision(env)
+            h.unwrap(wrapped).use { assertPlatformCiphertextDecrypts(h, it, k) }
+        }
+        val body = 28
+        for (off in intArrayOf(body + 5000, body + 758_288 + 3, body + 758_304 + 100)) { // root, y, W
+            val bad = good.copyOf().also { it[off] = (it[off].toInt() xor 0x10).toByte() }
+            Hades.init(context, bad).use { h -> // never throws on a well-formed bundle
+                val provisioned = runCatching { h.provision(env) }
+                if (provisioned.isSuccess) {
+                    val r = runCatching { h.unwrap(wrapped).close() }
+                    assertTrue("tampered bundle byte $off gave a working key", r.exceptionOrNull() is HadesException.InvalidBlob)
+                } else {
+                    assertTrue("tampered bundle byte $off: ${provisioned.exceptionOrNull()}",
+                        provisioned.exceptionOrNull() is HadesException.InvalidBlob)
+                }
+            }
+        }
+        // The public header package ID is not a check: patching it changes nothing.
+        val patched = good.copyOf().also { it[8] = (it[8].toInt() xor 0x5A).toByte() }
+        Hades.init(context, patched).use { h ->
+            h.provision(env)
+            h.unwrap(wrapped).use { assertPlatformCiphertextDecrypts(h, it, k) }
         }
     }
 
@@ -271,8 +327,8 @@ class HadesApiTest {
 
     @Test
     fun handlesAreChecked() {
-        Hades.init(context).use { a ->
-            Hades.init(context).use { b ->
+        Hades.init(context, rootBundle(context)).use { a ->
+            Hades.init(context, rootBundle(context)).use { b ->
                 provision(a)
                 val key = a.unwrap(envelope(ALG_AES128, USAGE_ENCRYPT, bytes(16)))
                 expect<HadesException.BadHandle> { b.encrypt(key, ByteArray(0), bytes(1)) }
@@ -308,7 +364,7 @@ class HadesApiTest {
 
     @Test
     fun wrongThreadAndClosedInstanceThrow() {
-        val h = Hades.init(context)
+        val h = Hades.init(context, rootBundle(context))
         provision(h)
         val key = h.unwrap(envelope(ALG_AES128, USAGE_ENCRYPT, bytes(16)))
         var onEncrypt: Throwable? = null
@@ -341,7 +397,7 @@ class HadesApiTest {
     /** Binds the protected domain from the plugin-shipped env_dom asset (docs/harden.md §3). */
     private fun provision(h: Hades) = h.provision(context.assets.open("env_dom.bin").use { it.readBytes() })
 
-    private inline fun withHades(block: (Hades) -> Unit) = Hades.init(context).use { h ->
+    private inline fun withHades(block: (Hades) -> Unit) = Hades.init(context, rootBundle(context)).use { h ->
         provision(h)
         block(h)
     }

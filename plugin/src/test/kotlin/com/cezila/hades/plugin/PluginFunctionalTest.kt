@@ -1,10 +1,10 @@
 package com.cezila.hades.plugin
 
+import com.cezila.hades.generator.Bundle
 import com.cezila.hades.generator.DataDomain
 import com.cezila.hades.generator.EnvDom
-import com.cezila.hades.generator.Sealer
-import com.cezila.hades.generator.SelfCheck
-import com.cezila.hades.generator.SelfCheckMaterial
+import com.cezila.hades.generator.Measure
+import com.cezila.hades.generator.PackageMeasure
 import org.gradle.testkit.runner.GradleRunner
 import org.gradle.testkit.runner.TaskOutcome
 import org.junit.Assert.assertArrayEquals
@@ -12,7 +12,6 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
-import org.junit.Assert.fail
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
@@ -26,9 +25,9 @@ import java.util.zip.ZipFile
  * `com.cezila.hades` from a Maven repository, as a consumer would.
  *
  *  - debug, exampleSecrets(): per ABI, `llvm-nm -D --defined-only` == {JNI_OnLoad}; no `HDS_`/`hds_`
- *    bytes in the shipped .so; the unstripped twin has no `HDS_`/`hds_` symbol at all; the .so in the
- *    APK carries W = KDF(M_exp ‖ D_exp) (seal v2, a pure mask) for M_exp recomputed over THIS file
- *    (seal checked end to end) and no marker; no secret or HDSR/HDSE file in the APK; a rebuild is up to date
+ *    bytes in the shipped .so; the unstripped twin has no `HDS_`/`hds_` symbol at all; the .so holds
+ *    no root, and its ABI's bundle asset opens to an HDSR root under the measure of THIS file (seal
+ *    v3, docs/product.md §4); no secret or HDSR/HDSE file in the APK; a rebuild is up to date
  *    (the debug code seed persists); the .so and APK sizes are printed (HADES-SIZE lines);
  *  - release, secret files outside the project: two builds give different .so bytes and constants;
  *    two builds with a pinned codeSeedFile give identical bytes; no code seed, embedded data or CMake
@@ -73,7 +72,7 @@ class PluginFunctionalTest {
             assertArrayEquals("$abi: APK .so == task output", File(p, "build/generated/hades/debug/jniLibs/$abi/libhades.so").readBytes(), so)
             checkShippedLibrary(abi, so, File(p, "build/generated/hades/debug/jniLibs/$abi/libhades.so"))
             assertEquals("$abi: unstripped symbol violations", emptyList<String>(), symbolViolations(File(p, "build/hades/debug/unstripped/$abi/libhades.so")))
-            checkSeal(abi, so, ExampleSecrets.rootKey(), codeSeed, ExampleSecrets.dataSeed())
+            checkBundle(abi, so, apkEntry(apk, "assets/hades/root-$abi.hdsb"), codeSeed)
             println("HADES-SIZE variant=debug abi=$abi so=${so.size}")
         }
         // The example root key 000102…0f is not scanned for: 16 sequential bytes may occur legitimately.
@@ -114,6 +113,7 @@ class PluginFunctionalTest {
             assertFalse("no code seed persisted", File(p, "build/hades/release/code_seed.bin").exists())
             assertFalse("embedded data deleted", File(p, "build/hades/release/gen/hds_embedded_data.c").exists())
             assertFalse("CMake trees deleted", File(p, "build/hades/release/cmake").exists())
+            assertTrue("a real root never enters the APK", ZipFile(apk).use { z -> z.entries().toList().none { it.name.endsWith(".hdsb") } })
             checkApkHolds(apk, secrets = listOf(key to "root key", dataSeed to "data seed", pinned to "pinned code seed",
                 DataDomain.sample(dataSeed).write() to "clear HDSE"))
             val libs = arm.associateWith { apkEntry(apk, "lib/$it/libhades.so") }
@@ -135,7 +135,7 @@ class PluginFunctionalTest {
         val (d, constsD) = buildRelease()
         for (abi in arm) {
             assertArrayEquals("$abi: pinned code seed gives a reproducible .so", c.getValue(abi), d.getValue(abi))
-            checkSeal(abi, c.getValue(abi), key, pinned, dataSeed)
+            checkBundle(abi, c.getValue(abi), File(p, "build/hades/release/bundles/root-$abi.hdsb").readBytes(), pinned)
         }
         assertEquals(constsC, constsD)
 
@@ -216,29 +216,24 @@ class PluginFunctionalTest {
     }
 
     /**
-     * The seal, end to end on the shipped file: W = KDF(M_exp ‖ D_exp) (seal v2, a pure mask with no
-     * HDSE — docs/harden.md §3) with M_exp recomputed over these bytes occurs exactly once, and the
-     * marker is gone. The domain itself is no longer in the file; it is provisioned at runtime.
+     * Seal v3 / the root bundle (docs/product.md §4), end to end on the shipped file: the library
+     * holds no root (no HDSR magic) and no former seal marker slot is needed; the ABI's bundle carries
+     * this library's package ID and ABI code, and unmasked with the measure of THIS file (M_exp
+     * recomputed over these bytes) its body starts with an HDSR v4 root. With the measure of another
+     * code seed it does not (negative control). Root correctness itself is HadesApiTest on the emulator.
      */
-    private fun checkSeal(abi: String, so: ByteArray, key: ByteArray, codeSeed: ByteArray, dataSeed: ByteArray) {
-        val material = SelfCheckMaterial.fromCodeSeed(codeSeed)
-        val data = DataDomain.sample(dataSeed)
-        val kSc = material.kSc()
-        val m = Sealer.mExp(so, kSc)
-        val d = SelfCheck.dExp(key, data.e, material)
-        val w = SelfCheck.sealMask(m, d)
-        val at = indexOf(so, w)
-        assertTrue("$abi: W for M_exp over the shipped file not found", at >= 0)
-        assertEquals("$abi: W found more than once", -1, indexOf(so, w, at + 1))
-        assertEquals("$abi: seal marker left in the shipped file", -1, indexOf(so, material.marker()))
-        try {
-            Sealer.findPlaceholder(so, material.marker())
-            fail("$abi: a sealed file must not be sealable again")
-        } catch (e: Sealer.SealRefused) {
-            assertTrue(e.message!!.contains("not found"))
-        }
-        material.wipe()
-        data.wipe()
+    private fun checkBundle(abi: String, so: ByteArray, bundle: ByteArray, codeSeed: ByteArray) {
+        assertTrue("$abi: the .so is far smaller than a root (no root in .rodata)", so.size < Bundle.ROOT_LEN)
+        val pkg = Measure.measure(so, codeSeed)
+        assertEquals("$abi: bundle length", Bundle.LEN, bundle.size)
+        assertArrayEquals("$abi: bundle package ID", pkg.packageId, Bundle.packageIdOf(bundle))
+        assertEquals("$abi: bundle ABI code", Bundle.Abi.of(abi)!!.code, bundle[5].toInt())
+        val body = Bundle.open(bundle, pkg)
+        assertEquals("$abi: unmasked body is an HDSR root", "HDSR", String(body, 0, 4, Charsets.US_ASCII))
+        assertEquals("$abi: root format v4", 4, body[4].toInt())
+        val other = PackageMeasure(pkg.packageId, pkg.mExp.copyOf().also { it[0] = (it[0].toInt() xor 1).toByte() }, pkg.d16)
+        assertNotEquals("NEGATIVE CONTROL $abi: another M_exp must not open the bundle", "HDSR",
+            String(Bundle.open(bundle, other), 0, 4, Charsets.US_ASCII))
     }
 
     /** No HDSR/HDSE/secret file in the APK, and no given secret's bytes in any entry. */

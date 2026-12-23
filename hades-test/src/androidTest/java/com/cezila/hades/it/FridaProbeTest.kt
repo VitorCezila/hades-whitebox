@@ -42,7 +42,7 @@ class FridaProbeTest {
         assumeTrue("Frida gate only (-e fridaProbe true)", InstrumentationRegistry.getArguments().getString("fridaProbe") == "true")
         val ready = File(context.filesDir, "frida-ready")
         ready.delete()
-        Hades.init(context).use { h ->
+        Hades.init(context, rootBundle(context)).use { h ->
             h.provision(context.assets.open("env_dom.bin").use { it.readBytes() })
             val k = ByteArray(16).also { rnd.nextBytes(it) }
             h.unwrap(HadesApiTest.envelope(ALG_AES128, USAGE_DECRYPT, k)).use { key ->

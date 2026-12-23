@@ -63,7 +63,7 @@ class DemoPayloadTest {
 
     // Provision the protected domain from the plugin-shipped env_dom asset before any key op
     // (docs/harden.md §3). exampleSecrets() keys it to the same root the demo's libhades.so embeds.
-    private inline fun withHades(block: (Hades) -> Unit) = Hades.init(context).use { h ->
+    private inline fun withHades(block: (Hades) -> Unit) = Hades.init(context, rootBundle(context)).use { h ->
         h.provision(context.assets.open("env_dom.bin").use { it.readBytes() })
         block(h)
     }

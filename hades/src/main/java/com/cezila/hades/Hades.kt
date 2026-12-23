@@ -38,15 +38,64 @@ class Hades private constructor(private val engine: Int) : AutoCloseable {
     companion object {
         private val loaded: Unit by lazy { System.loadLibrary("hades") }
 
+        /** Length of an HDSB v1 root bundle, header included (docs/product.md §4). */
+        const val BUNDLE_LEN: Int = 28 + 758_480
+
         /**
-         * Loads libhades.so and creates an unprovisioned engine owned by the calling thread. Call
-         * [provision] next. It throws [HadesException.TableFull] when 16 instances are already open,
-         * and [HadesException.Internal] on allocation failure.
+         * Loads libhades.so and creates an unprovisioned engine owned by the calling thread, over the
+         * root [bundle] the backend built for this package and [abi] (docs/product.md §4). Call
+         * [provision] next.
+         *
+         * It throws [HadesException.InvalidBlob] only for a bundle that is not structurally an HDSB
+         * v1 bundle (length, magic, version). A well-formed bundle of another package, or a tampered
+         * one, does NOT throw: the engine is created and then every key operation fails like a bad
+         * input (silent failure, docs/android.md §5). Use [bundlePackageId] against [packageId] to
+         * tell the app it holds a bundle for another build. It also throws [HadesException.TableFull]
+         * when 16 instances are already open, and [HadesException.Internal] on allocation failure.
          */
         @JvmStatic
-        fun init(context: Context): Hades {
+        fun init(context: Context, bundle: ByteArray): Hades {
             loaded
-            return Hades(HadesNative.init()).also { it.appContext = context.applicationContext }
+            return Hades(HadesNative.init(bundle)).also { it.appContext = context.applicationContext }
+        }
+
+        /**
+         * The package ID of this build of libhades.so (16 bytes, public): the app sends it to its
+         * backend to fetch the matching root bundle.
+         */
+        @JvmStatic
+        val packageId: ByteArray
+            get() {
+                loaded
+                return HadesNative.packageId()
+            }
+
+        /** The ABI name of the loaded libhades.so ("arm64-v8a", "armeabi-v7a", "x86_64" or "x86"). */
+        @JvmStatic
+        val abi: String
+            get() {
+                loaded
+                return when (HadesNative.abi()) {
+                    1 -> "arm64-v8a"
+                    2 -> "armeabi-v7a"
+                    3 -> "x86_64"
+                    4 -> "x86"
+                    else -> "host"
+                }
+            }
+
+        /**
+         * The package ID written in a bundle's public header, or null if [bundle] is not structurally
+         * an HDSB v1 bundle. A plain header read, for "this bundle is for another build" handling; it
+         * is not an integrity check (the runtime ignores this field and uses its own ID).
+         */
+        @JvmStatic
+        fun bundlePackageId(bundle: ByteArray): ByteArray? {
+            if (bundle.size != BUNDLE_LEN) return null
+            if (bundle[0] != 'H'.code.toByte() || bundle[1] != 'D'.code.toByte() ||
+                bundle[2] != 'S'.code.toByte() || bundle[3] != 'B'.code.toByte() || bundle[4] != 1.toByte()
+            ) return null
+            return bundle.copyOfRange(8, 24)
         }
     }
 

@@ -18,9 +18,13 @@ class ApiShapeTest {
         Scope::class.java, HadesException::class.java, DeviceBinding::class.java, DeviceBacking::class.java,
     ) + HadesException::class.java.declaredClasses
 
-    /** The only public methods that may return a ByteArray: wrapped blobs, data, IVs. */
+    /**
+     * The only public methods that may return a ByteArray: wrapped blobs, data, IVs, and the public
+     * package ID (6.3: the library's own and the one in a bundle's public header; never key material).
+     */
     private val byteArrayWhitelist = setOf(
         "Hades.export", "Hades.wrap", "Hades.decrypt",
+        "Hades.getPackageId", "Hades.bundlePackageId",
         "AesGcm.getIv", "AesGcm.getAad",
         "AesGcmSealed.getIv", "AesGcmSealed.getCiphertext", "AesGcmSealed.toByteArray",
     )
