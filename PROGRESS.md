@@ -7,7 +7,7 @@
 
 ## Current focus
 
-**Phase 5 — Harden: step 5.9, anti-instrumentation.**
+**Phase 5 — Harden: step 5.10, re-run all attacks and close.**
 5.8b (source-level obfuscation) is done (PR #48): the five critical routines compile through a
 per-build flattened dispatcher (seed-shuffled, register-barriered state numbers, dead cases, split
 seal label) from the generator header `hds_obf_cf.h`, material-driven (crypto stays single-source;
@@ -18,8 +18,20 @@ exported `HDS_*` entry points keep the call graph recoverable, and the dispatche
 constants actually fingerprint the ~6 protected routines (making them enumerable). Recorded as a
 null result (`CLAUDE.md` §1/§8), not argued away; a deeper obfuscation (data-flow of the affine leaf
 + defusing the fingerprint) is left to 5.10 or later (user decision 2026-12-22).
-5.9 (anti-instrumentation: `TracerPid`, prologue checksums, Frida on the emulator) is next; it is
-crypto, so it enters plan mode.
+5.9 (anti-instrumentation) is done (PR #49): a per-op detection word — a `TracerPid` probe (inline
+syscalls, fail-closed) and a prologue-checksum probe over 22 guarded routines snapshotted at init —
+silently contaminates the masked-core key load and the root anti-DFA fold on detection (no throw, no
+distinct code). Blocking oracles green: `ai_test` (a real forked ptrace tracer, Linux) and the host
+gdb gate (`attacks` job: shipped goes silent under gdb, `noai` conforms). **Measured security: the
+debugger (`TracerPid`) layer is bypassable** — `wbc-attacker` restored HARNESS OK 180/180 under gdb
+in ~0.85 s by rewriting the `read(2)` buffer, no code touched; hardware breakpoints and memory reads
+are undetected; software-breakpoint/patch detection is the older seal self-check, not a 5.9 gain
+(recorded, `CLAUDE.md` §1/§8). The one new catch — a post-provision inline hook, the Frida case — is
+measured by the `android-frida` gate, which runs nightly/on dispatch (off the PR path, user decision
+2026-12-22: `adb root` vs the emulator-runner is infra-flaky) alongside the large DCA acquisitions
+(`harden.md` decision 4); its before/after is pending the first green dispatch run.
+5.10 (re-run every Phase 4 attack on the hardened build; `attack-report.md` with before/after
+columns) is next; it is crypto, so it enters plan mode.
 The plan is `docs/harden.md`, decided 2026-12-18:
 - the domain (HDSE) leaves the `.so` and is provisioned by the backend under the root — done in 5.4;
 - `bindToDevice` = the `DEVICE` scope over an Android Keystore key — done in 5.5;
@@ -109,7 +121,7 @@ Each item is one PR; its oracle, negative control and before/after metric are in
 - [x] 5.7 Anti-DFA: duplicated rounds 7–10 (root v4), branch-free contamination
 - [x] 5.8a HDS1 verify decoys (n=7 genuine CMAC pairs; forgery 118→5 candidates, 0 imported)
 - [x] 5.8b Source-level obfuscation (flattened dispatcher); semantics-preserving, but time-to-locate unchanged (~10–15 min both ways) — recorded null
-- [ ] 5.9 Anti-instrumentation (TracerPid, prologue checksums), Frida on the emulator
+- [x] 5.9 Anti-instrumentation (TracerPid + prologue-checksum probes; silent contamination). Host debugger layer bypassed (gdb, ~0.85 s, no code touched) — recorded null; Frida on dispatch/nightly
 - [ ] 5.10 Re-run all attacks; `attack-report.md` with before/after (closes Phase 5)
 
 ## Open questions
@@ -133,6 +145,12 @@ Each item is one PR; its oracle, negative control and before/after metric are in
 - **Obfuscation (5.8b):** source-level CFF gave no locate-cost gain and the dispatcher fingerprints
   the protected routines. A real gain needs affine-leaf data-flow obfuscation + fingerprint defusal
   (substantial generator work) → 5.10 or a later obfuscation pass; not pursued now (user, 2026-12-22).
+- **Anti-instrumentation (5.9):** the `TracerPid` debugger response is bypassed without touching code
+  (`read(2)`-buffer rewrite, ~0.85 s); hardware breakpoints and plain memory reads are undetected;
+  code-patch detection is the older seal check, not a 5.9 gain. The prologue-checksum catch of a
+  post-provision inline hook is unmeasured on the PR path. **Frida before/after pending** a green
+  `android-frida` dispatch run (the gate dies on `adb root` vs the emulator-runner; infra, not the
+  countermeasure) → carries to 5.10.
 - **Phase 6:** `product.md` §11 items (bundle mask scope, asset loading, seal placeholder, keytool
   form). Reconcile `product.md` §4.1 with `harden.md` §3. Benchmark the JNI global mutex.
 
@@ -147,6 +165,7 @@ _(One line per area, latest only. Full detail and run links: `docs/attack-report
 - Sealed library + tamper sweep: KATs 7/7, 0 working keys under 1,000 flips, data bytes all silent (run 48084232068; still passing in 50935309465)
 - BoringSSL differential: all 7 families pass (run 50935309465)
 - Root v4 (5.7): C.1 × 3 stages × 3 seeds, 10,200-block differential, AESAVS 284, RFC 3394 + 500 CAVP KW, v1/v2/v3 rejected, `root_fault_test` (128 faults in rounds 7–10 contaminated; `nodfa` control gives the 4-byte DFA pattern) — pass (run 51047913526)
+- Anti-instrumentation (5.9): runtime suite 57/57 Linux Debug ASan incl. `ai_test` (corrupted snapshot of each of 19 guarded routines + a real forked ptrace tracer → silent garbage; `ai_test_noai` all correct); host gdb gate `debugger_control_noai`/`debugger_shipped` green (run 51182960158)
 - Plain + 3 code seeds: 58/58 and 59/59 each (run 51047913526)
 - Android (API 34 emulator): HadesApiTest 15/15, DemoPayloadTest 3/3 (run 50935309465); plugin TestKit 4/4 (run 48127400810)
 
@@ -158,6 +177,7 @@ _(One line per area, latest only. Full detail and run links: `docs/attack-report
 - RNG neutralization (5.6): `LD_PRELOAD` getrandom 5,795 calls on the control → **0** on shipped (run 50935309465)
 - E rebuild offline (5.4): before 74 s CPU → KEY MATCH; after 186 s, **0 hits** — E left the image (run 50805959641)
 - Code lifting (5.5): PERSISTENT + E → KEY MATCH; DEVICE without d_sec **not recovered** (run 50869788296)
+- Anti-instrumentation (5.9): host gdb — shipped SILENT 0/51 unwraps (before: `noai` HARNESS OK 180/180), but **bypassed**: `read(2)`-buffer TracerPid rewrite restores HARNESS OK 180/180, ~0.85 s, no code touched; hw breakpoints + memory reads undetected; code-patch detection is the older seal, not a 5.9 gain (run 51182960158, `attacks/antiinstr/`). Frida emulator before/after **pending** a green dispatch run
 - HDS1 forgery (5.8a), verify decoys n=7 (paired run 51085430867): `nodecoy` before forges (6 candidates, 1 imported, 6 queries); shipped after **not recovered** (5 candidates, 0 imported, 6 queries) — memory-trace extractor only; register read of the fold and E→k_mac lift (4.6) unaffected
 - Source-level obfuscation (5.8b, run 51135778143): static time-to-locate the domain unmask **~10–15 min on both** `noobf` and shipped — **no gain**; the GF(2) affine leaf signature is untouched, exported `HDS_*` keep the call graph, and the dispatcher's per-build constants fingerprint the ~6 protected routines (enumerable). Semantics-preserving (both conform to the harness oracle). Recorded null
 

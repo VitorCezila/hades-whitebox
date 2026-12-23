@@ -485,10 +485,16 @@ outputs" was shorthand for.
 - **Control.** `HADES_AI_CTL_OFF`: both probes run, then z is ignored at the fold points
   (`hades_sealed_noai`, `hades_runtime_testhooks_noai`, the plugin's
   `-Phades.testOnly.noAntiInstrumentation=true`, refused on release).
-- **Metric.** It's measured two ways, each before (noai) vs after (shipped) in the same run:
+- **Metric.** It's measured two ways, each before (noai) vs after (shipped):
+  - **a real debugger on the host** (CI `attacks`, blocking on every PR): the harness driver as a gdb
+    inferior (`debugger_control_noai` / `debugger_shipped`). This plus `ai_test` (the real ptrace
+    tracer) are the blocking PR oracles.
   - **Frida on the emulator** (CI `android-frida`): a pinned frida-server hook on the masked-core key
-    load while 20 GCM decrypts run;
-  - **a real debugger on the host** (CI `attacks`): the harness driver as a gdb inferior.
+    load while 20 GCM decrypts run. It runs on the **nightly schedule and on manual dispatch, not on
+    pull requests** (user decision 2026-12-22): `adb root` restarts adbd and the reactivecircus
+    emulator-runner tears the step down before any measurement, a GitHub-hosted-emulator infra issue,
+    not the countermeasure. Same cadence as the large DCA acquisitions (decision 4); the Frida
+    before/after is filled from the first green dispatch run.
   The Frida hook needs a write into the code and is caught by `p`. frida-server's own ptrace attach is
   transient, so it is not what `t` sees; the gdb gate is.
 - **Stated limits, in addition to the one above.**
@@ -525,7 +531,7 @@ decision 5. Commits carry `Vectors:` and `Attack: <attack> - <after> (before: <b
 | 5.7 | Anti-DFA redundancy (rounds 7–10, root v4) | All root vectors (C.1, §11 differential, KW) unchanged; v4 body = v3 body + P′; JVM evaluator P = P′ on every block; `root_fault_test` (faults in rounds 7–10 of either path and a patched table byte contaminate, KW → `INVALID_BLOB`) | Contamination off (`root_fault_test_nodfa`): the same fault gives a deterministic 4-byte DFA differential; v3 rejected by the v4 loader | Share of phoenixAES-exploitable faults injected into the live library, `hades_sealed_nodfa` → `hades_sealed` (Phase 4: 200/200 effective in the clear half) | yes |
 | 5.8a | Verify decoys (`n = 7`) | Whole runtime suite under code seeds s1..s3 (hds1 T9: 8 constant pairs, real present, shares fresh), sealed tests, plugin test | Decoys off (`hades_sealed_nodecoy`): forged as in 4.7 | HDS1 forgery candidates and queries per blob (before: 118 / 1 observation, run 50144852209) | yes |
 | 5.8b | Source-level obfuscation | Whole runtime suite under code seeds s1..s3, sealed tests, plugin test | `hades_sealed_noobf` (identity header) and the shipped library both conform to the one `harness.expect` (semantics preserved; raw diff precluded by random IVs) | Static time-to-locate the domain unmask (shipped vs `hades_sealed_noobf`) | yes |
-| 5.9 | Anti-instrumentation | `HadesApiTest` and `DemoPayloadTest` green on the emulator with no instrumentation; whole runtime suite (incl. `ai_test`: corrupted snapshot per guarded routine, a real ptrace tracer) under code seeds s1..s3 | Detection off (test-only, `noai`): `ai_test_noai` stays correct under the same stimuli; the Frida hook reads its target and the op stays correct; the gdb-run driver conforms to `harness.expect` | Pinned `frida-server` hook, ops correct out of 20 (before: noai; after: shipped); harness under gdb (before: conforms; after: checked silent) | yes |
+| 5.9 | Anti-instrumentation | `HadesApiTest` and `DemoPayloadTest` green on the emulator with no instrumentation; whole runtime suite (incl. `ai_test`: corrupted snapshot per guarded routine, a real ptrace tracer) under code seeds s1..s3 | Detection off (test-only, `noai`): `ai_test_noai` stays correct under the same stimuli; the Frida hook reads its target and the op stays correct; the gdb-run driver conforms to `harness.expect` | Harness under gdb, blocking on PR (before: `noai` conforms; after: shipped checked silent); pinned `frida-server` hook on nightly/dispatch, ops correct out of 20 (before: `noai`; after: shipped) | yes |
 | 5.10 | **Phase 5 close:** re-run all attacks, `attack-report.md` v2 | — | Each attack's control recovers in the same run | Every Phase 4 row, before and after | no |
 
 ## 12. Not covered (explicit)

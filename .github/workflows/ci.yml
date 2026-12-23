@@ -305,17 +305,25 @@ jobs:
           if-no-files-found: ignore
 
   # -------------------------------------------------------------------------
-  # 5.9 anti-instrumentation, measured with Frida (docs/harden.md §9, §11 row 5.9). Parallel to
-  # `android-it`, on its own emulator. A pinned frida-server (attacks/frida/pins.env, SHA-256
-  # checked) runs as root on the x86_64 emulator; attacks/frida/gate.py hooks the masked-core key
-  # load of :hades-test's plugin-built libhades.so while FridaProbeTest decrypts 20 platform-GCM
-  # ciphertexts. Before: the noai build (-Phades.testOnly.noAntiInstrumentation, response off) must
-  # stay 20/20 correct under the hook, or the job is red (the harness is broken, decision 6).
-  # After: the shipped build's correct/garbage split is recorded in build/frida/summary.txt.
-  # Must never be skipped or made non-blocking.
+  # 5.9 anti-instrumentation, measured with Frida (docs/harden.md §9, §11 row 5.9). A pinned
+  # frida-server (attacks/frida/pins.env, SHA-256 checked) runs as root on the x86_64 emulator;
+  # attacks/frida/gate.py hooks the masked-core key load of :hades-test's plugin-built libhades.so
+  # while FridaProbeTest decrypts 20 platform-GCM ciphertexts. Before: the noai build
+  # (-Phades.testOnly.noAntiInstrumentation, response off) must stay 20/20 correct under the hook,
+  # or the job is red (the harness is broken, decision 6). After: the shipped build's correct/garbage
+  # split is recorded in build/frida/summary.txt.
+  #
+  # DISPATCH / NIGHTLY, NOT ON PULL REQUESTS (user decision 2026-12-22): `adb root` restarts adbd and
+  # the reactivecircus emulator-runner tears the step down (exit 143) before the measurement, a
+  # GitHub-hosted-emulator infra issue, not the countermeasure. The blocking PR oracles for 5.9 are
+  # the host debugger gate (job `attacks`: debugger_control_noai / debugger_shipped) and the runtime
+  # `ai_test` (real ptrace tracer); this gate runs on the nightly schedule and on manual dispatch,
+  # the same cadence as the large DCA acquisitions (docs/harden.md decision 4). The Frida before/after
+  # number is filled into docs/attack-report.md from the first green dispatch run.
   # -------------------------------------------------------------------------
   android-frida:
     name: Anti-instrumentation (Frida on the emulator)
+    if: ${{ github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' }}
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:

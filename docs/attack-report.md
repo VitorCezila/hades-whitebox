@@ -489,11 +489,15 @@ measurement below. Hardware breakpoints, watchpoints, single-step and memory rea
 (stated limits, `harden.md` §9), and key confidentiality under a memory read is governed by the
 masking / E-off-image layers (4.6, 5.4, 5.6), not by 5.9.
 
-**Frida on the emulator (CI `android-frida`).** The gate hooks the masked-core key load through a
-pinned `frida-server` (an inline trampoline, written **after** provisioning) while the app decrypts;
-the `noai` control must stay correct, the shipped split is the "after". _Not obtained in run
-51173739526: the job failed on emulator/adb bring-up (frida-server launch), before any measurement.
-Re-run pending; number to be filled from the first green `android-frida` run._
+**Frida on the emulator (CI `android-frida`, nightly/dispatch).** The gate hooks the masked-core key
+load through a pinned `frida-server` (an inline trampoline, written **after** provisioning) while the
+app decrypts; the `noai` control must stay correct, the shipped split is the "after". _Not yet
+obtained: runs 51173739526 and 51182960158 both died on emulator/adb bring-up — `adb root` restarts
+adbd and the reactivecircus emulator-runner tears the step down (exit 143) before any measurement, a
+GitHub-hosted-emulator infra issue, not the countermeasure. The job was moved to the nightly schedule
+and manual dispatch (off the PR path, user decision 2026-12-22); the before/after is filled here from
+the first green dispatch run. The blocking PR oracles for 5.9 are the host gdb gate (above) and
+`ai_test`'s real ptrace tracer._
 
 **Verdict so far.** The debugger (`TracerPid`) layer is **bypassed** at ~0.85 s with no code touched.
 The code-integrity detection that remains is the older seal self-check (not a 5.9 gain), blind to
