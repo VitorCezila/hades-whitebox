@@ -1,28 +1,33 @@
 # Hades — Design Document
 
-White-box cryptography library for Android. This document is the source of truth for the project;
+White-box cryptography product for Android. This document is the source of truth for the project;
 `CLAUDE.md` and the code defer to it.
 
-_Last updated: 2026-12-23 (amended as built at the Phase 5 close)_
+_Last updated: 2026-12-23 (amended as built at the Phase 5 close; closed-product posture, step 6.2)_
 
 ---
 
 ## 1. Overview and goals
 
-Hades is an open-source white-box cryptography (WBC) library for Android. It replicates, as
+Hades is a closed, commercial white-box cryptography (WBC) product for Android. It replicates, as
 closely as possible, the architecture of the leading commercial WBC libraries — keys that never
 exist in the clear, a protected domain where all operations happen, and a binary diversified per
-build — but with one differentiator: everything here is auditable, and every defense publishes its
-measured attack cost. The name comes from the helm of Hades, which made its wearer invisible.
+customer package — but with one differentiator: every defense ships with its measured attack cost,
+and the attack report goes to every customer with each release. Customers receive a sealed package
+(binaries and integration docs), never the source (`docs/product.md`). The name comes from the helm
+of Hades, which made its wearer invisible.
 
 ### Goals
 
-- Let an Android app use embedded or backend-delivered AES keys without those keys ever appearing
-  in the clear in the APK, on disk, or in memory.
+- Let an Android app use backend-delivered or pre-encoded AES keys without those keys ever
+  appearing in the clear in the APK, on disk, or in memory.
 - Offer a Kotlin API built on opaque handles (`KeyHandle`), with no method that returns key bytes.
-- Generate, at build time, a native runtime that is unique per app (code and data diversification).
-- Ship, alongside the library, an attack suite (BGE, DCA, DFA) and the results against each
-  version.
+- Keep every customer secret out of the app build: the root key and the data seed stay on the
+  customer's backend, and the root reaches the app at run time.
+- Generate, per customer request, a native runtime that is unique per package (code
+  diversification), with blobs unique per app (data diversification).
+- Run an attack suite (BGE, DCA, DFA and the Phase 5 attacks) against each release and deliver the
+  results, including what broke, to customers.
 
 ### Non-goals
 
@@ -68,8 +73,10 @@ against misuse.
   `hades-keytool` and holds the root key and the data seed (`product.md` §2, §9).
 - Physical side-channel attacks (power, electromagnetic).
 
-**Honesty posture:** every version publishes what the attack suite managed to break and how long
-it took. No documentation uses the word "unbreakable."
+**Honesty posture:** every release ships with an attack report that states what the attack suite
+managed to break and how long it took, under the exact configuration measured; customers receive
+it with the package. Closed source raises the reverse-engineering cost but is not counted as a
+defense: the attacks run on the binary. No documentation uses the word "unbreakable."
 
 ---
 
@@ -91,8 +98,11 @@ derive) works over the encoded form. The only exit for a key is wrapped (`wrap`)
 design where the data stays encrypted during execution and the app never handles keys in the
 clear.
 
-**Code diversification.** A random *code seed* per build defines the tables, the internal encodings, and
-the order of operations; no two apps have the same `.so`.
+**Code diversification.** A random *code seed* per factory request defines the constants, symbols,
+obfuscation and layout of the runtime; no two packages have the same `.so`. In the product shape the
+root's tables and internal encodings come from a *table seed* drawn by each keytool run instead
+(`docs/product.md` §2). Until step 6.3 lands, the code seed still drives the root, which the Gradle
+plugin embeds per build.
 
 **Data diversification.** A separate per-app *data seed*, stable across that app's builds, defines
 the encoding of working keys and of the stored key blobs. A blob extracted from one app is not
@@ -283,7 +293,7 @@ Hardening rules for the internal API:
   bytes that are part of a wire format (the algorithm and usage bytes of the Model A header H and
   of HDS1, the HDS1 scope byte) stay fixed. Diversifying them would break interoperability with the
   backend and blob persistence (`android.md` §3; decided 2026-12-08).
-- **Diversified symbols.** The generator emits a per-build header that renames every non-static
+- **Diversified symbols.** The generator emits a per-code-seed header that renames every non-static
   symbol to a seed-derived name, and the `.so` exports only `JNI_OnLoad`: natives are bound with
   `RegisterNatives`, so no `Java_<package>_<class>_<method>` symbol names the API.
 - **Handles are not pointers.** Kotlin holds an opaque index into a native handle table, checked
@@ -330,7 +340,7 @@ contain the performance cost.
 | Masking | DCA | Intermediate values split into random shares, dummy rounds, operation order varied per run |
 | Redundancy | DFA | Duplicated computation of the last rounds; divergence contaminates the output |
 | Binary obfuscation | Static reverse engineering | Control-flow flattening, opaque predicates and split constants emitted at source level by the generator per code seed (stock NDK, no compiler fork; decided 2026-12-18, `docs/harden.md` §8), stripped symbols. **Measured (5.8b/5.10): no static locate-cost gain** — the transform is semantics-preserving but does not move the time to locate the critical routines; recorded null (`docs/attack-report.md` §2.6) |
-| Self-check on load | Patching the `.so` | HMAC-SHA-256 over code and read-only data plus KATs for each algorithm; the expected MAC is written into the linked `.so` by a post-link step of the Gradle plugin (it cannot exist before linking) |
+| Self-check on load | Patching the `.so` | HMAC-SHA-256 over code and read-only data plus KATs for each algorithm; the expected MAC is written into the linked `.so` by a post-link step of the factory (of the Gradle plugin on internal builds; it cannot exist before linking) |
 | Diversified constants | Fault injection and patching of checks; cross-app signatures | Seed-derived result codes and enums with high Hamming distance; seed-derived symbol names (§6) |
 | Anti-instrumentation | Frida, debugger | Per-op detection word: a `TracerPid` probe (inline syscalls, fail-closed) plus a prologue checksum over 22 guarded routines, folded into the domain/key derivation so a detected process computes garbage (silent). **Measured (5.9/5.10): the `TracerPid` debugger layer is bypassable** (gdb `read(2)`-buffer rewrite, ~0.9 s, no code touched); hardware breakpoints and memory reads are undetected; the one new catch (a post-provision inline hook, the Frida case) is **not measured** — the hosted x86_64 emulator dies at boot (`docs/attack-report.md` §2.7) |
 | `bindToDevice` | Library copied to another device | `DEVICE` export scope: blobs padded and MACed under a per-install secret held by an Android Keystore key (`docs/harden.md` §4) |
@@ -343,7 +353,7 @@ tests; in production, a tampered device simply cannot decrypt.
 **Secure by default.** Every protection above is on in the default configuration; turning one off
 is an explicit, visible opt-out: a factory request option, recorded in the package manifest
 (`docs/product.md` §3). Each attack report states the exact configuration it measured. Only release
-builds of the runtime are ever published; a logging or debug variant of the `.so` is never
+builds of the runtime are ever delivered; a logging or debug variant of the `.so` is never
 distributed.
 
 ---
@@ -376,7 +386,7 @@ obfuscation locate measure, and the anti-instrumentation gates (host gdb; `ai_te
 tracer; the Frida-on-emulator gate, currently blocked by hosted-emulator infra). Each cost, with its
 CI run, is in `docs/attack-report.md` (v2 = the Phase 5 close).
 
-### Metrics published per version
+### Metrics reported to customers per release
 
 | Metric | How to measure |
 | --- | --- |

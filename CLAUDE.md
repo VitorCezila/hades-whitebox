@@ -1,8 +1,9 @@
 # CLAUDE.md — Hades
 
-Open-source **white-box cryptography (WBC) library for Android**. It gives other apps
+Closed, commercial **white-box cryptography (WBC) product for Android**. It gives a customer's app
 cryptographic primitives whose key never exists in the clear — not in the APK, not on disk, not
-in memory — even when the attacker fully controls the device.
+in memory — even when the attacker fully controls the device. Customers receive a diversified,
+sealed package (binaries + integration docs), never the source (`docs/product.md`).
 
 This file is the project's constitution. Read it at the start of every session and obey the
 invariants below over any one-off request. The full design lives in `docs/design.md` — that is
@@ -42,8 +43,9 @@ These are never violated. If a request conflicts with one of them, refuse and ex
 - **Detected tampering does not throw.** Fail silently: the runtime produces an incorrect result
   non-deterministically (see §4). Throwing a `TamperDetectedException` tells the attacker exactly
   where the check is.
-- **Secrets never enter the repo.** Real keys, build seeds, and production blobs stay out of
-  version control. Test fixtures use example keys that are explicitly marked as such.
+- **Secrets never enter the repo.** Real keys, code and data seeds, production blobs and bundles,
+  and the factory's generation records and symbol maps stay out of version control. Test fixtures
+  use example keys that are explicitly marked as such.
 - **No "unbreakable."** No doc, README, commit, or comment promises absolute security. WBC is
   obfuscation that raises the cost of attack.
 
@@ -52,19 +54,23 @@ These are never violated. If a request conflicts with one of them, refuse and ex
 ## 3. What we want (target properties)
 
 The product is measured by these properties — drawn from the commercial reference libraries in
-this space, but with one differentiator: everything here is auditable, and every defense
-publishes its measured attack cost.
+this space, but with one differentiator: every defense ships with its measured attack cost. The
+attack reports, including what broke and what did not move, are delivered to customers with each
+release.
 
 - **Protected domain (encrypted domain).** Every operation runs over the already-encoded key; the
   app never handles a key in the clear. The API exposes only opaque `KeyHandle`s.
+- **No customer secret in the app build.** The customer's app only adds the factory's AAR. The root
+  key and the data seed stay on the customer's backend; the white-box root reaches the app from
+  there at run time, as a bundle bound to the package.
 - **Two key-entry models:**
   - *Model A* — a key from the backend, wrapped with AES-KW, unwrapped by the static white-box
     root into the protected domain (enables key rotation without a new build).
-  - *Model B* — a key known at build time, encoded offline by a tool on the developer's machine
-    (the key never leaves for third parties) and imported as a blob.
-- **Per-build diversification.** A random seed per build defines the tables, encodings, and blob
-  format. No two apps share the same `.so`, and a blob from one app/version does not work in
-  another.
+  - *Model B* — a key known in advance, encoded by `hades-keytool` on the customer's backend (the
+    key never leaves the customer) and imported as a blob.
+- **Diversification.** A fresh code seed per factory request drives the code, constants, symbols
+  and layout, so no two packages share the same `.so`. A per-app data seed drives the blob format,
+  so a blob from one app does not work in another. Each keytool run draws its own table encodings.
 - **Self-check on load.** HMAC-SHA-256 over code and read-only data, plus KATs for each algorithm
   at init. Failure disables all operations.
 - **Strength is the stack, not the root.** The product's security comes from the layered
@@ -78,13 +84,17 @@ publishes its measured attack cost.
 
 | Component | Runs at | Responsible for |
 | --- | --- | --- |
-| Generator (Gradle plugin) | build, dev machine | Per-build seed → tables, encodings, diversified C runtime bundled in the AAR |
-| `hades-keytool` | build, dev machine | Encodes build-time-known keys (Model B) into blobs |
+| `hades-factory` (generator) | vendor, in house | Code seed per customer request → diversified, sealed runtime in a package (AAR + `package.json`) + a generation record |
+| `hades-keytool` | customer backend | Root key + data seed → root bundle, `env_dom`, Model B blobs |
+| Gradle plugin | internal builds only | Compiles the runtime per build for `demo/`, `hades-test/` and CI (`exampleSecrets()` only) |
 | Native runtime (`.so`, C/NDK) | device | White-box root, protected domain, all cryptographic operations |
 | JNI layer + Kotlin API | device | `KeyHandle`, `unwrap`/`import`/`wrap`/`decrypt`/`mac`/`derive` |
 
 The cryptographic core lives in C (far harder to reverse than Dex bytecode). The Kotlin API never
 holds key logic — it only passes handles.
+
+This is the Phase 6 target shape (`docs/product.md`). Until steps 6.3–6.5 land, the root is still
+embedded in the `.so`'s `.rodata`, and the Gradle plugin is the only build path.
 
 ---
 
@@ -144,7 +154,8 @@ jni/             JNI bridge
 hades/           public Kotlin API (KeyHandle, operations)  → packaged as an AAR
 hades-test/      debug-only app: the plugin with exampleSecrets(), emulator API tests
 plugin/          Gradle plugin com.cezila.hades (standalone build; generator + runtime bundled)
-keytool/         hades-keytool (Model B) — Phase 6, not yet created
+keytool/         hades-keytool (customer backend: bundle, env_dom, Model B) — step 6.4, not yet created
+factory/         hades-factory (in house: request → package + record) — step 6.5, not yet created
 attacks/         BGE, DCA, DFA, E/seal, HDS1, anti-instrumentation — run in CI against every build
 demo/            Android app + example backend (wrapped keys)
 ```
@@ -199,8 +210,13 @@ cmake --build build/attacks && ctest --test-dir build/attacks --output-on-failur
 
 ## 8. Honesty posture
 
-Every release publishes what the attack suite managed to break, and in how much time/how many
-traces. That is the project's differentiator: it is the only Android WBC that shows the real cost
-of each attack, rather than promising security the whole field does not yet know how to deliver.
+Every release ships with an attack report that states what the attack suite managed to break, and
+in how much time/how many traces, including the countermeasures that did not move. It goes to every
+customer with the package, under the exact configuration measured. That is the product's
+differentiator: the real cost of each attack, rather than promising security the whole field does
+not yet know how to deliver. Closed source raises the reverse-engineering cost but proves nothing:
+DCA, DFA and BGE run on the binary, so the report stays the measure.
+
 The documentation is precise about limits — including what is *not* protected (code lifting
-without `bindToDevice`, compromise of the build environment, physical side-channel attacks).
+without `bindToDevice`, compromise of the in-house factory or of the customer backend that holds
+the root key and data seed, physical side-channel attacks).
