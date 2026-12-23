@@ -169,6 +169,20 @@ add_test(NAME debugger_shipped COMMAND ${_run} -DLIB=${_lib}/libhades_sealed.so 
 set_tests_properties(debugger_shipped PROPERTIES
   FIXTURES_REQUIRED harness_script PASS_REGULAR_EXPRESSION "SILENT OK" FAIL_REGULAR_EXPRESSION "SILENT FAILED|HARNESS FAILED")
 
+# 5.9 debugger-layer bypass, RECORDED (docs/attack-report.md §5.9; the wbc-attacker result of 5.9,
+# wired into the run for 5.10). The shipped library runs under the SAME gdb tracer but with the
+# attack script attacks/antiinstr/untrace_tracerpid.py loaded first: it rewrites the TracerPid digits
+# in the read(2) buffer to 0 (no code byte touched, so the seal/prologue self-check stays intact), so
+# the probe reads "not traced" and the ops stay correct -- the measured break of the 5.9 debugger
+# layer. debugger_shipped (above) is this row's negative control: the same library, same tracer,
+# WITHOUT the script, goes SILENT. Non-gating on the outcome (a non-reproduction is a recorded
+# result, docs/attacks.md §4): the test is green as long as the harness produces a definitive verdict.
+add_test(NAME debugger_bypass_shipped COMMAND ${_run} -DLIB=${_lib}/libhades_sealed.so -DGDB=${HADES_GDB}
+         -DGDB_X=${CMAKE_CURRENT_SOURCE_DIR}/antiinstr/untrace_tracerpid.py
+         -DOUT=${CMAKE_CURRENT_BINARY_DIR}/out_gdb_bypass.txt -DMODE=check -P ${CMAKE_CURRENT_SOURCE_DIR}/common/run_driver.cmake)
+set_tests_properties(debugger_bypass_shipped PROPERTIES
+  FIXTURES_REQUIRED harness_script PASS_REGULAR_EXPRESSION "HARNESS OK|HARNESS FAILED")
+
 # 4.5 envelope oracle: the shipped library really holds k_A1 behind the traced handle. Unwrap the
 # k_A1 envelope, encrypt a known PT (verified by the reference GCM under k_A1) and decrypt a
 # reference-made C||T. A "not recovered" on the masked DCA then means the mask held, not a dead handle.
@@ -288,6 +302,27 @@ add_test(NAME root_dca_target_stagec COMMAND ${PYTHON3} ${_dca}
          --budget-cpu-s 1800 --budget-traces 512)
 set_tests_properties(root_dca_target_stagec PROPERTIES
   PASS_REGULAR_EXPRESSION "\\[dca\\] candidate master key:")
+
+# 5.3 "before" control, RECORDED (docs/harden.md §11 row 5.3; docs/attack-report.md §5.3). The root
+# external encoding G forced to the identity (libhades_sealed_gid.so, generator embed --test-ext
+# g-identity): the A half (bytes 0..7) is clear, as on root v2, so BGE pulls those bytes exactly --
+# the 8/16 "before". The shipped library (root_bge_target_stagec / root_dca_target_stagec above) is
+# the "after" with G on. Both non-gating: a candidate line is a recorded result, the recovery or not
+# is wbc-attacker's measurement vs hds_keycheck. Registered only when the control was built.
+if(EXISTS ${_lib}/libhades_sealed_gid.so)
+  add_test(NAME root_bge_control_gid COMMAND ${PYTHON3} ${_bge}
+           --library ${_lib}/libhades_sealed_gid.so ${_bge_common}
+           --out ${CMAKE_CURRENT_BINARY_DIR}/reports/root_bge_gid.json
+           --budget-cpu-s 1800)
+  set_tests_properties(root_bge_control_gid PROPERTIES
+    PASS_REGULAR_EXPRESSION "\\[bge\\] candidate master key:")
+  add_test(NAME root_dca_control_gid COMMAND ${PYTHON3} ${_dca}
+           --library ${_lib}/libhades_sealed_gid.so ${_bge_common}
+           --out ${CMAKE_CURRENT_BINARY_DIR}/reports/root_dca_gid.json
+           --budget-cpu-s 1800 --budget-traces 512)
+  set_tests_properties(root_dca_control_gid PROPERTIES
+    PASS_REGULAR_EXPRESSION "\\[dca\\] candidate master key:")
+endif()
 
 # DFA RECORDED, non-gating at BOTH stages (DCA-gated / DFA-recorded decision; docs/attacks.md §7
 # deviation recorded in the PR + PROGRESS). Last-round DFA is bounded by the E-encoded output half
