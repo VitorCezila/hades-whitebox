@@ -58,17 +58,21 @@ typedef uint32_t HDS_KeyRef;
 
 #ifdef HADES_EMBEDDED
 /*
- * The shipped init (docs/android.md §4, §5). Takes no arguments: the root (HDSR v2, stage C) and
- * the domain are embedded in the library. It runs the self-check on load (HMAC-SHA-256 over the
- * library's non-writable segments, then the known-answer tests) and unmasks the sealed HDSE with a
- * key derived from that result. There is no compare: a patched library or a failing KAT yields a
- * garbage E, and every later operation then fails the way a bad input fails. Nothing here reports
- * tampering.
+ * The shipped init (docs/android.md §4, §5; docs/product.md §4). The library holds no root: `bundle`
+ * is the root bundle HDSB v1 (HDS_BUNDLE_LEN bytes, hds_embedded.h) the customer's backend serves
+ * for this package and ABI. Init runs the self-check (HMAC-SHA-256 over the library's non-writable
+ * segments, then KATs 1–6), copies the bundle body to the heap and unmasks it with a key derived from
+ * that result and the library's own package ID, then binds the root it holds. There is no compare: a
+ * bundle for another package, a patched library or a flipped bundle byte yields a garbage root (and,
+ * at HDS_Engine_Provision, a garbage E), and every later operation fails the way a bad input fails.
+ * Nothing here reports tampering. The bundle header's package ID and ABI are public and ignored.
  *
- * Returns HDS_OK, HDS_ERR_ARG (engine NULL) or HDS_ERR_INTERNAL (allocation failure); *engine is
- * NULL on failure. The self-check never changes the result.
+ * Returns HDS_OK; HDS_ERR_INVALID_BLOB (NOT an HDSB v1 bundle by its public structure: length,
+ * magic, version, reserved bytes, body length); HDS_ERR_ARG (NULL); HDS_ERR_INTERNAL (allocation
+ * failure). *engine is NULL on failure. The self-check never changes the result. The caller keeps
+ * `bundle`; the engine keeps its own copy.
  */
-HDS_API HDS_Result HDS_Engine_Init(HDS_Engine **engine);
+HDS_API HDS_Result HDS_Engine_Init(HDS_Engine **engine, const uint8_t *bundle, size_t len);
 
 /*
  * Provisions the domain (docs/harden.md §3, design.md §5). `env` is the backend's domain envelope
@@ -77,8 +81,9 @@ HDS_API HDS_Result HDS_Engine_Init(HDS_Engine **engine);
  * the `.so`. The app persists `env_dom` and calls this once at every start, after HDS_Engine_Init;
  * re-provisioning replaces the domain.
  *
- * The delivered domain is re-entangled with the image's self-check (seal v2): a patched segment or
- * a failing KAT silently yields a garbage E (nothing is reported), exactly as a bad input fails.
+ * The delivered domain is re-entangled with the image's self-check and the delivered root (seal
+ * v3: M, KATs 1–7, the root's hash, W from the bundle): a patched segment, a patched root or a
+ * failing KAT silently yields a garbage E (nothing is reported), exactly as a bad input fails.
  * Until an engine is provisioned, every key operation returns HDS_ERR_NOT_PROVISIONED.
  *
  * Returns HDS_OK; HDS_ERR_INVALID_BLOB (bad length, KW integrity failure, or a non-domain envelope:

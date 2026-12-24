@@ -44,7 +44,7 @@ typedef struct {
 /*
  * The Phase 2 init, with the root and domain given by the caller. Internal: used by the host test
  * builds (hades_runtime / hades_runtime_testhooks), never exported from the sealed library, whose
- * only init is the argument-free HDS_Engine_Init (docs/android.md §4).
+ * only init is HDS_Engine_Init(engine, bundle, len) (docs/product.md §4).
  *
  * Creates an engine over a root blob (HDSR v2, stage C only) and the HDSE v2 file of the same data
  * seed (E, HDS1 app tag, ê_mac). The root is zero-copy: `root_blob` must outlive the engine. E is
@@ -84,7 +84,14 @@ HDS_Result hds_engine_unwrap_domain(HDS_Engine *engine, const uint8_t *env, size
  * must outlive the engine. Returns HDS_OK, HDS_ERR_ARG or HDS_ERR_INTERNAL (allocation). */
 HDS_Result hds_engine_init_unprovisioned(HDS_Engine **engine, const hds_root *root);
 
-/* Copies `dom` into the engine and marks it provisioned (the sealed init, after the seal-v2 unmask;
+/* The sealed path (docs/product.md §4): the engine takes ownership of `buf` (malloc'd, `len`
+ * bytes: the unmasked bundle body its root is bound to). HDS_Engine_Free wipes and frees it. */
+void hds_engine_adopt(HDS_Engine *engine, uint8_t *buf, size_t len);
+/* The adopted buffer (NULL if none) and the engine's bound root. */
+const uint8_t *hds_engine_owned(const HDS_Engine *engine);
+const hds_root *hds_engine_root(const HDS_Engine *engine);
+
+/* Copies `dom` into the engine and marks it provisioned (the sealed init, after the seal-v3 unmask;
  * the host explicit init is provisioned at creation). Returns HDS_OK or HDS_ERR_ARG. */
 HDS_Result hds_engine_set_provisioned(HDS_Engine *engine, const hds_domain *dom);
 

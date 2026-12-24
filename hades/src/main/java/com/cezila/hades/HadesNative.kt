@@ -13,7 +13,14 @@ package com.cezila.hades
  * `RegisterNatives` table and are kept by consumer-rules.pro.
  */
 internal object HadesNative {
-    @JvmStatic external fun init(): Int
+    /** Creates an engine over the root bundle (docs/product.md §4); unprovisioned. */
+    @JvmStatic external fun init(bundle: ByteArray): Int
+
+    /** The library's package ID (16 bytes, public). */
+    @JvmStatic external fun packageId(): ByteArray
+
+    /** The library's ABI code (HDSB header byte 5). */
+    @JvmStatic external fun abi(): Int
 
     /** Provisions the domain over the root from the backend's env_dom (docs/harden.md §3). */
     @JvmStatic external fun provision(engine: Int, envDom: ByteArray)

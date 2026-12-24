@@ -6,9 +6,11 @@
  * diversified, hds_symbols.h) name. Nothing internal is linked in. It reads commands from stdin
  * (or a file), one per line, so a tracer can wrap the whole process.
  *
- * usage: hades_driver <library.so> [--script FILE] [--test-rng zero] [--env-dom FILE]
+ * usage: hades_driver <library.so> [--bundle FILE] [--script FILE] [--test-rng zero] [--env-dom FILE]
  *                     [--continue-unprovisioned]
  *
+ *   --bundle FILE     the root bundle given to HDS_Engine_Init (docs/product.md §4). Default: the
+ *                     library path with ".so" replaced by ".hdsb" (the build's lib<t>.hdsb).
  *   --test-rng zero   ATTACK CONTROL ONLY: before init, install an all-zero RNG stream through
  *                     hds_test_set_rng. Only the never-shipped hooks library exports it; with any
  *                     other library the driver refuses to start.
@@ -52,7 +54,7 @@ typedef int (*rng_fn)(void *, uint8_t *, size_t);
 
 static struct {
     void *h;
-    HDS_Result (*init)(HDS_Engine **);
+    HDS_Result (*init)(HDS_Engine **, const uint8_t *, size_t);
     HDS_Result (*provision)(HDS_Engine *, const uint8_t *, size_t);
     void (*free_engine)(HDS_Engine *);
     HDS_Result (*unwrap)(HDS_Engine *, const uint8_t *, size_t, HDS_KeyRef *);
@@ -313,7 +315,10 @@ static uint8_t *read_all(const char *path, size_t *len) {
 
 int main(int argc, char **argv) {
     FILE *in = stdin;
-    const char *lib = NULL, *script = NULL, *env_dom = NULL;
+    const char *lib = NULL, *script = NULL, *env_dom = NULL, *bundle_path = NULL;
+    char bundle_default[4096];
+    uint8_t *bundle = NULL;
+    size_t bundle_len = 0;
     int zero = 0, keep_going = 0, i;
     char *line = NULL;
     size_t cap = 0;
@@ -322,6 +327,8 @@ int main(int argc, char **argv) {
     for (i = 1; i < argc; i++) {
         if (strcmp(argv[i], "--script") == 0 && i + 1 < argc) {
             script = argv[++i];
+        } else if (strcmp(argv[i], "--bundle") == 0 && i + 1 < argc) {
+            bundle_path = argv[++i];
         } else if (strcmp(argv[i], "--env-dom") == 0 && i + 1 < argc) {
             env_dom = argv[++i];
         } else if (strcmp(argv[i], "--test-rng") == 0 && i + 1 < argc && strcmp(argv[i + 1], "zero") == 0) {
@@ -337,7 +344,7 @@ int main(int argc, char **argv) {
         }
     }
     if (lib == NULL) {
-        fprintf(stderr, "usage: hades_driver <library.so> [--script FILE] [--test-rng zero] [--env-dom FILE] "
+        fprintf(stderr, "usage: hades_driver <library.so> [--bundle FILE] [--script FILE] [--test-rng zero] [--env-dom FILE] "
                         "[--continue-unprovisioned]\n");
         return 2;
     }
@@ -368,10 +375,26 @@ int main(int argc, char **argv) {
             return 2;
         }
     }
-    if (api.init(&e) != HDS_OK || e == NULL) {
+    if (bundle_path == NULL) {
+        size_t n = strlen(lib);
+        if (n < 3 || strcmp(lib + n - 3, ".so") != 0 || n + 3 > sizeof bundle_default) {
+            fprintf(stderr, "hades_driver: no --bundle and %s does not end in .so\n", lib);
+            return 2;
+        }
+        memcpy(bundle_default, lib, n - 3);
+        memcpy(bundle_default + n - 3, ".hdsb", 6);
+        bundle_path = bundle_default;
+    }
+    bundle = read_all(bundle_path, &bundle_len);
+    if (bundle == NULL) {
+        fprintf(stderr, "hades_driver: cannot read the bundle %s\n", bundle_path);
+        return 2;
+    }
+    if (api.init(&e, bundle, bundle_len) != HDS_OK || e == NULL) {
         fprintf(stderr, "hades_driver: init failed\n");
         return 2;
     }
+    free(bundle); /* the engine holds its own copy */
     if (env_dom != NULL) {
         size_t n = 0;
         uint8_t *env = read_all(env_dom, &n);
@@ -390,7 +413,12 @@ int main(int argc, char **argv) {
     }
     while (getline(&line, &cap, in) != -1) run(e, line);
     free(line);
-    api.free_engine(e);
+    /* No HDS_Engine_Free: the process exits here, and since 6.3 the free wipes the engine's
+     * 758 KB bundle body. That wipe would be the last thing in every trace, after the final
+     * decrypt: a 758k-record tight loop that fills the masked-DCA period-detection window, so the
+     * batched trace never segments (CI run 51411780085, masked_dca_gate_zerorng: 0 of 48). An
+     * attacker's driver has no reason to free the engine either. */
+    (void)api.free_engine;
     if (in != stdin) fclose(in);
     return 0;
 }

@@ -16,13 +16,14 @@ countermeasure. `docs/attack-report.md` v2 has the before/after per layer and a 
   source-level obfuscation, the `TracerPid` debugger layer.
 - **Not measured:** Frida on the emulator (hosted-emulator infra, exit 143).
 
-**Phase 6 — Product: in progress (6.1 plan, 6.2 posture done).** `docs/product.md` v2: a factory
-package per customer request; the app build uses no customer secret; `hades-keytool` runs on the
-customer backend; the root arrives at run time as a bundle bound to the package; package updates
-keep `env_dom`, PERSISTENT and DEVICE blobs. `CLAUDE.md`, `design.md` and the README now describe
-a closed product whose attack reports go to customers; LICENSE is a proprietary notice (making the
-repo private is the owner's action). Per-device key delivery (ECDH) is Phase 7, before Payments
-(Phase 8). **Next: 6.3** (root from a bundle — crypto, plan mode).
+**Phase 6 — Product: in progress (6.1 plan, 6.2 posture, 6.3 root bundle done).** `docs/product.md`
+v2: a factory package per customer request; the app build uses no customer secret; `hades-keytool`
+runs on the customer backend; package updates keep `env_dom`, PERSISTENT and DEVICE blobs. Since
+6.3 (PR #54) the `.so` holds no root: it arrives at run time in a root bundle HDSB v1
+(`docs/table-format.md`), masked under M_exp ‖ D_16 and the package ID, with W bound to the root;
+seal v3 (KAT 7 + root hash in D_full, no `.data` slot). The generator's `measure` / `bundle` and the
+plugin build it until the keytool exists. Per-device key delivery (ECDH) is Phase 7, before Payments
+(Phase 8). **Next: 6.4** (`hades-keytool` — crypto, plan mode).
 
 **`harden.md` is never given to `wbc-attacker`.** Run the `attacks/local` container before every push.
 
@@ -49,7 +50,7 @@ Oracles and negative controls per step: `product.md` §12.
 
 - [x] 6.1 Phase 6 plan: `docs/product.md` v2, `design.md` roadmap (Phase 7 per-device keys, Phase 8 Payments)
 - [x] 6.2 Posture docs: `CLAUDE.md`, `design.md`, README describe a closed product; reports go to customers
-- [ ] 6.3 Runtime: root from a bundle (`product.md` §4; seal v3, KAT 7 + root hash in D, no `.data` seal slot)
+- [x] 6.3 Runtime: root from a bundle (`product.md` §4; seal v3, KAT 7 + root hash in D, no `.data` seal slot)
 - [ ] 6.4 `hades-keytool` (customer backend): keygen, bundle, domain, import
 - [ ] 6.5 `hades-factory`: request → package + record
 - [ ] 6.6 Feature selection (compile-time modules, `Unsupported`)
@@ -77,6 +78,10 @@ before/after and the honesty notes are in `docs/attack-report.md` v2 (§4 residu
   Keystore is an oracle; no attestation, no real second device tested.
 - **One root key per app until Phase 7:** breaking one device's root opens every captured Model A
   envelope of that app (`product.md` §9).
+- **Root bundle mask (6.3) is not a confidentiality boundary:** keyed by M (k_sc in the image), a
+  public D_16 and the public package ID. The `wbc-attacker` preview rebuilt every input from the
+  `.so` + public vectors (no byte-exact unmask in the time-box; one un-vendored CAVP GCM output
+  missing) — the real offline unmask and the re-measured numbers are 6.10.
 - **Phase 6 review item:** root bundle per package (recommended) or per device — decide with the 6.9
   keytool timing (`product.md` §11).
 
@@ -88,12 +93,13 @@ _(One line per area, latest only. Full detail and run links: `docs/attack-report
 - Reference: FIPS-197 + AESAVS 128/256, RFC 3394 + CAVP KW, CAVP GCM (31,500), CMAC, SHA-256/HMAC/KDFCTR (760) — all pass (run 48047507238)
 - Masked core (5.6): FIPS-197 + AESAVS 1,378 × 3 domains, 12,000-block differential, leak scan 0/16,600, shared masks 0/8,000, shuffle χ² within critical values — pass (run 50935309465)
 - GCM / KW / CMAC / HDS1 / SESSION / DEVICE over handles: CAVP + differentials + every bit flip rejected — pass (run 50935309465)
-- Sealed library + tamper sweep: KATs 7/7, 0 working keys under 1,000 flips, data bytes all silent (run 48084232068; still passing in 50935309465)
+- Sealed library from a root bundle (6.3): M / D_16 / D_full C == JVM, KATs 7/7, 8/8 malformed bundles refused, wrong package / library silent; `.so` sweep 0 working keys under 1,000 flips, data bytes all silent; bundle-body sweep 532/532 silent (root 500, y 16, W 16; W was 6/16 before binding W to the root) — plain + 3 code seeds (run 51411780085)
 - BoringSSL differential: all 7 families pass (run 50935309465)
 - Root v4 (5.7): C.1 × 3 stages × 3 seeds, 10,200-block differential, AESAVS 284, RFC 3394 + 500 CAVP KW, v1/v2/v3 rejected, `root_fault_test` (128 faults in rounds 7–10 contaminated; `nodfa` control gives the 4-byte DFA pattern) — pass (run 51047913526)
 - Anti-instrumentation (5.9): runtime suite 57/57 Linux Debug ASan incl. `ai_test` (corrupted snapshot of each of 19 guarded routines + a real forked ptrace tracer → silent garbage; `ai_test_noai` all correct); host gdb gate `debugger_control_noai`/`debugger_shipped` green (run 51182960158)
 - Plain + 3 code seeds: 58/58 and 59/59 each (run 51047913526)
-- Android (API 34 emulator): HadesApiTest 15/15, DemoPayloadTest 3/3 (run 50935309465); plugin TestKit 4/4 (run 48127400810)
+- Runtime suite (6.3): plain 60/60, code seeds 61/61 each; BoringSSL D1–D7 match (run 51411780085)
+- Android (API 34 emulator): HadesApiTest 18/18 (incl. the 3 bundle tests), DemoPayloadTest 3/3; plugin TestKit 4/4; generator 84/84 (run 51411780085)
 
 **Security (Release sealed, example secrets; `wbc-attacker`). Phase 5 close — all from one run
 51321978242, commit `8c81f4e`, unless marked historical:**
@@ -104,7 +110,7 @@ _(One line per area, latest only. Full detail and run links: `docs/attack-report
 - RNG neutralization (5.6): `LD_PRELOAD` getrandom reaches `m52` → **0** calls on shipped (inline syscall)
 - E rebuild offline (5.4): before 74 s → KEY MATCH (historical, run 50805959641); after **not rebuilt**, 210 s, 0 hits — E left the image
 - Code lifting (5.5): PERSISTENT + E → KEY MATCH, DEVICE+`d_sec` gate → KEY MATCH; DEVICE without `d_sec` **not recovered** (5 imports rejected)
-- HDS1 forgery (5.8a), decoys n=7: `nodecoy` forges (6 candidates, 1 imported) → shipped **not recovered** (5 candidates, 0 imported); `[M]`-trace extractor only — debugger fold read / E→k_mac lift unaffected
+- HDS1 forgery (5.8a), decoys n=7: `nodecoy` forges (6 candidates, 1 imported) → shipped **not recovered** (5 candidates, 0 imported); same outcome on the 6.3 bundle build, acquisition 255 s → 2,701 s for 6 queries (every traced run now includes the bundle unmask, run 51444609079); `[M]`-trace extractor only — debugger fold read / E→k_mac lift unaffected
 - Obfuscation (5.8b): static time-to-locate the domain unmask **~10–15 min on both** `noobf` and shipped — **no gain**; not whole-program CFF (100 funcs both, top func identical size, +2.3 % `.text`). Recorded null
 - Anti-instrumentation (5.9): host gdb — shipped SILENT 0/51 unwraps (`noai` HARNESS OK 180/180), but **bypassed** — `read(2)`-buffer TracerPid rewrite restores HARNESS OK 180/180, ~0.9 s, no code touched; hw breakpoints + memory reads undetected (historical, run 51182960158). **Frida emulator before/after: not measured (hosted-emulator infra, exit 143)**
 - Blind end-to-end on shipped: **no clear key** under debugger + TracerPid-bypass + full memory scan; round-9 ptrace fault and masked-DCA re-alignment **not built within budget**

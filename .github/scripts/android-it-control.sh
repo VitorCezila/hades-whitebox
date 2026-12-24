@@ -25,10 +25,12 @@ python3 -I - build/android-it/perturbed <<'PY'
 import glob, sys, xml.etree.ElementTree as ET
 
 must_fail = {"modelADifferential", "cavpGcmDecrypt", "persistentExportImportRoundTrip",
-             "sessionAcrossTwoInstances", "wrapAndUnwrapWithKek", "deviceExportRestartImport"}
+             "sessionAcrossTwoInstances", "wrapAndUnwrapWithKek", "deviceExportRestartImport",
+             "tamperedBundleFailsSilently"}  # 6.3: decrypts with the good bundle first
 must_pass = {"everyEnvelopeBitFlipIsInvalidBlob", "usageIsEnforced", "handlesAreChecked",
              "argumentsAreChecked", "tableFullAfter64Keys", "wrongThreadAndClosedInstanceThrow",
-             "deviceScopeGates", "lostKeystoreKeyVoidsDeviceBlobs", "provisioningGate"}
+             "deviceScopeGates", "lostKeystoreKeyVoidsDeviceBlobs", "provisioningGate",
+             "bundleMatchesThisBuild", "structurallyBadBundleIsInvalidBlob"}  # 6.3: no decrypt
 # A caught perturbation is an assertion on the output bytes ("arrays first differed at element
 # [0]"), never a crash or an exception: any other failure cause does not count as caught.
 status = {}

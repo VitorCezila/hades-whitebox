@@ -72,6 +72,16 @@ int hds_kdf_ctr_hmac_sha256_raw(const uint8_t *ki, size_t ki_len, const uint8_t 
 int hds_kdf_hmac_sha256(const uint8_t *ki, size_t ki_len, const uint8_t *label, size_t label_len,
                         const uint8_t *context, size_t context_len, uint8_t *out, size_t out_len);
 
+/*
+ * buf ⊕= hds_kdf_hmac_sha256(ki, label, context, len): the same key stream (L = 8·len), XORed into
+ * buf in place, one 32-byte block at a time, so no second buffer of len bytes is needed (the root
+ * bundle unmask, docs/product.md §4). Returns 0, or -1 under the same conditions as above; on -1
+ * buf is left unchanged.
+ */
+int hds_kdf_hmac_sha256_xor(const uint8_t *ki, size_t ki_len, const uint8_t *label,
+                            size_t label_len, const uint8_t *context, size_t context_len,
+                            uint8_t *buf, size_t len);
+
 #ifdef __cplusplus
 }
 #endif

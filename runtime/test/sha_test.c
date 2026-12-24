@@ -293,11 +293,66 @@ static void test_refusals(sha2_tally *t)
     }
 }
 
+/* hds_kdf_hmac_sha256_xor == buf ⊕ hds_kdf_hmac_sha256 at edge lengths and at the root-bundle body
+ * length (docs/product.md §4: 758,480 B). The expected side is built from the plain KDF, a
+ * different code path through kdf_ctr. Under --perturb-ref one expected bit is flipped, which this
+ * check must catch. Also: -1 leaves buf unchanged. */
+static void test_kdf_xor(sha2_tally *t)
+{
+    static const size_t lens[] = {1, 31, 32, 33, 64, 176, 1000, 758480};
+    static const uint8_t label[] = "hades/bundle/v1";
+    uint8_t ki[64], ctx[16];
+    size_t k, i;
+    for (i = 0; i < sizeof ki; i++) ki[i] = (uint8_t)(0xa5 ^ (i * 7));
+    for (i = 0; i < sizeof ctx; i++) ctx[i] = (uint8_t)(i * 13 + 1);
+    for (k = 0; k < sizeof lens / sizeof lens[0]; k++) {
+        size_t n = lens[k];
+        uint8_t *buf = (uint8_t *)malloc(n), *ks = (uint8_t *)malloc(n), *want = (uint8_t *)malloc(n);
+        if (buf == NULL || ks == NULL || want == NULL) {
+            printf("FATAL [%s] out of memory\n", t->name);
+            t->fatal = 1;
+            free(buf);
+            free(ks);
+            free(want);
+            return;
+        }
+        for (i = 0; i < n; i++) buf[i] = (uint8_t)(i * 31 + n);
+        if (hds_kdf_hmac_sha256(ki, sizeof ki, label, sizeof label - 1, ctx, sizeof ctx, ks, n) != 0) {
+            t->fail++;
+            printf("FAIL [%s] plain KDF refused len %u\n", t->name, (unsigned)n);
+        } else {
+            for (i = 0; i < n; i++) want[i] = (uint8_t)(buf[i] ^ ks[i]);
+            if (g_perturb) want[n / 2] ^= 0x10u;
+            if (hds_kdf_hmac_sha256_xor(ki, sizeof ki, label, sizeof label - 1, ctx, sizeof ctx, buf, n) != 0 ||
+                memcmp(buf, want, n) != 0) {
+                t->fail++;
+                printf("FAIL [%s] KDF-XOR differs from buf ^ KDF at len %u\n", t->name, (unsigned)n);
+            } else {
+                t->pass++;
+            }
+        }
+        free(buf);
+        free(ks);
+        free(want);
+    }
+    {
+        uint8_t b[8] = {1, 2, 3, 4, 5, 6, 7, 8}, c[8];
+        memcpy(c, b, sizeof b);
+        if (hds_kdf_hmac_sha256_xor(ki, 32, label, 4, NULL, 0, b, 0) == -1 &&
+            hds_kdf_hmac_sha256_xor(ki, 32, label, 4, NULL, 0, NULL, 8) == -1 && memcmp(b, c, sizeof b) == 0) {
+            t->pass++;
+        } else {
+            t->fail++;
+            printf("FAIL [%s] KDF-XOR argument check is wrong\n", t->name);
+        }
+    }
+}
+
 int main(int argc, char **argv)
 {
     static const sha2_impl oneshot = {rt_sha256, rt_hmac, rt_kdf_ctr};
     static const sha2_impl chunked = {rt_sha256_chunked, rt_hmac_chunked, rt_kdf_ctr};
-    sha2_tally sets[10] = {
+    sha2_tally sets[11] = {
         {"SHA-256 FIPS 180-4 examples", 0, 0, 0, 0},
         {"SHA-256 CAVP ShortMsg + LongMsg (one-shot)", 0, 0, 0, 0},
         {"SHA-256 CAVP ShortMsg + LongMsg (chunked)", 0, 0, 0, 0},
@@ -308,6 +363,7 @@ int main(int argc, char **argv)
         {"differential vs reference: KDF (labelled + raw)", 0, 0, 0, 0},
         {"generator KDF fixtures (seal contract)", 0, 0, 0, 0},
         {"KDF argument refusals", 0, 0, 0, 0},
+        {"KDF-XOR in place == buf ^ KDF (bundle unmask)", 0, 0, 0, 0},
     };
     unsigned total_pass = 0, total_fail = 0, k;
     int fatal = 0;
@@ -337,6 +393,7 @@ int main(int argc, char **argv)
     diff_kdf(&sets[7]);
     check_fixtures(argv[2], &sets[8]);
     test_refusals(&sets[9]);
+    test_kdf_xor(&sets[10]);
 
     printf("\nSummary:\n");
     for (k = 0; k < sizeof(sets) / sizeof(sets[0]); k++) {

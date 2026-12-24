@@ -24,8 +24,7 @@ class CodeHeadersTest {
 
     /** The arrays EmbedEmitter writes (docs/android.md §4). */
     private val EMBEDDED_OBJECTS = sortedSetOf(
-        "hds_emb_k_sc", "hds_emb_kat_e", "hds_emb_root", "hds_emb_root_kat_in", "hds_emb_seal",
-        "hds_emb_selftest_domain",
+        "hds_emb_k_sc", "hds_emb_kat_e", "hds_emb_package_id", "hds_emb_selftest_domain",
     )
 
     private fun seeds(n: Int): List<ByteArray> {
@@ -175,7 +174,7 @@ class CodeHeadersTest {
             }
             val (a, b) = CodeHeaders.drawSealLabelSplit(seed)
             val raw = ByteArray(a.size) { (a[it].toInt() xor b[it].toInt()).toByte() }
-            assertEquals("hades/seal/v2", String(raw, Charsets.US_ASCII))
+            assertEquals("hades/seal/v3", String(raw, Charsets.US_ASCII))
             assertFalse(a.contentEquals(b)) // the split actually mixes
         }
     }

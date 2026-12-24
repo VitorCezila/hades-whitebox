@@ -85,7 +85,14 @@ engineer" demonstration (`docs/android.md` §5.4).
 - **`E` itself — not a barrier here.** It is a static per-app encoding; once `HDSE` is
   recovered, `E⁻¹` decodes every `ê` of the app. The pre-seal image exposes `E` directly.
 
-## Negative control (pre-seal image)
+## Negative control (pre-seal image) — retired in step 6.3
+
+Seal v3 (`docs/product.md` §4) writes nothing into the library: there is no pre-seal image and no
+marker, so this control no longer exists (`attacks/CMakeLists.txt`). The wrong-bundle control is
+`driver_control_wrongpkg_silent`. Since 6.3 `seal.py` reads the root through the assisted unmask
+of the build's bundle (`hades_tables.read_target`); its model is still seal v2 (W in a writable
+segment), so on the seal-v3 target it records "could not reconstruct HDSE". Re-modelling it for
+the bundle is part of step 6.10. The text below is the 4.6 record.
 
 Against `libhades_unsealed.so` the cost **collapses — in seal-slot location, not key recovery**.
 Pre-seal is detected **structurally, before any oracle or decode**, by the 176-byte marker
@@ -121,7 +128,7 @@ ctest --test-dir build/attacks -R domain_seal --output-on-failure
 #   domain_seal_rebuild_target   GATE: E rebuilt from libhades_sealed.so decodes the fixture
 #                                to its published key; patched+resealed passes KATs, patched
 #                                alone is silent
-#   domain_seal_negctl_unsealed  CONTROL: libhades_unsealed.so -> COST COLLAPSED
+#   (domain_seal_negctl_unsealed, the pre-seal control, retired with seal v3 in step 6.3)
 ```
 
 Directly:

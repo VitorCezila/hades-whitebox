@@ -2,7 +2,11 @@
 # ELF shared objects loaded with dlopen.
 #
 # The libraries come from a SEPARATE Release configure of runtime/ (the shipped configuration:
-# no sanitizer, -fvisibility=hidden, -z text, stripped, sealed), with the attack controls on:
+# no sanitizer, -fvisibility=hidden, -z text, stripped), with the attack controls on. Since seal v3
+# (6.3, docs/product.md §4) no library holds a root: each lib<t>.so has its root bundle lib<t>.hdsb
+# and measure file lib<t>.pkg next to it. The driver loads the bundle; the table-carving attacks
+# remove its mask with the .pkg (ASSISTED UNMASK, hades_tables.read_target; the offline unmask is
+# step 6.10):
 #   cmake -S runtime -B build/runtime-rel -DCMAKE_BUILD_TYPE=Release -DHADES_ATTACK_CONTROLS=ON \
 #         -DHADES_TEST_BLOB_DIR=... -DHADES_GENERATOR=...
 #   cmake --build build/runtime-rel --target hades_sealed hades_sealed_th hades_sealed_stagea hades_sealed_m52
@@ -12,7 +16,7 @@
 #   libhades_sealed.so          the measured target (example secrets)
 #   libhades_sealed_stagea.so   CONTROL: stage A tables (no internal encodings)
 #   libhades_sealed_th.so       CONTROL: test hooks, incl. hds_test_set_rng (zero-mask RNG)
-#   libhades_unsealed.so        CONTROL: the pre-seal image
+#   libhades_sealed_wrongpkg.hdsb  CONTROL: the target's bundle masked for another package ID
 #   libhades_sealed_m52.so      CONTROL (optional, 5.6): the 5.2 masked core + libc getrandom
 # The controls are built only by the `attacks` CI job and never shipped.
 #
@@ -35,7 +39,8 @@ set(HADES_ATTACK_LIB_DIR "" CACHE PATH "Directory with the Release sealed librar
 set(HADES_TEST_BLOB_DIR "" CACHE PATH "generator/build/test-blobs (exportTestBlobs)")
 set(HADES_CODE_HEADERS_DIR "" CACHE PATH "hds_consts.h + hds_symbols.h of the target's code seed (unset: plain)")
 
-foreach(_lib libhades_sealed.so libhades_sealed_stagea.so libhades_sealed_th.so libhades_unsealed.so)
+foreach(_lib libhades_sealed.so libhades_sealed.hdsb libhades_sealed.pkg libhades_sealed_stagea.so
+             libhades_sealed_stagea.hdsb libhades_sealed_th.so libhades_sealed_th.hdsb libhades_sealed_wrongpkg.hdsb)
   if(NOT EXISTS ${HADES_ATTACK_LIB_DIR}/${_lib})
     message(FATAL_ERROR "${HADES_ATTACK_LIB_DIR}/${_lib} missing: build runtime/ in Release with "
                         "-DHADES_ATTACK_CONTROLS=ON (see the header of this file)")
@@ -98,9 +103,13 @@ add_test(NAME driver_control_stagea COMMAND ${_run} -DLIB=${_lib}/libhades_seale
          -DOUT=${CMAKE_CURRENT_BINARY_DIR}/out_stagea.txt -DMODE=check -P ${CMAKE_CURRENT_SOURCE_DIR}/common/run_driver.cmake)
 add_test(NAME driver_control_zero_rng COMMAND ${_run} -DLIB=${_lib}/libhades_sealed_th.so -DZERO_RNG=ON
          -DOUT=${CMAKE_CURRENT_BINARY_DIR}/out_zero_rng.txt -DMODE=check -P ${CMAKE_CURRENT_SOURCE_DIR}/common/run_driver.cmake)
-# The pre-seal image has no valid seal: nothing may unwrap.
-add_test(NAME driver_control_unsealed_silent COMMAND ${_run} -DLIB=${_lib}/libhades_unsealed.so
-         -DOUT=${CMAKE_CURRENT_BINARY_DIR}/out_unsealed.txt -DMODE=check-silent -P ${CMAKE_CURRENT_SOURCE_DIR}/common/run_driver.cmake)
+# The target with a bundle for another package ID (6.3; replaces the pre-seal image control, which
+# no longer exists: nothing is written into the library): nothing may unwrap. The garbage root makes
+# env_dom fail its KW check, so provision is the ordinary INVALID_BLOB of a bad input; CONTINUE runs
+# the script anyway (every key operation then fails) and check-silent counts the unwraps.
+add_test(NAME driver_control_wrongpkg_silent COMMAND ${_run} -DLIB=${_lib}/libhades_sealed.so
+         -DBUNDLE=${_lib}/libhades_sealed_wrongpkg.hdsb -DCONTINUE=ON
+         -DOUT=${CMAKE_CURRENT_BINARY_DIR}/out_wrongpkg.txt -DMODE=check-silent -P ${CMAKE_CURRENT_SOURCE_DIR}/common/run_driver.cmake)
 set_tests_properties(driver_shipped driver_control_stagea driver_control_zero_rng PROPERTIES
   FIXTURES_REQUIRED harness_script PASS_REGULAR_EXPRESSION "HARNESS OK" FAIL_REGULAR_EXPRESSION "HARNESS FAILED")
 # 5.6 (docs/harden.md §6 "Metric"): the "before" control libhades_sealed_m52.so (the 5.2 masked
@@ -128,7 +137,7 @@ add_test(NAME rng_preload_shipped COMMAND ${_run} -DLIB=${_lib}/libhades_sealed.
 set_tests_properties(rng_preload_shipped PROPERTIES FIXTURES_REQUIRED harness_script
   PASS_REGULAR_EXPRESSION "zero_getrandom: 0 calls intercepted" FAIL_REGULAR_EXPRESSION "HARNESS FAILED")
 
-set_tests_properties(driver_control_unsealed_silent PROPERTIES
+set_tests_properties(driver_control_wrongpkg_silent PROPERTIES
   FIXTURES_REQUIRED harness_script PASS_REGULAR_EXPRESSION "SILENT OK" FAIL_REGULAR_EXPRESSION "SILENT FAILED")
 
 # 5.7 (docs/harden.md §7): the anti-DFA "before" control libhades_sealed_nodfa.so (the shipped
@@ -537,19 +546,13 @@ add_test(NAME domain_seal_rebuild_target COMMAND ${PYTHON3} ${_seal}
 set_tests_properties(domain_seal_rebuild_target PROPERTIES FIXTURES_REQUIRED harness_script
   PASS_REGULAR_EXPRESSION "could not reconstruct HDSE" FAIL_REGULAR_EXPRESSION "KEY MATCH")
 
-# NEGATIVE CONTROL (§7 row 4.6): the same measurement against the pre-seal image. The cost
-# COLLAPSES -- the marker is still in .data and no seal is applied, so E is recovered without
-# reconstructing M||D and no existing seal must be located. The decoded key still matches (the
-# decode + keycheck pipeline is sound); seal.py reports the collapse flag (reconstructed_md=false,
-# seal_located=marker). Recorded; must show the collapse.
-add_test(NAME domain_seal_negctl_unsealed COMMAND ${PYTHON3} ${_seal}
-         --library ${_lib}/libhades_unsealed.so ${_seal_common}
-         --out ${CMAKE_CURRENT_BINARY_DIR}/reports/domain_seal_unsealed.json
-         --budget-cpu-s 1800)
-set_tests_properties(domain_seal_negctl_unsealed PROPERTIES FIXTURES_REQUIRED harness_script
-  PASS_REGULAR_EXPRESSION "COST COLLAPSED \\(no seal to undo\\)"
-  FAIL_REGULAR_EXPRESSION "NEGATIVE CONTROL FAILED")
-
+# The 4.6 NEGATIVE CONTROL against the pre-seal image (marker still in .data, "COST COLLAPSED") is
+# gone with seal v3 (6.3, docs/product.md §4): nothing is written into the library any more, so a
+# pre-seal image does not exist and there is no marker to find. seal.py still models seal v2 (W in a
+# writable segment of the .so); on the seal-v3 target it records "could not reconstruct HDSE"
+# above. Re-modelling the E rebuild for the bundle (W in the bundle body, D_full) is part of the
+# offline-unmask measurement of step 6.10, by the wbc-attacker. The wrong-bundle control is
+# driver_control_wrongpkg_silent.
 # 4.7 T4 HDS1 import-verify forgery oracle (attacks/hds1, wbc-attacker). docs/attacks.md §3, §7 row
 # 4.7; docs/key-domain.md §9 (the HDS1 blob layout) and §9.2 (the import verify folds
 # (t0 XOR T_blob) XOR t1 into one OR; a debugger/tracer there reads the correct tag T of any blob it
@@ -571,6 +574,14 @@ set(_forge_common --keycheck $<TARGET_FILE:hds_keycheck>
                   --env-dom ${_env_dom}
                   --code-seed ${_code_seed_label})
 
+# Forgery budgets. One traced driver run per query (6 queries). Since 6.3 every traced run also
+# traces the bundle unmask at init (758 KB KDF-XOR) and the root hash at provision: ~475 s and ~35 GB
+# of text per run (CI run 51423190289), against ~42 s and 4.3 GB in Phase 5 (run 51321978242, whole
+# forgery 255 s). The attack and its queries are unchanged; only the budget grows so the 6 queries fit
+# (the acquisition deadline is 0.6 of the CPU budget). User decision 2026-12-23.
+set(_forge_budget 6000)
+set(_forge_timeout 4200)
+
 # GATE / BEFORE (oracle, §7 row 4.7; step 5.8a "before"): against the pre-countermeasure control
 # libhades_sealed_nodecoy.so (the HDS1 verify decoys switched off), the never-issued forged blob is
 # ACCEPTED after the oracle recovers its tag, and the imported key passes a reference GCM check under
@@ -583,8 +594,8 @@ if(EXISTS ${_lib}/libhades_sealed_nodecoy.so)
   add_test(NAME hds1_forge_gate_nodecoy COMMAND ${PYTHON3} ${_forge}
            --library ${_lib}/libhades_sealed_nodecoy.so ${_forge_common} --gate
            --out ${CMAKE_CURRENT_BINARY_DIR}/reports/hds1_forge_nodecoy.json
-           --budget-cpu-s 1800)
-  set_tests_properties(hds1_forge_gate_nodecoy PROPERTIES LABELS needs_tools TIMEOUT 1200
+           --budget-cpu-s ${_forge_budget})
+  set_tests_properties(hds1_forge_gate_nodecoy PROPERTIES LABELS needs_tools TIMEOUT ${_forge_timeout}
     PASS_REGULAR_EXPRESSION "FORGERY ACCEPTED" FAIL_REGULAR_EXPRESSION "GATE FAILED")
 
   # NEGATIVE CONTROL (§7 row 4.7), paired with the BEFORE gate: the SAME forged blob against the SAME
@@ -607,8 +618,8 @@ endif()
 add_test(NAME hds1_forge_target_shipped COMMAND ${PYTHON3} ${_forge}
          --library ${_lib}/libhades_sealed.so ${_forge_common} --target
          --out ${CMAKE_CURRENT_BINARY_DIR}/reports/hds1_forge_shipped.json
-         --budget-cpu-s 1800)
-set_tests_properties(hds1_forge_target_shipped PROPERTIES LABELS needs_tools TIMEOUT 1200
+         --budget-cpu-s ${_forge_budget})
+set_tests_properties(hds1_forge_target_shipped PROPERTIES LABELS needs_tools TIMEOUT ${_forge_timeout}
   PASS_REGULAR_EXPRESSION "FORGERY NOT RECOVERED" FAIL_REGULAR_EXPRESSION "FORGERY ACCEPTED")
 
 # Tool-free self-test of the tag-extraction math (mirrors masked_dca_selftest): recover_tag must

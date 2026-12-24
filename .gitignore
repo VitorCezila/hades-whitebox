@@ -44,6 +44,8 @@ Thumbs.db
 *.hdsr
 # Generated domain-encoding files (docs/table-format.md, HDSE) are build outputs too.
 *.hdse
+# Root bundles (docs/table-format.md, HDSB) hold the masked root tables: build outputs.
+*.hdsb
 hades_root_blob.c
 secrets/
 .env

@@ -93,8 +93,9 @@ release.
 The cryptographic core lives in C (far harder to reverse than Dex bytecode). The Kotlin API never
 holds key logic — it only passes handles.
 
-This is the Phase 6 target shape (`docs/product.md`). Until steps 6.3–6.5 land, the root is still
-embedded in the `.so`'s `.rodata`, and the Gradle plugin is the only build path.
+This is the Phase 6 target shape (`docs/product.md`). Since step 6.3 the root comes to the runtime in
+a root bundle (`HDS_Engine_Init(engine, bundle, len)`, seal v3); until steps 6.4–6.5 land, the
+generator builds the bundle and the Gradle plugin is the only build path.
 
 ---
 

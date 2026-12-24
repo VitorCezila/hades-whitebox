@@ -26,6 +26,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "hds_embedded.h"
 #include "hds_engine.h"
 
 #define JNI_MAX_ENGINES 16
@@ -115,29 +116,61 @@ static jbyteArray copy_out(JNIEnv *env, const uint8_t *buf, size_t len) {
 
 /* ---- natives (static methods of com.cezila.hades.HadesNative) ------------------------------ */
 
-static jint n_init(JNIEnv *env, jclass cls) {
+/* Init from the root bundle (docs/product.md §4). A structurally bad bundle throws InvalidBlob; a
+ * well-formed but wrong one (another package, a tampered byte) initializes, and every key operation
+ * then fails (it is not detected here). */
+static jint n_init(JNIEnv *env, jclass cls, jbyteArray bundle) {
     HDS_Engine *e = NULL;
+    uint8_t *b = NULL;
+    size_t n = 0;
     HDS_Result r;
     jint ref = 0;
     int i;
     (void)cls;
-    pthread_mutex_lock(&engines_lock);
-    for (i = 0; i < JNI_MAX_ENGINES; i++) {
-        if (engines[i].engine == NULL) break;
-    }
-    if (i == JNI_MAX_ENGINES) {
-        r = HDS_ERR_TABLE_FULL;
-    } else {
-        r = HDS_Engine_Init(&e); /* binds the root; unprovisioned until n_provision (hds_engine.h) */
-        if (r == HDS_OK) {
-            if (engines[i].gen == 0) engines[i].gen = 1;
-            engines[i].engine = e;
-            ref = (jint)(((uint32_t)engines[i].gen << 8) | (uint32_t)i);
+    r = copy_in(env, bundle, &b, &n);
+    if (r == HDS_OK) {
+        pthread_mutex_lock(&engines_lock);
+        for (i = 0; i < JNI_MAX_ENGINES; i++) {
+            if (engines[i].engine == NULL) break;
         }
+        if (i == JNI_MAX_ENGINES) {
+            r = HDS_ERR_TABLE_FULL;
+        } else {
+            r = HDS_Engine_Init(&e, b, n); /* unmasks and binds the root; unprovisioned until n_provision */
+            if (r == HDS_OK) {
+                if (engines[i].gen == 0) engines[i].gen = 1;
+                engines[i].engine = e;
+                ref = (jint)(((uint32_t)engines[i].gen << 8) | (uint32_t)i);
+            }
+        }
+        pthread_mutex_unlock(&engines_lock);
     }
-    pthread_mutex_unlock(&engines_lock);
+    jni_free(b, n); /* the engine holds its own copy */
     throw_result(env, r);
     return ref;
+}
+
+/* The package ID this library was built with (public: the app sends it to fetch its bundle). */
+static jbyteArray n_package_id(JNIEnv *env, jclass cls) {
+    (void)cls;
+    return copy_out(env, hds_emb_package_id, HDS_EMB_PACKAGE_ID_LEN);
+}
+
+/* The ABI code of this library (HDSB header byte 5): 1 arm64-v8a, 2 armeabi-v7a, 3 x86_64, 4 x86. */
+static jint n_abi(JNIEnv *env, jclass cls) {
+    (void)env;
+    (void)cls;
+#if defined(__aarch64__)
+    return 1;
+#elif defined(__arm__)
+    return 2;
+#elif defined(__x86_64__)
+    return 3;
+#elif defined(__i386__)
+    return 4;
+#else
+    return 0x7f;
+#endif
 }
 
 static void n_free(JNIEnv *env, jclass cls, jint eref) {
@@ -417,7 +450,9 @@ static jbyteArray n_decrypt(JNIEnv *env, jclass cls, jint eref, jint key, jbyteA
 }
 
 static const JNINativeMethod natives[] = {
-    {"init", "()I", (void *)n_init},
+    {"init", "([B)I", (void *)n_init},
+    {"packageId", "()[B", (void *)n_package_id},
+    {"abi", "()I", (void *)n_abi},
     {"provision", "(I[B)V", (void *)n_provision},
     {"newDeviceSecret", "(I)[B", (void *)n_new_device_secret},
     {"bindDevice", "(I[B)V", (void *)n_bind_device},

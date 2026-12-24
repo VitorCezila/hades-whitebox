@@ -27,7 +27,7 @@ class MainActivity : ComponentActivity() {
         val result = try {
             val payload = DemoPayload.fromAssets(assets)
             val envDom = assets.open("env_dom.bin").use { it.readBytes() }
-            Hades.init(this).use { h ->
+            Hades.init(this, rootBundle(this)).use { h ->
                 h.provision(envDom) // bind the protected domain over the root (docs/harden.md §3)
                 "Decrypted:\n\n" + String(payload.open(h), Charsets.UTF_8)
             }

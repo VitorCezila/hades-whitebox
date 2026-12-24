@@ -220,16 +220,16 @@ void hds_hmac_sha256(const uint8_t *key, size_t key_len, const uint8_t *data, si
  * labelled form needs no buffer: (label ‖ 0x00 ‖ context) then [L]_32. */
 static int kdf_ctr(const uint8_t *ki, size_t ki_len, const uint8_t *p1, size_t n1,
                    const uint8_t *p2, size_t n2, const uint8_t *p3, size_t n3, int sep,
-                   uint8_t *out, size_t out_len)
+                   int xor_into, uint8_t *out, size_t out_len)
 {
     static const uint8_t zero = 0x00;
     hds_hmac_sha256_ctx keyed, c;
     uint8_t ctr[4], k[HDS_SHA256_LEN];
     uint32_t i;
-    size_t done, take;
+    size_t done, take, j;
 
     if (out == NULL || out_len == 0 || out_len > 0x1fffffffu) { /* 8·out_len < 2^32 */
-        if (out != NULL) {
+        if (out != NULL && !xor_into) {
             memset(out, 0, out_len);
         }
         return -1;
@@ -251,7 +251,13 @@ static int kdf_ctr(const uint8_t *ki, size_t ki_len, const uint8_t *p1, size_t n
         if (take > HDS_SHA256_LEN) {
             take = HDS_SHA256_LEN;
         }
-        memcpy(out + done, k, take);
+        if (xor_into) {
+            for (j = 0; j < take; j++) {
+                out[done + j] ^= k[j];
+            }
+        } else {
+            memcpy(out + done, k, take);
+        }
         done += take;
     }
     wipe(k, sizeof(k));
@@ -262,7 +268,7 @@ static int kdf_ctr(const uint8_t *ki, size_t ki_len, const uint8_t *p1, size_t n
 int hds_kdf_ctr_hmac_sha256_raw(const uint8_t *ki, size_t ki_len, const uint8_t *fixed,
                                 size_t fixed_len, uint8_t *out, size_t out_len)
 {
-    return kdf_ctr(ki, ki_len, fixed, fixed_len, NULL, 0, NULL, 0, 0, out, out_len);
+    return kdf_ctr(ki, ki_len, fixed, fixed_len, NULL, 0, NULL, 0, 0, 0, out, out_len);
 }
 
 int hds_kdf_hmac_sha256(const uint8_t *ki, size_t ki_len, const uint8_t *label, size_t label_len,
@@ -270,5 +276,14 @@ int hds_kdf_hmac_sha256(const uint8_t *ki, size_t ki_len, const uint8_t *label, 
 {
     uint8_t l[4];
     store_be32(l, (uint32_t)(out_len << 3)); /* only read when out_len passes the range check */
-    return kdf_ctr(ki, ki_len, label, label_len, context, context_len, l, 4, 1, out, out_len);
+    return kdf_ctr(ki, ki_len, label, label_len, context, context_len, l, 4, 1, 0, out, out_len);
+}
+
+int hds_kdf_hmac_sha256_xor(const uint8_t *ki, size_t ki_len, const uint8_t *label,
+                            size_t label_len, const uint8_t *context, size_t context_len,
+                            uint8_t *buf, size_t len)
+{
+    uint8_t l[4];
+    store_be32(l, (uint32_t)(len << 3)); /* only read when len passes the range check */
+    return kdf_ctr(ki, ki_len, label, label_len, context, context_len, l, 4, 1, 1, buf, len);
 }

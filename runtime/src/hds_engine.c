@@ -100,7 +100,9 @@ typedef char dev_len_matches_header[(HDS1_DEV_LEN_128 == HDS_HDS1_DEV_LEN_128 &&
 typedef char dev_mac_len_matches[(DEV_MAC_KEY_LEN == HDS_DOMAIN_MAC_KEY_LEN) ? 1 : -1];
 
 struct hds_engine {
-    hds_root root;      /* points into the caller's blob (zero-copy) */
+    hds_root root;      /* points into the caller's blob (zero-copy), or into `owned` (sealed) */
+    uint8_t *owned;     /* sealed path: the unmasked bundle body (docs/product.md §4); freed here */
+    size_t owned_len;
     hds_domain dom;     /* E of the data seed; valid only once provisioned */
     uint8_t provisioned; /* 0 until the domain is loaded (Phase 5, docs/harden.md §3) */
     uint8_t dev_bound;   /* 1 once bound to a device secret (harden.md §4); 0 after (re)provision */
@@ -445,8 +447,26 @@ HDS_Result hds_engine_init_explicit(HDS_Engine **engine, const uint8_t *root_blo
     return res;
 }
 
+void hds_engine_adopt(HDS_Engine *engine, uint8_t *buf, size_t len) {
+    if (engine == NULL) return;
+    engine->owned = buf;
+    engine->owned_len = buf != NULL ? len : 0;
+}
+
+const uint8_t *hds_engine_owned(const HDS_Engine *engine) {
+    return engine != NULL ? engine->owned : NULL;
+}
+
+const hds_root *hds_engine_root(const HDS_Engine *engine) {
+    return engine != NULL ? &engine->root : NULL;
+}
+
 void HDS_Engine_Free(HDS_Engine *engine) {
     if (engine == NULL) return;
+    if (engine->owned != NULL) {
+        wipe(engine->owned, engine->owned_len);
+        free(engine->owned);
+    }
     wipe(engine, sizeof *engine);
     free(engine);
 }

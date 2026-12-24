@@ -107,12 +107,14 @@ jobs:
       # - bssl_diff_test (docs/key-domain.md §10 row 2.9): random keys, Hades vs BoringSSL - Model A
       #   envelope, GCM-AE/AD, KW wrap/unwrap under a KEK handle, CMAC, HDS1 export tag; seeded by the
       #   run id (printed, reproducible); controls: perturbed Hades output, BoringSSL fed a wrong key;
-      # - sealed_test (docs/android.md §10 row 3.5): the sealed shared library (embedded root, sealed
-      #   HDSE, self-check on load; -fvisibility=hidden, -z text, stripped; example secrets) built and
-      #   sealed by the generator CLI: C M || D == the sealer's, KATs == published, Model A / HDS1 +
-      #   CAVP GCM through the shipped library, each KAT corrupted -> silent, the unsealed image ->
-      #   silent, and a 1,000-flip tamper sweep (tiered: no working key anywhere; data bytes exactly
-      #   silent); controls: self-check override -> working keys, resealing refused;
+      # - sealed_test (docs/android.md §10 row 3.5, docs/product.md §4): the sealed shared library (no
+      #   root: it comes in a root bundle; seal v3, self-check on load; -fvisibility=hidden, -z text,
+      #   stripped; example secrets), measured and given its bundle by the generator CLI: C M || D_16 /
+      #   D_full == the JVM's, KATs == published, Model A / HDS1 + CAVP GCM through the shipped
+      #   library, malformed bundles refused at init, each KAT corrupted -> silent, a bundle for
+      #   another package / library -> silent, a 1,000-flip .so tamper sweep (tiered: no working key
+      #   anywhere; data bytes exactly silent) and a bundle-body sweep (every flip silent); controls:
+      #   self-check override -> working keys, measure refuses a foreign file;
       # - negative controls in all, plus corrupted-vector runs that must report the divergence and a
       #   zero-mask RNG that must trip the leak scan.
       # Must never be skipped or made non-blocking.
@@ -403,7 +405,7 @@ jobs:
   attacks:
     name: Attack harness (Phase 4)
     runs-on: ubuntu-latest
-    timeout-minutes: 240  # the nightly/dispatch run captures thousands of masked-core DCA traces (5.2)
+    timeout-minutes: 330  # nightly/dispatch: thousands of masked-core DCA traces (5.2); 6.3: the forgery step grew to ~2 h
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -436,7 +438,8 @@ jobs:
       # The measured target (libhades_sealed.so) and the controls: stage A tables
       # (libhades_sealed_stagea.so), the root external encoding G forced to the identity
       # (libhades_sealed_gid.so, the 5.3 "before": clear A half, root_*_control_gid), test hooks incl.
-      # the zero-mask RNG (libhades_sealed_th.so), the pre-seal image (libhades_unsealed.so),
+      # the zero-mask RNG (libhades_sealed_th.so), the wrong-package bundle (libhades_sealed_wrongpkg.hdsb;
+      # every lib<t>.so has its root bundle lib<t>.hdsb and measure file lib<t>.pkg since 6.3),
       # the 5.2 masked core + libc getrandom
       # (libhades_sealed_m52.so, the 5.6 "before"), the anti-DFA contamination off
       # (libhades_sealed_nodfa.so, the 5.7 "before"), the HDS1 verify decoys off
@@ -475,8 +478,10 @@ jobs:
 
       # 4.2 oracle (docs/attacks.md §7): the driver through the shipped library unwraps reference-made
       # C.1 Model A envelopes and decrypts/encrypts CAVP gcmDecrypt128/256 cases (FAIL -> AUTH);
-      # the stage A and zero-RNG controls compute the same function; the unsealed image unwraps
-      # nothing; the shipped library refuses the RNG hook; the key check accepts the C.1 key.
+      # the stage A and zero-RNG controls compute the same function; the target with a bundle for
+      # another package unwraps nothing; the shipped library refuses the RNG hook; the key check
+      # accepts the C.1 key. Table-carving attacks read the root from the bundle by the ASSISTED
+      # unmask (the build's lib<t>.pkg; the offline unmask is step 6.10).
       # Controls: a corrupted driver output is reported; every one-bit-off key is rejected.
       # This ctest run also covers step 4.3 (T1 BGE), step 4.4 (T1 DCA + DFA, attacks/root) and
       # step 4.6 (T3 E rebuild + re-seal, attacks/domain).
@@ -487,8 +492,8 @@ jobs:
       # non-recovery is a result, docs/attacks.md §4): `root_bge_target_stagec`,
       # `root_dca_target_stagec`, and `root_dfa_record_stagea` + `root_dfa_target_stagec` (DFA is
       # recorded at both stages, no gate: no control gives last-round DFA a clean 16/16 recovery
-      # because the E-encoded output half is never stripped). The 4.6 negative control
-      # `domain_seal_negctl_unsealed` must show the cost collapse on the pre-seal image. The 4.7 T4
+      # because the E-encoded output half is never stripped). The 4.6 pre-seal negative control is gone
+      # with seal v3 (no pre-seal image exists). The 4.7 T4
       # forgery-oracle negative control `hds1_forge_negctl_noracle` (the forged blob is rejected when
       # the oracle step is skipped) also runs here tool-free; its live gate runs after the tool build.
       # All write hades-attack-report/1 JSON into build/attacks/reports/. 4.6 runs here, tool-free (the
@@ -658,9 +663,11 @@ jobs:
       # RECOVERED; it turns red only if the forgery unexpectedly succeeds (a real break of the decoys).
       # The tool-free negative control (hds1_forge_negctl_noracle: the same blob on the control, oracle
       # skipped -> rejected) runs in the main ctest step above.
+      # Since 6.3 each traced run also traces the bundle unmask (~475 s per query vs ~42 s), so the two
+      # tests take up to ~70 min each (attacks/CMakeLists.txt, _forge_budget / _forge_timeout).
       - name: 4.7 HDS1 forgery-oracle before/after (tools present)
         if: steps.masked.outputs.needed == 'true'
-        timeout-minutes: 50
+        timeout-minutes: 150
         run: |
           export HADES_TOOLS_DIR="$PWD/build/tools"
           export HADES_DRIVER="$PWD/build/attacks/hades_driver"
@@ -679,7 +686,8 @@ jobs:
             build/runtime-rel/sealed/libhades_sealed_stagea.so
             build/runtime-rel/sealed/libhades_sealed_gid.so
             build/runtime-rel/sealed/libhades_sealed_th.so
-            build/runtime-rel/sealed/libhades_unsealed.so
+            build/runtime-rel/sealed/*.hdsb
+            build/runtime-rel/sealed/*.pkg
             build/runtime-rel/sealed/libhades_sealed_m52.so
             build/runtime-rel/sealed/libhades_sealed_m52_th.so
             build/runtime-rel/sealed/libhades_sealed_nodfa.so

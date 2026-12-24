@@ -1,7 +1,8 @@
 # Runs the target driver on one library with the harness script, then the checker on its output.
 # cmake -DDRIVER= -DCHECKER= -DLIB= -DSCRIPT= -DEXPECT= -DOUT= -DMODE=check|check-silent
 #       [-DZERO_RNG=ON] [-DCORRUPT=ON] [-DWRONG_DSEC=ON] [-DENV_DOM=<env_dom.bin>]
-#       [-DPRELOAD=<shim.so>] [-DGDB=<gdb>] [-DCONTINUE=ON] -P run_driver.cmake
+#       [-DPRELOAD=<shim.so>] [-DGDB=<gdb>] [-DCONTINUE=ON] [-DBUNDLE=<root.hdsb>] -P run_driver.cmake
+# BUNDLE (6.3): the root bundle given to init; unset, the driver uses the library's lib<t>.hdsb.
 # GDB (5.9 debugger gate): the driver runs as a gdb inferior (a real ptrace tracer, TracerPid != 0);
 # its stdout goes to OUT through gdb's run redirection and its exit code is gdb's. CONTINUE passes
 # --continue-unprovisioned.
@@ -24,6 +25,9 @@ if(ENV_DOM)
 endif()
 if(CONTINUE)
   list(APPEND _args --continue-unprovisioned)
+endif()
+if(BUNDLE)
+  list(APPEND _args --bundle ${BUNDLE})
 endif()
 if(DEFINED GDB)
   if(NOT GDB OR NOT EXISTS "${GDB}")

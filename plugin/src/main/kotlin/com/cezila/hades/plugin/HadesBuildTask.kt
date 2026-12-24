@@ -3,7 +3,8 @@ package com.cezila.hades.plugin
 import com.cezila.hades.generator.CodeHeaders
 import com.cezila.hades.generator.EmbedEmitter
 import com.cezila.hades.generator.EnvDom
-import com.cezila.hades.generator.Sealer
+import com.cezila.hades.generator.Bundle
+import com.cezila.hades.generator.Measure
 import org.gradle.api.DefaultTask
 import org.gradle.api.GradleException
 import org.gradle.api.file.DirectoryProperty
@@ -35,9 +36,13 @@ import javax.inject.Inject
  *  1. code seed: [codeSeedFile] if pinned; else, for a release variant, 32 fresh bytes from
  *     [SecureRandom]; else (debug) `<workDir>/code_seed.bin`, created once and kept until `clean`;
  *  2. extract the runtime + JNI sources bundled in the plugin;
- *  3. generate `hds_consts.h`, `hds_symbols.h` (§3) and `hds_embedded_data.c` (§4, §5);
- *  4. per ABI: CMake + Ninja with the NDK toolchain, `llvm-strip --strip-all`, seal (§5.3), write
- *     `<outputDir>/<abi>/libhades.so` (registered as generated jniLibs).
+ *  3. generate `hds_consts.h`, `hds_symbols.h` (§3) and `hds_embedded_data.c` (§4, §5: code seed only,
+ *     no root since 6.3);
+ *  4. per ABI: CMake + Ninja with the NDK toolchain, `llvm-strip --strip-all`, measure (M_exp), write
+ *     `<outputDir>/<abi>/libhades.so` (registered as generated jniLibs), then build the ABI's root
+ *     bundle (docs/product.md §4; a fresh table seed per bundle, as the keytool does). Under
+ *     exampleSecrets() the bundle is an app asset `hades/root-<abi>.hdsb`; otherwise it is written to
+ *     `<workDir>/bundles/` only, because a real root reaches the app from the backend at run time.
  *
  * Release variants are never up to date and never cached; their generated embedded data and CMake
  * trees are deleted when the task ends. Nothing secret is logged: messages name a path or a reason.
@@ -79,8 +84,9 @@ abstract class HadesBuildTask : DefaultTask() {
     @get:OutputDirectory abstract val outputDir: DirectoryProperty
 
     /**
-     * Generated assets dir. Under [exampleSecrets] it receives `env_dom.bin` (docs/harden.md §3) so
-     * the demo and the instrumented tests can [provision] without a backend; empty otherwise — a
+     * Generated assets dir. Under [exampleSecrets] it receives `env_dom.bin` (docs/harden.md §3) and
+     * `hades/root-<abi>.hdsb` (docs/product.md §4) so the demo and the instrumented tests can init and
+     * provision without a backend; empty otherwise — a
      * real app ships its own env_dom from the backend, never baked at build time (Model A rotation).
      */
     @get:OutputDirectory abstract val envDomDir: DirectoryProperty
@@ -142,7 +148,10 @@ abstract class HadesBuildTask : DefaultTask() {
             gen.deleteRecursively()
             gen.mkdirs()
             CodeHeaders.writeHeaders(codeSeed, File(src, "runtime/include"), gen)
-            File(gen, "hds_embedded_data.c").writeText(EmbedEmitter.emitFor(key, codeSeed, dataSeed))
+            File(gen, "hds_embedded_data.c").writeText(EmbedEmitter.emitFor(codeSeed))
+            val bundleDir = if (example) File(envOut, "hades") else File(work, "bundles")
+            bundleDir.deleteRecursively()
+            bundleDir.mkdirs()
 
             val tools = Toolchain(ndkDir.get().asFile, sdkDir.get().asFile, cmakeVersion.get())
             for (abi in abis.get()) {
@@ -162,14 +171,17 @@ abstract class HadesBuildTask : DefaultTask() {
                 val linked = File(b, "libhades.so")
                 val stripped = File(b, "libhades.stripped.so")
                 run(tools.llvmStrip, "--strip-all", linked.path, "-o", stripped.path)
-                val sealed = try {
-                    Sealer.seal(stripped.readBytes(), key, codeSeed, dataSeed)
-                } catch (e: Sealer.SealRefused) {
-                    throw GradleException("Hades: seal refused for $abi: ${e.message}")
+                val so = stripped.readBytes()
+                val pkg = try {
+                    Measure.measure(so, codeSeed)
+                } catch (e: Measure.Refused) {
+                    throw GradleException("Hades: measure refused for $abi: ${e.message}")
                 }
-                sealed.mExp.fill(0)
-                sealed.dExp.fill(0)
-                File(out, "$abi/libhades.so").apply { parentFile.mkdirs() }.writeBytes(sealed.sealed)
+                File(out, "$abi/libhades.so").apply { parentFile.mkdirs() }.writeBytes(so)
+                val bAbi = Bundle.Abi.of(abi) ?: throw GradleException("Hades: no bundle ABI code for $abi")
+                val w = Bundle.write(pkg, bAbi, key, dataSeed)
+                w.dFull.fill(0)
+                File(bundleDir, "root-$abi.hdsb").writeBytes(w.bundle)
                 if (testUnstrippedCopy.get()) {
                     linked.copyTo(File(work, "unstripped/$abi/libhades.so"), overwrite = true)
                 }

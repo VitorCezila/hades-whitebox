@@ -7,35 +7,29 @@ import javax.crypto.spec.GCMParameterSpec
 import javax.crypto.spec.SecretKeySpec
 
 /**
- * Self-check material and the expected KAT digest D_exp (docs/android.md §5.2).
+ * The self-check material of a build (docs/android.md §5.2, docs/product.md §4).
  *
  * Everything here comes from the per-build CODE seed, each value from its own
  * `HMAC_DRBG(code_seed, nonce = ∅, pers)` stream (chow-math §10):
- *   - k_sc   "hades/selfcheck/v1"        32 B, the HMAC key of M (stored in .rodata, covered by M);
- *   - marker "hades/seal-marker/v1"      32 B, the placeholder the sealer looks for;
- *   - E_st   "hades/selftest-domain/v1"  the self-test encoding (DomainEncoding §3 procedure);
- *   - y      "hades/selftest-root/v1"    16 B, the input of the white-box root KAT.
+ *   - k_sc       "hades/selfcheck/v1"        32 B, the HMAC key of M (stored in .rodata, covered by M);
+ *   - E_st       "hades/selftest-domain/v1"  the self-test encoding (DomainEncoding §3 procedure);
+ *   - package ID "hades/package-id/v1"       16 B, internal builds only (product.md §3: the factory
+ *                                            draws it at random instead, step 6.5). Public.
  * The KAT keys are published vectors; only their ê under E_st is embedded, never under the app's E
  * (a published key next to its ê under E would give equations for A_p and c_p).
  *
- * D_exp = SHA-256(out_1 ‖ … ‖ out_7) is computed here independently of the C runtime: the JDK's
- * SHA-256, HMAC, AES, AESWrap and GCM, the generator's [Cmac], and Root'(y) by the key-domain §4
- * formula (never through the tables). The KAT order and output layout are normative; the runtime
- * (runtime/src/hds_selfcheck.c) must produce the same 216 bytes.
+ * Since 6.3 the root, its external encoding G and the root KAT input y are no longer here: they
+ * belong to the root bundle, built from the TABLE seed ([Bundle]).
  *
  * Not a data class, no toString.
  */
 internal class SelfCheckMaterial private constructor(
     val eSt: DomainEncoding,
-    /** The root external encoding G of the code seed (docs/harden.md §2): KAT 7 runs Root'' with it. */
-    val rootExt: RootExt,
     private val kSc: ByteArray,
-    private val marker: ByteArray,
-    private val y: ByteArray,
+    private val packageId: ByteArray,
 ) {
     fun kSc(): ByteArray = kSc.copyOf()
-    fun marker(): ByteArray = marker.copyOf()
-    fun rootKatInput(): ByteArray = y.copyOf()
+    fun packageId(): ByteArray = packageId.copyOf()
 
     /** ê_st of each KAT key, in [SelfCheck.KAT_KEYS] order. */
     fun encodedKatKeys(): List<ByteArray> = SelfCheck.KAT_KEYS.map { eSt.encode(hex(it)) }
@@ -46,24 +40,16 @@ internal class SelfCheckMaterial private constructor(
 
     companion object {
         val KSC_PERSONALIZATION: ByteArray = "hades/selfcheck/v1".toByteArray(Charsets.US_ASCII)
-        val MARKER_PERSONALIZATION: ByteArray = "hades/seal-marker/v1".toByteArray(Charsets.US_ASCII)
         val SELFTEST_DOMAIN_PERSONALIZATION: ByteArray = "hades/selftest-domain/v1".toByteArray(Charsets.US_ASCII)
-        val ROOT_KAT_PERSONALIZATION: ByteArray = "hades/selftest-root/v1".toByteArray(Charsets.US_ASCII)
+        val PACKAGE_ID_PERSONALIZATION: ByteArray = "hades/package-id/v1".toByteArray(Charsets.US_ASCII)
 
-        /**
-         * [rootExt] overrides the code seed's G: the Phase 4/5 attack controls embed a G-off root
-         * (docs/harden.md §1 decision 5), so KAT 7 (Root''(y)) must use the same G or the self-check
-         * fails and the control library is non-functional. The shipped build passes null.
-         */
-        fun fromCodeSeed(codeSeed: ByteArray, rootExt: RootExt? = null): SelfCheckMaterial = SelfCheckMaterial(
+        fun fromCodeSeed(codeSeed: ByteArray): SelfCheckMaterial = SelfCheckMaterial(
             DomainEncoding.sample(codeSeed, SELFTEST_DOMAIN_PERSONALIZATION),
-            rootExt ?: RootExt.fromCodeSeed(codeSeed),
             draw(codeSeed, KSC_PERSONALIZATION, 32),
-            draw(codeSeed, MARKER_PERSONALIZATION, 32),
-            draw(codeSeed, ROOT_KAT_PERSONALIZATION, 16),
+            draw(codeSeed, PACKAGE_ID_PERSONALIZATION, SelfCheck.PACKAGE_ID_LEN),
         )
 
-        private fun draw(seed: ByteArray, pers: ByteArray, n: Int): ByteArray {
+        internal fun draw(seed: ByteArray, pers: ByteArray, n: Int): ByteArray {
             val s = DrbgStream.fromSeed(seed, pers)
             try {
                 return ByteArray(n) { s.nextByte().toByte() }
@@ -74,11 +60,31 @@ internal class SelfCheckMaterial private constructor(
     }
 }
 
+/**
+ * The KAT digests and the two masks of seal v3 (docs/android.md §5.2, §5.3; docs/product.md §4):
+ *
+ *     D_16   = SHA-256(out_1 ‖ … ‖ out_6)
+ *     D_full = SHA-256(out_1 ‖ … ‖ out_6 ‖ Root''(y) ‖ SHA-256(HDSR))
+ *     W      = KDF(M_exp ‖ D_full, "hades/seal/v3",   ∅,          8·176)
+ *     mask   = KDF(M_exp ‖ D_16,   "hades/bundle/v1", package ID, 8·|body|)
+ *
+ * Computed here independently of the C runtime: the JDK's SHA-256, HMAC, AES, AESWrap and GCM, the
+ * generator's [Cmac], and Root''(y) by the harden.md §2 formula (never through the tables). The KAT
+ * order and output layout are normative; runtime/src/hds_selfcheck.c must produce the same bytes.
+ *
+ * KATs 1–6 run published vectors and the masked operations are deterministic, so D_16 is the SAME
+ * public constant for every build: the bundle mask is keyed by M alone (k_sc and the code), which
+ * android.md §5.4 already states. It is a usage binding and an integrity entanglement, not secrecy.
+ */
 internal object SelfCheck {
     const val KAT_COUNT = 7
-    const val D_INPUT_LEN = 216
+    const val D16_INPUT_LEN = 200 // out_1..6
+    const val D_FULL_INPUT_LEN = D16_INPUT_LEN + 16 + 32 // ‖ Root''(y) ‖ SHA-256(HDSR) = 248
     const val SEAL_LEN = DataDomain.FILE_LEN // 176
-    val SEAL_LABEL: ByteArray = "hades/seal/v2".toByteArray(Charsets.US_ASCII) // v2: W is a pure mask (harden.md §3)
+    const val PACKAGE_ID_LEN = 16
+    val SEAL_LABEL: ByteArray = "hades/seal/v3".toByteArray(Charsets.US_ASCII) // v3: W travels in the bundle
+    val BUNDLE_LABEL: ByteArray = "hades/bundle/v1".toByteArray(Charsets.US_ASCII)
+    val BUNDLE_W_LABEL: ByteArray = "hades/bundle-w/v1".toByteArray(Charsets.US_ASCII)
 
     // ---- Published vectors (public; never secret) ----
     // KAT 1: FIPS 180-4 example "abc"; RFC 4231 test case 2.
@@ -107,14 +113,13 @@ internal object SelfCheck {
     val KAT_KEYS = listOf(AES128_KEY, AES256_KEY, KW_KEK, CMAC_KEY, GCM_KEY)
 
     /**
-     * The 7 KAT outputs (android.md §5.2), each in full:
+     * KAT 1–6 outputs (android.md §5.2), each in full:
      *   1 SHA-256("abc") ‖ HMAC(case 2)   64    2 AES-128 Enc(pt) ‖ Dec(ct)   32
      *   3 AES-256 Enc(pt) ‖ Dec(ct)        32    4 KW wrap §4.1                 24
      *   5 CMAC D.1 ex. 2                   16    6 GCM C ‖ T                    32
-     *   7 Root'(y) under the root key and the app's E                       16
      */
-    fun katOutputs(rootKey: ByteArray, appE: DomainEncoding, m: SelfCheckMaterial): List<ByteArray> {
-        val out = ArrayList<ByteArray>(KAT_COUNT)
+    fun katOutputs16(): List<ByteArray> {
+        val out = ArrayList<ByteArray>(6)
         out += MessageDigest.getInstance("SHA-256").digest(hex(SHA_MSG)) +
             Mac.getInstance("HmacSHA256").run { init(SecretKeySpec(hex(HMAC_KEY), "HmacSHA256")); doFinal(hex(HMAC_MSG)) }
         out += aes(AES128_KEY, Cipher.ENCRYPT_MODE, AES_PT) + aes(AES128_KEY, Cipher.DECRYPT_MODE, AES128_CT)
@@ -129,13 +134,28 @@ internal object SelfCheck {
             updateAAD(hex(GCM_AAD))
             doFinal(hex(GCM_PT))
         }
-        out += rootPrime(rootKey, appE, m.rootExt, m.rootKatInput())
-        check(out.sumOf { it.size } == D_INPUT_LEN)
+        check(out.sumOf { it.size } == D16_INPUT_LEN)
         return out
     }
 
-    fun dExp(rootKey: ByteArray, appE: DomainEncoding, m: SelfCheckMaterial): ByteArray =
-        digest(katOutputs(rootKey, appE, m))
+    /** D_16 = SHA-256(out_1 ‖ … ‖ out_6): a public constant (see the object doc). */
+    fun d16(): ByteArray = digest(katOutputs16())
+
+    /**
+     * The D_full input: out_1..6 ‖ Root''(y) ‖ SHA-256(HDSR), where [rootBlob] is the whole HDSR v4
+     * file (header included) the bundle delivers, and Root''(y) is computed by formula under
+     * [rootKey], the app's E and the root's external encoding [g].
+     */
+    fun dFullInput(rootBlob: ByteArray, y: ByteArray, rootKey: ByteArray, appE: DomainEncoding, g: RootExt): ByteArray {
+        val outs = katOutputs16() + rootPrime(rootKey, appE, g, y) +
+            MessageDigest.getInstance("SHA-256").digest(rootBlob)
+        val all = outs.fold(ByteArray(0)) { a, b -> a + b }
+        check(all.size == D_FULL_INPUT_LEN)
+        return all
+    }
+
+    fun dFull(rootBlob: ByteArray, y: ByteArray, rootKey: ByteArray, appE: DomainEncoding, g: RootExt): ByteArray =
+        MessageDigest.getInstance("SHA-256").digest(dFullInput(rootBlob, y, rootKey, appE, g))
 
     fun digest(outputs: List<ByteArray>): ByteArray {
         val md = MessageDigest.getInstance("SHA-256")
@@ -146,7 +166,7 @@ internal object SelfCheck {
     /**
      * harden.md §2: Root''(y) = Ĝ(InvCipher_K(Ĝ⁻¹(y))), Ĝ = G (= L·x) on bytes 0..7 and E_{b−8} on
      * byte b ∈ 8..15. By formula, with the JDK's AES: independent of the tables. The C runtime KAT 7
-     * runs the folded layers and must produce the same 16 bytes.
+     * runs the folded layers of the delivered root and must produce the same 16 bytes.
      */
     fun rootPrime(rootKey: ByteArray, appE: DomainEncoding, g: RootExt, y: ByteArray): ByteArray {
         require(y.size == 16)
@@ -161,6 +181,7 @@ internal object SelfCheck {
         unpackLE64(g.l.mul(packLE64(p, 0)), out, 0) // Ĝ: G on 0..7
         appE.encode(p.copyOfRange(8, 16)).copyInto(out, 8) // Ĝ: E on 8..15
         x.fill(0)
+        p.fill(0)
         return out
     }
 
@@ -175,12 +196,37 @@ internal object SelfCheck {
         for (k in 0 until 8) b[off + k] = ((x ushr (8 * k)) and 0xff).toByte()
     }
 
-    /** The seal mask W = KDF(K_I = M ‖ D, "hades/seal/v2", ∅, 8·176) (android.md §5.3, harden.md §3). */
-    fun sealMask(m: ByteArray, d: ByteArray): ByteArray {
-        require(m.size == 32 && d.size == 32)
-        val ki = m + d
+    /** The seal mask W = KDF(K_I = M ‖ D_full, "hades/seal/v3", ∅, 8·176) (product.md §4). */
+    fun sealMask(m: ByteArray, dFull: ByteArray): ByteArray {
+        require(m.size == 32 && dFull.size == 32)
+        val ki = m + dFull
         try {
             return Kdf.derive(ki, SEAL_LABEL, ByteArray(0), SEAL_LEN)
+        } finally {
+            ki.fill(0)
+        }
+    }
+
+    /** The W mask KDF(K_I = M ‖ D_16, "hades/bundle-w/v1", package ID, 8·176) (product.md §4). */
+    fun bundleMaskW(m: ByteArray, d16: ByteArray, packageId: ByteArray): ByteArray {
+        require(m.size == 32 && d16.size == 32 && packageId.size == PACKAGE_ID_LEN)
+        val ki = m + d16
+        try {
+            return Kdf.derive(ki, BUNDLE_W_LABEL, packageId, SEAL_LEN)
+        } finally {
+            ki.fill(0)
+        }
+    }
+
+    /**
+     * The root ‖ y mask KDF(K_I = M ‖ D_16, "hades/bundle/v1", package ID ‖ h_W, 8·[len]), with
+     * h_W = SHA-256 of the STORED (masked) W: a flipped W byte garbles the whole root (product.md §4).
+     */
+    fun bundleMaskRoot(m: ByteArray, d16: ByteArray, packageId: ByteArray, hW: ByteArray, len: Int): ByteArray {
+        require(m.size == 32 && d16.size == 32 && packageId.size == PACKAGE_ID_LEN && hW.size == 32)
+        val ki = m + d16
+        try {
+            return Kdf.derive(ki, BUNDLE_LABEL, packageId + hW, len)
         } finally {
             ki.fill(0)
         }

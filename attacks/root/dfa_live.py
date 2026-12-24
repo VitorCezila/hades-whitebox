@@ -39,6 +39,11 @@ What the live surface exposes, and what bounds this (measured, not assumed):
     KAT input y are not locatable offline (no HDSE magic in the file), so seal.py's
     find_seal returns None and no valid W' can be written. The campaign measures and
     reports this per fault rather than assuming it.
+  - Seal v3 (step 6.3, docs/product.md section 4): the root moved from the .so into the root
+    bundle, so the persistent fault is now a byte flipped in the bundle body (an XOR mask:
+    the same root byte flips after the runtime's unmask), located with the ASSISTED unmask of
+    hades_tables.read_target. The 4.6 re-seal probe reads the .so, which holds no root now,
+    so it reports unavailable; a bundle-side re-seal is not attempted here (step 6.10).
 
 The authoritative numbers come from the ctest run; this script only measures and reports.
 """
@@ -52,7 +57,8 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "domain"))
-from hades_tables import carve_hdsr_full, HDSR_PREFIX_LEN, HDSR_V4_BODY_LEN, EXT_TAIL_LEN  # noqa: E402
+from hades_tables import (carve_hdsr_full, HDSR_PREFIX_LEN, HDSR_V4_BODY_LEN, EXT_TAIL_LEN,  # noqa: E402
+                          BUNDLE_HEADER_LEN, bundle_paths, read_measure, unmask_bundle)
 import seal as sealmod  # noqa: E402  (4.6 ELF + seal helpers; attacker-side)
 
 
@@ -105,14 +111,18 @@ def read_unwrap_line(masked_script):
     raise ValueError("no unwrap line in " + masked_script)
 
 
-def drive(driver, lib_path, env_dom, unwrap_line, workdir, tag):
-    """Provision + run one unwrap on the LIVE library; return the driver's stdout (stripped)
-    for the unwrap line, or '<crash>' if the process failed to run."""
+def drive(driver, lib_path, env_dom, unwrap_line, workdir, tag, bundle=None):
+    """Provision + run one unwrap on the LIVE library (with `bundle`, or the driver's default
+    lib<t>.hdsb); return the driver's stdout (stripped) for the unwrap line, or '<crash>' if
+    the process failed to run."""
     script = os.path.join(workdir, "dfa_%s.script" % tag)
     with open(script, "w", encoding="utf-8") as f:
         f.write(unwrap_line + "\n")
     try:
-        r = subprocess.run([driver, lib_path, "--env-dom", env_dom, "--script", script],
+        cmd = [driver, lib_path, "--env-dom", env_dom, "--script", script]
+        if bundle is not None:
+            cmd += ["--bundle", bundle]
+        r = subprocess.run(cmd,
                            capture_output=True, text=True, timeout=60)
     except (subprocess.SubprocessError, OSError):
         return "<crash>"
@@ -123,13 +133,21 @@ def drive(driver, lib_path, env_dom, unwrap_line, workdir, tag):
 # ----------------------------------------------------------------- campaign
 def run_campaign(lib_path, n_faults, driver, env_dom, masked_script, region_name,
                  keycheck, tools_dir, workdir, deadline, rng, attempt_reseal):
-    with open(lib_path, "rb") as f:
+    # Seal v3 (6.3): the root is in the bundle, not the .so. The persistent fault goes into the
+    # bundle body: the mask is a XOR keystream, so a byte flipped in the masked bundle flips the
+    # same root byte once the runtime unmasks it. The tables are located with the ASSISTED
+    # unmask (hades_tables.read_target; the offline unmask is step 6.10). The .so is not touched.
+    hdsb_path, pkg_path = bundle_paths(lib_path)
+    with open(hdsb_path, "rb") as f:
         data = bytearray(f.read())
-    segs = sealmod.parse_loads(bytes(data))
-    full, stage, ver = carve_hdsr_full(bytes(data))
-    bpos = bytes(data).find(full)
-    if bpos < 0:
-        raise ValueError("HDSR body not found in %s" % lib_path)
+    with open(lib_path, "rb") as f:
+        so_bytes = f.read()
+    segs = sealmod.parse_loads(so_bytes)
+    clear = unmask_bundle(bytes(data), read_measure(pkg_path))
+    full, stage, ver = carve_hdsr_full(clear)
+    if clear.find(full) != 16:
+        raise ValueError("HDSR body not at the start of the bundle body of %s" % hdsb_path)
+    bpos = BUNDLE_HEADER_LEN + 16  # bundle file offset of the HDSR body
     body_span = (bpos, bpos + len(full))
     regions = {n: (lo, hi) for n, lo, hi in fault_regions(len(full))}
     if region_name not in regions:
@@ -145,11 +163,11 @@ def run_campaign(lib_path, n_faults, driver, env_dom, masked_script, region_name
     reseal_probe_ok = False
     if attempt_reseal:
         try:
-            full0, _s0, ver0 = carve_hdsr_full(bytes(data))
+            full0, _s0, ver0 = carve_hdsr_full(so_bytes)  # raises on seal v3: no root in the .so
             r0 = sealmod.Root(full0)
             if ver0 in (3, 4):
                 r0.ext = sealmod.RootExt(full0[HDSR_PREFIX_LEN:HDSR_PREFIX_LEN + EXT_TAIL_LEN])
-            reseal_probe_ok = sealmod.find_seal(r0, bytes(data), segs,
+            reseal_probe_ok = sealmod.find_seal(r0, so_bytes, segs,
                                                 min(deadline, time.process_time() + 120),
                                                 body_span) is not None
         except Exception:
@@ -183,15 +201,15 @@ def run_campaign(lib_path, n_faults, driver, env_dom, masked_script, region_name
                     resealed += 1
             except Exception:
                 pass
-        with tempfile.NamedTemporaryFile(prefix="hades_dfa_live_", suffix=".so",
+        with tempfile.NamedTemporaryFile(prefix="hades_dfa_live_", suffix=".hdsb",
                                          dir=workdir, delete=False) as tf:
             tf.write(resealed_bytes)
-            fault_lib = tf.name
+            fault_bundle = tf.name
         try:
-            o1 = drive(driver, fault_lib, env_dom, unwrap_line, workdir, "f1")
-            o2 = drive(driver, fault_lib, env_dom, unwrap_line, workdir, "f2")
+            o1 = drive(driver, lib_path, env_dom, unwrap_line, workdir, "f1", fault_bundle)
+            o2 = drive(driver, lib_path, env_dom, unwrap_line, workdir, "f2", fault_bundle)
         finally:
-            os.unlink(fault_lib)
+            os.unlink(fault_bundle)
         data[off] = orig  # restore for the next independent fault
 
         if o1 == o2:

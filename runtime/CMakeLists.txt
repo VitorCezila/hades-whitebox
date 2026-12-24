@@ -625,7 +625,7 @@ add_test(NAME sha_test COMMAND sha_test ${_ref_dir}/vectors ${_kdf_fixtures})
 add_test(NAME sha_detects_perturbed_reference COMMAND sha_test ${_ref_dir}/vectors ${_kdf_fixtures} --perturb-ref)
 set_tests_properties(sha_detects_perturbed_reference PROPERTIES
   PASS_REGULAR_EXPRESSION
-  "differential SHA-256 case 0 \\(len [0-9]+\\): first diverging byte: index 0.*differential HMAC case 0 .*: first diverging byte: index 0.*differential KDF case 0 .*: first diverging byte: index 0.*differential raw KDF case 0 .*: first diverging byte: index 0"
+  "differential SHA-256 case 0 \\(len [0-9]+\\): first diverging byte: index 0.*differential HMAC case 0 .*: first diverging byte: index 0.*differential KDF case 0 .*: first diverging byte: index 0.*differential raw KDF case 0 .*: first diverging byte: index 0.*KDF-XOR differs from buf \\^ KDF at len 1.*KDF-XOR differs from buf \\^ KDF at len 758480"
   FAIL_REGULAR_EXPRESSION "AddressSanitizer|UndefinedBehaviorSanitizer|runtime error:|FATAL")
 
 # Negative control: a build-dir copy of KDFCTR_gen.rsp with the RLEN=32 COUNT=0 KO flipped
@@ -717,18 +717,23 @@ else()
   message(STATUS "HADES_BORINGSSL_DIR not set: bssl_diff_test (BoringSSL differential) not built")
 endif()
 
-# --- Sealed shared library: embedded root + sealed HDSE + self-check on load (docs/android.md §4,
-#     §5, §10 row 3.5). ELF only (dl_iterate_phdr, the ELF sealer): Linux hosts; the Windows dev box
-#     skips it. ---
+# --- Sealed shared library + its root bundle: self-check on load, seal v3 (docs/android.md §4, §5,
+#     §10 row 3.5; docs/product.md §4). ELF only (dl_iterate_phdr, the ELF measure): Linux hosts;
+#     the Windows dev box skips it. ---
 #
 # Built like the NDK library of step 3.6: -fPIC, -fvisibility=hidden (only HDS_API is exported),
 # -z text (no text relocations, so the non-writable segments in memory equal the file bytes the
-# sealer hashed), stripped. Inputs are PUBLISHED example values only (exportTestBlobs: the FIPS-197
-# C.1 root key, ExampleDataSeeds 1, the ExampleSeeds code seed of this build). `generator embed`
-# writes the embedded data; `generator seal` runs post-link on the stripped file.
-#   hades_sealed     the shipped configuration (its pre-seal copy is kept as libhades_unsealed.so)
+# measure hashed), stripped. Inputs are PUBLISHED example values only (exportTestBlobs: the FIPS-197
+# C.1 root key, ExampleDataSeeds 1, the ExampleSeeds code seed of this build). The library holds NO
+# root (6.3): `generator embed` writes the code-seed material (E_st, k_sc, package ID); post-link,
+# `generator measure` takes M_exp of the stripped file (it is NOT modified) into lib<t>.pkg, and
+# `generator bundle` builds lib<t>.hdsb from it. The table seed is the example code seed, so the
+# roots are byte-identical to the test blobs (the plugin and the keytool draw a fresh one).
+#   hades_sealed     the shipped configuration
 #   hades_sealed_th  the same plus HADES_TEST_HOOKS (self-check capture, KAT corruption, override);
-#                    sealed with --test-dump-md for the C-vs-JVM M ‖ D check. TEST-ONLY.
+#                    its bundle is made with --test-dump-md for the C-vs-JVM M ‖ D_16 ‖ D_full check.
+#                    TEST-ONLY.
+#   libhades_sealed_wrongpkg.hdsb  CONTROL: hades_sealed's bundle masked for ANOTHER package ID.
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
   set(HADES_GENERATOR "" CACHE FILEPATH "generator launcher (./gradlew :generator:installDist: generator/build/install/generator/bin/generator)")
   set(HADES_SWEEP_FLIPS 1000 CACHE STRING "Tamper-sweep flips of sealed_test (android.md §10 row 3.5: >= 1,000)")
@@ -748,15 +753,15 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
       message(FATAL_ERROR "sealed library input ${_f} missing: rerun ./gradlew :generator:exportTestBlobs")
     endif()
   endforeach()
-  set(_secret_args --key-file ${_sealed_in}/root_key.hex --seed-file ${_cs_dir}/code_seed.bin
-                   --data-seed-file ${_sealed_in}/data_seed.bin)
+  set(_bundle_args --abi host --key-file ${_sealed_in}/root_key.hex --data-seed-file ${_sealed_in}/data_seed.bin
+                   --table-seed-file ${_cs_dir}/code_seed.bin)
   set(_sealed_dir ${CMAKE_CURRENT_BINARY_DIR}/sealed)
   set(_emb_c ${_sealed_dir}/hds_embedded_data.c)
   add_custom_command(OUTPUT ${_emb_c}
     COMMAND ${CMAKE_COMMAND} -E make_directory ${_sealed_dir}
-    COMMAND ${HADES_GENERATOR} embed ${_secret_args} --out ${_emb_c}
-    DEPENDS ${_sealed_in}/root_key.hex ${_sealed_in}/data_seed.bin ${_cs_dir}/code_seed.bin
-    COMMENT "Hades: embedded root + self-check material (example secrets)"
+    COMMAND ${HADES_GENERATOR} embed --seed-file ${_cs_dir}/code_seed.bin --out ${_emb_c}
+    DEPENDS ${_cs_dir}/code_seed.bin
+    COMMENT "Hades: embedded self-check material (example code seed)"
     VERBATIM)
   add_custom_target(hades_embedded_data DEPENDS ${_emb_c})
 
@@ -777,204 +782,77 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     VERBATIM)
   add_custom_target(hades_sealed_obfcf DEPENDS ${_obfcf_dir}/hds_obf_cf.h)
 
-  foreach(_t hades_sealed hades_sealed_th)
+  # One sealed library: the runtime + the embedded material, built like the NDK library, then (post
+  # link) measured into lib<t>.pkg and given its bundle lib<t>.hdsb. Extra arguments after DEFS go to
+  # `generator bundle` (the attack controls' --test-stage / --test-ext, the hooks' --test-dump-md).
+  function(hades_sealed_library _t)
+    cmake_parse_arguments(_hs "OBFCF" "" "DEFS;BUNDLE" ${ARGN})
     add_library(${_t} SHARED ${_runtime_sources} src/hds_selfcheck.c src/hds_engine_embedded.c ${_emb_c})
-    add_dependencies(${_t} hades_embedded_data hades_sealed_obfcf)
-    target_include_directories(${_t} BEFORE PRIVATE ${_obfcf_dir})
+    add_dependencies(${_t} hades_embedded_data)
+    if(_hs_OBFCF)
+      add_dependencies(${_t} hades_sealed_obfcf)
+      target_include_directories(${_t} BEFORE PRIVATE ${_obfcf_dir})
+    endif()
     target_include_directories(${_t} PRIVATE include)
-    target_compile_definitions(${_t} PRIVATE HADES_EMBEDDED HADES_EXPORT_API)
+    target_compile_definitions(${_t} PRIVATE HADES_EMBEDDED HADES_EXPORT_API ${_hs_DEFS})
     set_target_properties(${_t} PROPERTIES C_VISIBILITY_PRESET hidden POSITION_INDEPENDENT_CODE ON
                                            LIBRARY_OUTPUT_DIRECTORY ${_sealed_dir})
     target_link_options(${_t} PRIVATE -Wl,-z,text -s)
     target_link_libraries(${_t} PRIVATE Threads::Threads)
-  endforeach()
-  target_compile_definitions(hades_sealed_th PRIVATE HADES_TEST_HOOKS)
+    add_custom_command(TARGET ${_t} POST_BUILD
+      COMMAND ${HADES_GENERATOR} measure --seed-file ${_cs_dir}/code_seed.bin --so $<TARGET_FILE:${_t}>
+              --out ${_sealed_dir}/lib${_t}.pkg
+      COMMAND ${HADES_GENERATOR} bundle --package ${_sealed_dir}/lib${_t}.pkg ${_bundle_args} ${_hs_BUNDLE}
+              --out ${_sealed_dir}/lib${_t}.hdsb
+      COMMENT "Hades: measuring lib${_t}.so and building its root bundle lib${_t}.hdsb (seal v3)"
+      VERBATIM)
+  endfunction()
 
-  # Phase 4 attack controls (docs/attacks.md §4, §7), built only by the `attacks` CI job, never
-  # shipped: hades_sealed_stagea is hades_sealed with STAGE A tables (no internal encodings; the same
-  # function, so the self-check and the seal hold), embedded by the test-only `--test-stage A`.
-  # The other controls already exist: hades_sealed_th (exports hds_test_set_rng: the zero-mask RNG)
-  # and the pre-seal libhades_unsealed.so.
+  hades_sealed_library(hades_sealed OBFCF)
+  hades_sealed_library(hades_sealed_th OBFCF DEFS HADES_TEST_HOOKS
+                       BUNDLE --test-dump-md ${_sealed_dir}/libhades_sealed_th.md)
+  # CONTROL: hades_sealed's bundle masked for another package ID (the "bundle of another package").
+  add_custom_command(TARGET hades_sealed POST_BUILD
+    COMMAND ${HADES_GENERATOR} bundle --package ${_sealed_dir}/libhades_sealed.pkg ${_bundle_args}
+            --test-package-id 0123456789abcdef0123456789abcdef --out ${_sealed_dir}/libhades_sealed_wrongpkg.hdsb
+    COMMENT "Hades: control bundle for another package ID (libhades_sealed_wrongpkg.hdsb)"
+    VERBATIM)
+
+  # Phase 4/5 attack controls (docs/attacks.md §4, §7), built only by the `attacks` CI job, never
+  # shipped. Each is the runtime with one countermeasure switched off (or, for stagea / gid, a root
+  # bundle with weaker encodings: the same function, so the self-check and the seal hold):
+  #   hades_sealed_stagea  STAGE A tables (no internal encodings)            bundle --test-stage A
+  #   hades_sealed_gid     the root external encoding G = identity (5.3 before) bundle --test-ext g-identity
+  #   hades_sealed_m52     the 5.2 masked core + libc getrandom (5.6 before)
+  #   hades_sealed_m52_th  the same with the test hooks (zero-mask RNG)
+  #   hades_sealed_nodfa   anti-DFA contamination ignored (5.7 before)
+  #   hades_sealed_nodecoy HDS1 verify decoys off (5.8a before)
+  #   hades_sealed_noai    anti-instrumentation response off (5.9 before)
+  #   hades_sealed_noobf   no per-seed hds_obf_cf.h: straight-line code (5.8b before)
   option(HADES_ATTACK_CONTROLS "Build the Phase 4 attack control libraries (docs/attacks.md §4)" OFF)
   if(HADES_ATTACK_CONTROLS)
-    set(_emb_a_c ${_sealed_dir}/stagea/hds_embedded_data.c)
-    add_custom_command(OUTPUT ${_emb_a_c}
-      COMMAND ${CMAKE_COMMAND} -E make_directory ${_sealed_dir}/stagea
-      COMMAND ${HADES_GENERATOR} embed ${_secret_args} --test-stage A --out ${_emb_a_c}
-      DEPENDS ${_sealed_in}/root_key.hex ${_sealed_in}/data_seed.bin ${_cs_dir}/code_seed.bin
-      COMMENT "Hades: embedded STAGE A root (attack control, example secrets)"
-      VERBATIM)
-    add_custom_target(hades_embedded_data_stagea DEPENDS ${_emb_a_c})
-    add_library(hades_sealed_stagea SHARED ${_runtime_sources} src/hds_selfcheck.c src/hds_engine_embedded.c ${_emb_a_c})
-    add_dependencies(hades_sealed_stagea hades_embedded_data_stagea)
-    target_include_directories(hades_sealed_stagea PRIVATE include)
-    target_compile_definitions(hades_sealed_stagea PRIVATE HADES_EMBEDDED HADES_EXPORT_API)
-    set_target_properties(hades_sealed_stagea PROPERTIES C_VISIBILITY_PRESET hidden POSITION_INDEPENDENT_CODE ON
-                                                         LIBRARY_OUTPUT_DIRECTORY ${_sealed_dir})
-    target_link_options(hades_sealed_stagea PRIVATE -Wl,-z,text -s)
-    target_link_libraries(hades_sealed_stagea PRIVATE Threads::Threads)
-    add_custom_command(TARGET hades_sealed_stagea POST_BUILD
-      COMMAND ${HADES_GENERATOR} seal ${_secret_args} --so $<TARGET_FILE:hades_sealed_stagea>
-              --out $<TARGET_FILE:hades_sealed_stagea>
-      COMMENT "Hades: sealing libhades_sealed_stagea.so (attack control)"
-      VERBATIM)
-
-    # hades_sealed_gid is hades_sealed with the root external encoding G forced to the identity
-    # (docs/harden.md §1 decision 5): the "before" of 5.3, so BGE/DCA can measure the A half with G
-    # off. The embedded root and the self-check KAT 7 both use identity G (`--test-ext g-identity`),
-    # so the sealed control still loads and runs.
-    set(_emb_gid_c ${_sealed_dir}/gid/hds_embedded_data.c)
-    add_custom_command(OUTPUT ${_emb_gid_c}
-      COMMAND ${CMAKE_COMMAND} -E make_directory ${_sealed_dir}/gid
-      COMMAND ${HADES_GENERATOR} embed ${_secret_args} --test-ext g-identity --out ${_emb_gid_c}
-      DEPENDS ${_sealed_in}/root_key.hex ${_sealed_in}/data_seed.bin ${_cs_dir}/code_seed.bin
-      COMMENT "Hades: embedded G-off root (attack control, example secrets)"
-      VERBATIM)
-    add_custom_target(hades_embedded_data_gid DEPENDS ${_emb_gid_c})
-    add_library(hades_sealed_gid SHARED ${_runtime_sources} src/hds_selfcheck.c src/hds_engine_embedded.c ${_emb_gid_c})
-    add_dependencies(hades_sealed_gid hades_embedded_data_gid)
-    target_include_directories(hades_sealed_gid PRIVATE include)
-    target_compile_definitions(hades_sealed_gid PRIVATE HADES_EMBEDDED HADES_EXPORT_API)
-    set_target_properties(hades_sealed_gid PROPERTIES C_VISIBILITY_PRESET hidden POSITION_INDEPENDENT_CODE ON
-                                                      LIBRARY_OUTPUT_DIRECTORY ${_sealed_dir})
-    target_link_options(hades_sealed_gid PRIVATE -Wl,-z,text -s)
-    target_link_libraries(hades_sealed_gid PRIVATE Threads::Threads)
-    add_custom_command(TARGET hades_sealed_gid POST_BUILD
-      COMMAND ${HADES_GENERATOR} seal ${_secret_args} --so $<TARGET_FILE:hades_sealed_gid>
-              --out $<TARGET_FILE:hades_sealed_gid>
-      COMMENT "Hades: sealing libhades_sealed_gid.so (attack control)"
-      VERBATIM)
-
-    # hades_sealed_m52 is hades_sealed with the 5.2 masked core (one mask pair per block, fixed
-    # order, no dummy rounds; HADES_MAES_CTL_V52) and libc getrandom (HADES_RNG_LIBC): the "before"
-    # of 5.6 (docs/harden.md §6 "Metric"). Same embedded data as the shipped library; never shipped.
-    add_library(hades_sealed_m52 SHARED ${_runtime_sources} src/hds_selfcheck.c src/hds_engine_embedded.c ${_emb_c})
-    add_dependencies(hades_sealed_m52 hades_embedded_data)
-    target_include_directories(hades_sealed_m52 PRIVATE include)
-    target_compile_definitions(hades_sealed_m52 PRIVATE HADES_EMBEDDED HADES_EXPORT_API HADES_MAES_CTL_V52 HADES_RNG_LIBC)
-    set_target_properties(hades_sealed_m52 PROPERTIES C_VISIBILITY_PRESET hidden POSITION_INDEPENDENT_CODE ON
-                                                      LIBRARY_OUTPUT_DIRECTORY ${_sealed_dir})
-    target_link_options(hades_sealed_m52 PRIVATE -Wl,-z,text -s)
-    target_link_libraries(hades_sealed_m52 PRIVATE Threads::Threads)
-    add_custom_command(TARGET hades_sealed_m52 POST_BUILD
-      COMMAND ${HADES_GENERATOR} seal ${_secret_args} --so $<TARGET_FILE:hades_sealed_m52>
-              --out $<TARGET_FILE:hades_sealed_m52>
-      COMMENT "Hades: sealing libhades_sealed_m52.so (attack control, 5.2 masked core)"
-      VERBATIM)
-
-    # hades_sealed_m52_th: the same 5.2 core with the test hooks (exports hds_test_set_rng), so the
-    # masked-DCA gate runs on the zero-mask 5.2 core exactly as it did before 5.6 (driver
-    # --test-rng zero). Never shipped.
-    add_library(hades_sealed_m52_th SHARED ${_runtime_sources} src/hds_selfcheck.c src/hds_engine_embedded.c ${_emb_c})
-    add_dependencies(hades_sealed_m52_th hades_embedded_data)
-    target_include_directories(hades_sealed_m52_th PRIVATE include)
-    target_compile_definitions(hades_sealed_m52_th PRIVATE HADES_EMBEDDED HADES_EXPORT_API HADES_MAES_CTL_V52
-                                                           HADES_RNG_LIBC HADES_TEST_HOOKS)
-    set_target_properties(hades_sealed_m52_th PROPERTIES C_VISIBILITY_PRESET hidden POSITION_INDEPENDENT_CODE ON
-                                                         LIBRARY_OUTPUT_DIRECTORY ${_sealed_dir})
-    target_link_options(hades_sealed_m52_th PRIVATE -Wl,-z,text -s)
-    target_link_libraries(hades_sealed_m52_th PRIVATE Threads::Threads)
-    add_custom_command(TARGET hades_sealed_m52_th POST_BUILD
-      COMMAND ${HADES_GENERATOR} seal ${_secret_args} --so $<TARGET_FILE:hades_sealed_m52_th>
-              --out $<TARGET_FILE:hades_sealed_m52_th>
-      COMMENT "Hades: sealing libhades_sealed_m52_th.so (attack control, 5.2 core + test hooks)"
-      VERBATIM)
-
-    # hades_sealed_nodfa is hades_sealed with the anti-DFA contamination switched off
-    # (HADES_ROOT_CTL_NO_ANTIDFA): both root paths still run and their divergence is computed, then
-    # ignored, so a fault passes through. The "before" of 5.7 (docs/harden.md §7 "Metric"). Same
-    # embedded data as the shipped library; never shipped.
-    add_library(hades_sealed_nodfa SHARED ${_runtime_sources} src/hds_selfcheck.c src/hds_engine_embedded.c ${_emb_c})
-    add_dependencies(hades_sealed_nodfa hades_embedded_data)
-    target_include_directories(hades_sealed_nodfa PRIVATE include)
-    target_compile_definitions(hades_sealed_nodfa PRIVATE HADES_EMBEDDED HADES_EXPORT_API HADES_ROOT_CTL_NO_ANTIDFA)
-    set_target_properties(hades_sealed_nodfa PROPERTIES C_VISIBILITY_PRESET hidden POSITION_INDEPENDENT_CODE ON
-                                                        LIBRARY_OUTPUT_DIRECTORY ${_sealed_dir})
-    target_link_options(hades_sealed_nodfa PRIVATE -Wl,-z,text -s)
-    target_link_libraries(hades_sealed_nodfa PRIVATE Threads::Threads)
-    add_custom_command(TARGET hades_sealed_nodfa POST_BUILD
-      COMMAND ${HADES_GENERATOR} seal ${_secret_args} --so $<TARGET_FILE:hades_sealed_nodfa>
-              --out $<TARGET_FILE:hades_sealed_nodfa>
-      COMMENT "Hades: sealing libhades_sealed_nodfa.so (attack control, anti-DFA contamination off)"
-      VERBATIM)
-
-    # hades_sealed_nodecoy is hades_sealed with the HDS1 verify decoys switched off
-    # (-DHDS_OBF_DECOYS=0): import computes only the real tag's shares, so the 4.7 forgery oracle
-    # recovers the one constant pair again. The "before" of 5.8a (docs/harden.md §8 "Metric"). Same
-    # embedded data as the shipped library; never shipped.
-    add_library(hades_sealed_nodecoy SHARED ${_runtime_sources} src/hds_selfcheck.c src/hds_engine_embedded.c ${_emb_c})
-    add_dependencies(hades_sealed_nodecoy hades_embedded_data)
-    target_include_directories(hades_sealed_nodecoy PRIVATE include)
-    target_compile_definitions(hades_sealed_nodecoy PRIVATE HADES_EMBEDDED HADES_EXPORT_API HDS_OBF_DECOYS=0)
-    set_target_properties(hades_sealed_nodecoy PROPERTIES C_VISIBILITY_PRESET hidden POSITION_INDEPENDENT_CODE ON
-                                                          LIBRARY_OUTPUT_DIRECTORY ${_sealed_dir})
-    target_link_options(hades_sealed_nodecoy PRIVATE -Wl,-z,text -s)
-    target_link_libraries(hades_sealed_nodecoy PRIVATE Threads::Threads)
-    add_custom_command(TARGET hades_sealed_nodecoy POST_BUILD
-      COMMAND ${HADES_GENERATOR} seal ${_secret_args} --so $<TARGET_FILE:hades_sealed_nodecoy>
-              --out $<TARGET_FILE:hades_sealed_nodecoy>
-      COMMENT "Hades: sealing libhades_sealed_nodecoy.so (attack control, HDS1 verify decoys off)"
-      VERBATIM)
-
-    # hades_sealed_noai is hades_sealed with the anti-instrumentation response switched off
-    # (HADES_AI_CTL_OFF): the debugger and prologue probes still run, the detection word is ignored at
-    # the fold points, so a debugger or an inline hook leaves the operations correct. The "before" of
-    # 5.9 (docs/harden.md §9, §11 row 5.9). Same embedded data as the shipped library; never shipped.
-    add_library(hades_sealed_noai SHARED ${_runtime_sources} src/hds_selfcheck.c src/hds_engine_embedded.c ${_emb_c})
-    add_dependencies(hades_sealed_noai hades_embedded_data)
-    target_include_directories(hades_sealed_noai PRIVATE include)
-    target_compile_definitions(hades_sealed_noai PRIVATE HADES_EMBEDDED HADES_EXPORT_API HADES_AI_CTL_OFF)
-    set_target_properties(hades_sealed_noai PROPERTIES C_VISIBILITY_PRESET hidden POSITION_INDEPENDENT_CODE ON
-                                                       LIBRARY_OUTPUT_DIRECTORY ${_sealed_dir})
-    target_link_options(hades_sealed_noai PRIVATE -Wl,-z,text -s)
-    target_link_libraries(hades_sealed_noai PRIVATE Threads::Threads)
-    add_custom_command(TARGET hades_sealed_noai POST_BUILD
-      COMMAND ${HADES_GENERATOR} seal ${_secret_args} --so $<TARGET_FILE:hades_sealed_noai>
-              --out $<TARGET_FILE:hades_sealed_noai>
-      COMMENT "Hades: sealing libhades_sealed_noai.so (attack control, anti-instrumentation response off)"
-      VERBATIM)
-
-    # hades_sealed_noobf is hades_sealed WITHOUT the per-seed hds_obf_cf.h on its include path, so
-    # the critical routines compile against the committed identity default (HDS_CF_ACTIVE 0) and the
-    # flattened dispatchers collapse to straight-line code. It is the 5.8b static time-to-locate
-    # "before" (docs/harden.md §8b, §11 row 5.8b) and the byte-identical-output negative control.
-    # Same embedded data as the shipped library; never shipped.
-    add_library(hades_sealed_noobf SHARED ${_runtime_sources} src/hds_selfcheck.c src/hds_engine_embedded.c ${_emb_c})
-    add_dependencies(hades_sealed_noobf hades_embedded_data)
-    target_include_directories(hades_sealed_noobf PRIVATE include)
-    target_compile_definitions(hades_sealed_noobf PRIVATE HADES_EMBEDDED HADES_EXPORT_API)
-    set_target_properties(hades_sealed_noobf PROPERTIES C_VISIBILITY_PRESET hidden POSITION_INDEPENDENT_CODE ON
-                                                        LIBRARY_OUTPUT_DIRECTORY ${_sealed_dir})
-    target_link_options(hades_sealed_noobf PRIVATE -Wl,-z,text -s)
-    target_link_libraries(hades_sealed_noobf PRIVATE Threads::Threads)
-    add_custom_command(TARGET hades_sealed_noobf POST_BUILD
-      COMMAND ${HADES_GENERATOR} seal ${_secret_args} --so $<TARGET_FILE:hades_sealed_noobf>
-              --out $<TARGET_FILE:hades_sealed_noobf>
-      COMMENT "Hades: sealing libhades_sealed_noobf.so (attack control, source-level obfuscation off)"
-      VERBATIM)
+    hades_sealed_library(hades_sealed_stagea BUNDLE --test-stage A)
+    hades_sealed_library(hades_sealed_gid BUNDLE --test-ext g-identity)
+    hades_sealed_library(hades_sealed_m52 DEFS HADES_MAES_CTL_V52 HADES_RNG_LIBC)
+    hades_sealed_library(hades_sealed_m52_th DEFS HADES_MAES_CTL_V52 HADES_RNG_LIBC HADES_TEST_HOOKS)
+    hades_sealed_library(hades_sealed_nodfa DEFS HADES_ROOT_CTL_NO_ANTIDFA)
+    hades_sealed_library(hades_sealed_nodecoy DEFS HDS_OBF_DECOYS=0)
+    hades_sealed_library(hades_sealed_noai DEFS HADES_AI_CTL_OFF)
+    hades_sealed_library(hades_sealed_noobf)
   endif()
 
-  add_custom_command(TARGET hades_sealed POST_BUILD
-    COMMAND ${CMAKE_COMMAND} -E copy $<TARGET_FILE:hades_sealed> ${_sealed_dir}/libhades_unsealed.so
-    COMMAND ${HADES_GENERATOR} seal ${_secret_args} --so $<TARGET_FILE:hades_sealed> --out $<TARGET_FILE:hades_sealed>
-    COMMENT "Hades: sealing libhades_sealed.so (post-link, android.md §5.3)"
-    VERBATIM)
-  add_custom_command(TARGET hades_sealed_th POST_BUILD
-    COMMAND ${HADES_GENERATOR} seal ${_secret_args} --so $<TARGET_FILE:hades_sealed_th>
-            --out $<TARGET_FILE:hades_sealed_th> --test-dump-md $<TARGET_FILE:hades_sealed_th>.md
-    COMMENT "Hades: sealing libhades_sealed_th.so (test hooks, M_exp ‖ D_exp dumped)"
-    VERBATIM)
-
-  # T1 C M ‖ D == JVM; T2 KATs == published; T3 shipped library vs reference KW / CMAC + CAVP GCM,
-  # exports == public API; T4 each KAT corrupted -> silent; T5 tamper sweep (tiered); T6 unsealed ->
-  # silent. Links the generated embedded data only to read y for T2.
-  add_executable(sealed_test test/sealed_test.c test/maes_support.c ${_ref_dir}/test/rsp_reader.c ${_emb_c})
-  add_dependencies(sealed_test hades_embedded_data hades_sealed hades_sealed_th)
+  # T1 C M ‖ D_16 / M ‖ D_full == JVM; T2 KATs == published (KAT 7 on the bundle's root and y);
+  # T3 shipped library vs reference KW / CMAC + CAVP GCM, exports == public API; T7 bundle structure
+  # and provisioning gate; T4 each KAT corrupted -> silent; T6 wrong bundle -> silent; T5 tamper
+  # sweeps (.so tiered, bundle body).
+  add_executable(sealed_test test/sealed_test.c test/maes_support.c ${_ref_dir}/test/rsp_reader.c)
+  add_dependencies(sealed_test hades_sealed hades_sealed_th)
   target_include_directories(sealed_test PRIVATE ${_ref_dir}/test)
   target_link_libraries(sealed_test PRIVATE hades_test_support hades_runtime hades_test_aes_ref ${CMAKE_DL_LIBS})
-  set(_sealed_args ${HADES_TEST_BLOB_DIR} ${_ref_dir}/vectors $<TARGET_FILE:hades_sealed>
-                   $<TARGET_FILE:hades_sealed_th> $<TARGET_FILE:hades_sealed_th>.md
-                   ${_sealed_dir}/libhades_unsealed.so)
+  set(_sealed_args ${HADES_TEST_BLOB_DIR} ${_ref_dir}/vectors
+                   $<TARGET_FILE:hades_sealed> ${_sealed_dir}/libhades_sealed.hdsb
+                   $<TARGET_FILE:hades_sealed_th> ${_sealed_dir}/libhades_sealed_th.hdsb
+                   ${_sealed_dir}/libhades_sealed_th.md ${_sealed_dir}/libhades_sealed_wrongpkg.hdsb)
   set(_sweep_args --flips ${HADES_SWEEP_FLIPS})
   if(HADES_SWEEP_SEED)
     list(APPEND _sweep_args --seed ${HADES_SWEEP_SEED})
@@ -992,12 +870,12 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     PASS_REGULAR_EXPRESSION "override control: working keys under tamper: [1-9][0-9]*"
     FAIL_REGULAR_EXPRESSION "AddressSanitizer|UndefinedBehaviorSanitizer|runtime error:")
 
-  # Negative control: a sealed library has no marker left, so sealing it again must be refused.
-  add_test(NAME seal_refuses_resealing
-           COMMAND ${HADES_GENERATOR} seal ${_secret_args} --so $<TARGET_FILE:hades_sealed>
-                   --out ${_sealed_dir}/resealed.so)
-  set_tests_properties(seal_refuses_resealing PROPERTIES
-    PASS_REGULAR_EXPRESSION "seal refused: seal marker not found")
+  # Negative control: measure needs the embedded package ID in the file; a file without it (here the
+  # bundle itself) must be refused, so the measure cannot hash an unrelated image.
+  add_test(NAME measure_refuses_foreign_file
+           COMMAND ${HADES_GENERATOR} measure --seed-file ${_cs_dir}/code_seed.bin
+                   --so ${_sealed_dir}/libhades_sealed.hdsb --out ${_sealed_dir}/foreign.pkg)
+  set_tests_properties(measure_refuses_foreign_file PROPERTIES PASS_REGULAR_EXPRESSION "measure refused")
 else()
   message(STATUS "Hades: not an ELF host: the sealed library and sealed_test are not built")
 endif()

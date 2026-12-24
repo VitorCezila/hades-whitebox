@@ -6,7 +6,8 @@
  * memory image of each of its PT_LOAD segments without PF_W, in program-header order, p_filesz
  * bytes from load bias + p_vaddr. With -z text those bytes are the file bytes the sealer hashed.
  *
- * D: the seven KATs of android.md §5.2, outputs appended in full (216 B), then SHA-256. The KAT
+ * D_16 / D_full (docs/product.md §4): KATs 1–6 of android.md §5.2 (200 B); D_full adds KAT 7 over
+ * the DELIVERED root (16 B) and the SHA-256 of that HDSR (32 B), then SHA-256 over all. The KAT
  * keys are loaded from their ê under the self-test encoding E_st (hds_emb_selftest_domain), never
  * under the app's E; public inputs enter the masked core as fresh RNG shares and only the public
  * outputs are unmasked. No output is compared with anything here.
@@ -84,13 +85,15 @@ static const uint8_t GCM_AAD[16] = {0x24, 0x82, 0x56, 0x02, 0xbd, 0x12, 0xa9, 0x
 #define KO6 168u
 #define KO7 200u
 
+#define KO_HASH 216u /* SHA-256(HDSR) after KAT 7 in the D_full input */
+
 #ifdef HADES_TEST_HOOKS
-static const size_t KAT_OFF[HDS_SELFCHECK_KATS + 1] = {KO1, KO2, KO3, KO4, KO5, KO6, KO7,
-                                                       HDS_SELFCHECK_D_INPUT_LEN};
+static const size_t KAT_OFF[HDS_SELFCHECK_KATS + 1] = {KO1, KO2, KO3, KO4, KO5, KO6, KO7, KO_HASH};
 static int corrupt_kat = 0;
 static int override_set = 0;
-static uint8_t override_md[HDS_SELFCHECK_MD_LEN];
+static uint8_t override_md[2 * HDS_SELFCHECK_MD_LEN]; /* M ‖ D_16, then M ‖ D_full */
 static uint8_t last_md[HDS_SELFCHECK_MD_LEN];
+static uint8_t last_md16[HDS_SELFCHECK_MD_LEN];
 static uint8_t last_kats[HDS_SELFCHECK_D_INPUT_LEN];
 
 void hds_test_selfcheck_corrupt_kat(int kat) { corrupt_kat = kat; }
@@ -101,6 +104,8 @@ void hds_test_selfcheck_override(const uint8_t *md) {
 }
 
 void hds_test_selfcheck_last(uint8_t md[HDS_SELFCHECK_MD_LEN]) { memcpy(md, last_md, sizeof last_md); }
+
+void hds_test_selfcheck_last16(uint8_t md[HDS_SELFCHECK_MD_LEN]) { memcpy(md, last_md16, sizeof last_md16); }
 
 size_t hds_test_selfcheck_kat_out(int kat, uint8_t *buf, size_t cap) {
     size_t n;
@@ -196,12 +201,12 @@ static void maes_block(const hds_domain *st, const uint8_t *e, size_t key_len, i
     wipe(s1, sizeof s1);
 }
 
-static void compute_kats(uint8_t o[HDS_SELFCHECK_D_INPUT_LEN]) {
+/* KATs 1–6 into o[0..200). */
+static void compute_kats16(uint8_t o[HDS_SELFCHECK_D16_INPUT_LEN]) {
     uint8_t body[HDS_DOMAIN_BODY_LEN];
     hds_domain st;
     hds_maes_ctx ctx;
     hds_gcm_ctx g;
-    hds_root root;
     uint8_t p0[16], p1[16];
 
     /* E_st as a domain (tag and ê_mac unused: zero). */
@@ -239,20 +244,36 @@ static void compute_kats(uint8_t o[HDS_SELFCHECK_D_INPUT_LEN]) {
                        o + KO6 + 16);
     wipe(&g, sizeof g);
 
-    /* 7: the white-box root on y (bytes 8..15 of the output under the app's E) */
-    hds_root_bind_unchecked(&root, hds_emb_root + HDS_ROOT_HEADER_LEN);
-    hds_root_decrypt_block(&root, hds_emb_root_kat_in, o + KO7);
-
     wipe(&st, sizeof st);
     wipe(body, sizeof body);
     wipe(p0, sizeof p0);
     wipe(p1, sizeof p1);
 }
 
-HDS_AI_GUARDED void hds_selfcheck_md(uint8_t md[HDS_SELFCHECK_MD_LEN]) {
+HDS_AI_GUARDED void hds_selfcheck_md16(uint8_t md[HDS_SELFCHECK_MD_LEN]) {
+    uint8_t outs[HDS_SELFCHECK_D16_INPUT_LEN];
+    compute_m(md);
+    compute_kats16(outs);
+#ifdef HADES_TEST_HOOKS
+    if (corrupt_kat >= 1 && corrupt_kat <= 6) outs[KAT_OFF[corrupt_kat - 1]] ^= 1u;
+#endif
+    hds_sha256(outs, sizeof outs, md + HDS_SHA256_LEN);
+    wipe(outs, sizeof outs);
+#ifdef HADES_TEST_HOOKS
+    memcpy(last_md16, md, sizeof last_md16);
+    if (override_set) memcpy(md, override_md, HDS_SELFCHECK_MD_LEN);
+#endif
+}
+
+HDS_AI_GUARDED void hds_selfcheck_mdfull(const hds_root *root, const uint8_t *root_blob, const uint8_t y[16],
+                                         uint8_t md[HDS_SELFCHECK_MD_LEN]) {
     uint8_t outs[HDS_SELFCHECK_D_INPUT_LEN];
     compute_m(md);
-    compute_kats(outs);
+    compute_kats16(outs);
+    /* 7: the DELIVERED white-box root on y (bytes 8..15 of the output under the app's E), then the
+     * root's own hash, so a patched table byte gives a garbage E (docs/product.md §4). */
+    hds_root_decrypt_block(root, y, outs + KO7);
+    hds_sha256(root_blob, HDS_ROOT_BLOB_LEN, outs + KO_HASH);
 #ifdef HADES_TEST_HOOKS
     memcpy(last_kats, outs, sizeof outs);
     if (corrupt_kat >= 1 && corrupt_kat <= HDS_SELFCHECK_KATS) outs[KAT_OFF[corrupt_kat - 1]] ^= 1u;
@@ -261,6 +282,6 @@ HDS_AI_GUARDED void hds_selfcheck_md(uint8_t md[HDS_SELFCHECK_MD_LEN]) {
     wipe(outs, sizeof outs);
 #ifdef HADES_TEST_HOOKS
     memcpy(last_md, md, sizeof last_md);
-    if (override_set) memcpy(md, override_md, sizeof override_md);
+    if (override_set) memcpy(md, override_md + HDS_SELFCHECK_MD_LEN, HDS_SELFCHECK_MD_LEN);
 #endif
 }

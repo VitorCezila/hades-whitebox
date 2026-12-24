@@ -2,48 +2,59 @@
  * sealed_test.c — the sealed host shared library (docs/android.md §4, §5, §10 row 3.5). Linux only.
  *
  * The libraries are built like the NDK one (-fPIC, -fvisibility=hidden, -z text, stripped), with
- * PUBLISHED example secrets (FIPS-197 C.1 root key, ExampleDataSeeds 1, an ExampleSeeds code seed),
- * and sealed by `generator seal`. They are loaded with dlopen; every entry point is resolved by its
- * (possibly diversified, hds_symbols.h) name, so the harness sees only the exported interface.
+ * PUBLISHED example secrets (FIPS-197 C.1 root key, ExampleDataSeeds 1, an ExampleSeeds code seed).
+ * Since 6.3 (seal v3, docs/product.md §4) the library holds NO root: `generator measure` takes its
+ * M_exp, and `generator bundle` builds its root bundle HDSB v1 (table seed = the example code seed,
+ * so the root is the reproducible example one). They are loaded with dlopen; every entry point is
+ * resolved by its (possibly diversified, hds_symbols.h) name, so the harness sees only the exported
+ * interface.
  *
- * The domain has left the image (Phase 5, docs/harden.md §3): HDS_Engine_Init binds the root and
- * leaves the engine UNPROVISIONED, and HDS_Engine_Provision(engine, env_dom) unwraps the backend's
- * domain envelope (sealed/env_dom.bin, made by the generator over the same root key) through the
- * root and re-entangles it with the self-check digest. The self-check (and the KAT outputs) now run
- * inside provision, not at init. Every test provisions with the fixture before any key operation.
+ * HDS_Engine_Init(engine, bundle) runs M + KATs 1–6, unmasks the bundle and binds its root;
+ * HDS_Engine_Provision(engine, env_dom) unwraps the backend's domain envelope (sealed/env_dom.bin)
+ * through that root and re-entangles it with M ‖ D_full (KATs 1–7 over the delivered root and its
+ * hash) and the bundle's W. Every test provisions with the fixture before any key operation.
  *
- *   T1 (hooks lib)  the C self-check's M ‖ D == the JVM sealer's M_exp ‖ D_exp (--test-dump-md file)
+ *   T1 (hooks lib)  the C self-check's M ‖ D_16 and M ‖ D_full == the JVM's (bundle --test-dump-md)
  *   T2 (hooks lib)  each KAT output == its published answer; KAT 7 == reference AES⁻¹ under the
- *                   test-only Ê of d1.hdse on the embedded y
- *   T7 (shipped)    before provision every op is NOT_PROVISIONED; a wrong-root / bit-flipped /
- *                   key-header (alg≠0x10) / Model-A-sized envelope is INVALID_BLOB and leaves the
- *                   engine unprovisioned; the real env_dom provisions and decrypts; an env_dom fed
- *                   to the Model-A unwrap path is INVALID_BLOB
+ *                   test-only Ê of d1.hdse on the bundle's y, with the root and y taken from the
+ *                   bundle unmasked by the REFERENCE KDF (independent of the runtime's KDF-XOR)
+ *   T7 (shipped)    a structurally bad bundle (short, magic, version, reserved, body length) or NULL
+ *                   is refused at init; before provision every op is NOT_PROVISIONED; a wrong-root /
+ *                   bit-flipped / key-header (alg≠0x10) / Model-A-sized envelope is INVALID_BLOB and
+ *                   leaves the engine unprovisioned; the real env_dom provisions and decrypts; an
+ *                   env_dom fed to the Model-A unwrap path is INVALID_BLOB
  *   T3 (shipped)    Model A envelopes made by the REFERENCE KW under the C.1 key unwrap and decrypt
  *                   CAVP gcmDecrypt128/256 (96-bit IV, 128-bit tag) cases; FAIL → AUTH; HDS1 blobs
  *                   made with the reference CMAC import and decrypt the same; exported symbols are
  *                   exactly the public API (plus linker-defined ones)
- *   T4 (hooks lib)  each KAT corrupted → provision HDS_OK (the delivered E is real), then unwrap and
- *                   import HDS_ERR_INVALID_BLOB (the used E is garbage), nothing else
- *   T5 (shipped)    tamper sweep: 1 byte flipped at N uniform offsets of the non-writable PT_LOADs;
- *                   each flip in a forked child (20 s alarm, killed by the parent above 512 MiB
- *                   RSS, files capped at 64 MiB, output discarded; the parent removes the
- *                   tampered copy and reports the largest child RSS). Tiered rules
- *                   (android.md row 3.5 amendment, 2026-12-08):
+ *   T4 (hooks lib)  each KAT corrupted → SILENT (init OK; KATs 1–6 give a garbage root, so env_dom
+ *                   is rejected; KAT 7 gives a garbage E, so unwrap and import fail), nothing else
+ *   T5 (shipped)    tamper sweeps, each flip in a forked child (20 s alarm, killed by the parent above
+ *                   512 MiB RSS, files capped at 64 MiB, output discarded; the parent removes the
+ *                   tampered copy and reports the largest child RSS):
+ *                   (a) the .so: 1 byte flipped at N uniform offsets of the non-writable PT_LOADs.
+ *                     Tiered rules (android.md row 3.5 amendment, 2026-12-08):
  *                     every class: no WORKING key (an unwrap or import whose key decrypts the case)
  *                     data (.rodata, .eh_frame*, bytes outside any section past the phdrs):
- *                       exactly SILENT — provision either rejects env_dom (a flipped root fails the
- *                       KW ICV) or binds a garbage E, so unwrap and import return no key; no crash/timeout
+ *                       exactly SILENT — a changed M unmasks a garbage root, so env_dom is rejected
+ *                       or a garbage E is bound; no crash/timeout
  *                     text (.text, .init, .fini, .plt*) and loader (ELF header, phdrs, .dyn*, .gnu*,
  *                       .rela*, .hash, .note*): histogram only
- *   T6 (unsealed)   the same library before sealing (marker still in place) → SILENT
+ *                   (b) the bundle body: N/2 uniform flips plus every y byte and 16 W bytes, the
+ *                     library untouched: exactly SILENT and no WORKING key, every flip (a root flip
+ *                     either breaks the env_dom unwrap or changes SHA-256(HDSR) in D_full)
+ *   T6 (shipped)    the wrong bundle: one masked for ANOTHER package ID, and the hooks library's
+ *                   own bundle (another M) → init HDS_OK, then SILENT; the good bundle with its public
+ *                   header package ID patched → still WORKING (the runtime ignores the header field:
+ *                   it is not a check)
  *
- * --override-control: negative control. The sweep runs on the HOOKS library with the self-check
- * overridden by the M ‖ D computed on the untampered file (== M_exp ‖ D_exp by T1): tampering then
- * goes undetected and the sweep must report working keys.
+ * --override-control: negative control. The .so sweep runs on the HOOKS library with the self-check
+ * overridden by the M ‖ D_16 and M ‖ D_full computed on the untampered file (== the JVM's by T1):
+ * tampering then goes undetected and the sweep must report working keys.
  *
- * usage: sealed_test <blob-dir> <vectors-dir> <shipped.so> <hooks.so> <hooks.so.md> <unsealed.so>
- *                    [--flips N] [--seed S] [--override-control] [--flip OFFSET]
+ * usage: sealed_test <blob-dir> <vectors-dir> <shipped.so> <shipped.hdsb> <hooks.so> <hooks.hdsb>
+ *                    <hooks.md> <wrong-package.hdsb> [--flips N] [--seed S] [--override-control]
+ *                    [--flip OFFSET]
  */
 #define _GNU_SOURCE
 
@@ -70,6 +81,7 @@
 #include "kw_ref.h"
 #include "maes_support.h"
 #include "rsp_reader.h"
+#include "sha256_ref.h"
 #include "test_support.h"
 
 #define SYM2(x) #x
@@ -95,7 +107,9 @@ static const uint8_t ROOT_KEY[16] = {0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0
 
 typedef struct {
     void *h;
-    HDS_Result (*init)(HDS_Engine **);
+    const uint8_t *bundle; /* the root bundle init is given (not owned) */
+    size_t bundle_len;
+    HDS_Result (*init)(HDS_Engine **, const uint8_t *, size_t);
     HDS_Result (*provision)(HDS_Engine *, const uint8_t *, size_t);
     void (*free_engine)(HDS_Engine *);
     HDS_Result (*unwrap)(HDS_Engine *, const uint8_t *, size_t, HDS_KeyRef *);
@@ -109,6 +123,7 @@ typedef struct {
     void (*corrupt_kat)(int);
     void (*override_md)(const uint8_t *);
     void (*last_md)(uint8_t *);
+    void (*last_md16)(uint8_t *);
     size_t (*kat_out)(int, uint8_t *, size_t);
 } lib_api;
 
@@ -117,8 +132,10 @@ static void *sym(void *h, const char *name) { return dlsym(h, name); }
                                if (p_ == NULL) return -1; } while (0)
 
 /* 0, or -1 (load or symbol failure). */
-static int lib_open(lib_api *a, const char *path, int hooks) {
+static int lib_open(lib_api *a, const char *path, int hooks, const uint8_t *bundle, size_t bundle_len) {
     memset(a, 0, sizeof *a);
+    a->bundle = bundle;
+    a->bundle_len = bundle_len;
     a->h = dlopen(path, RTLD_NOW | RTLD_LOCAL);
     if (a->h == NULL) return -1;
     BIND(init, SYM(HDS_Engine_Init));
@@ -134,6 +151,7 @@ static int lib_open(lib_api *a, const char *path, int hooks) {
         BIND(corrupt_kat, SYM(hds_test_selfcheck_corrupt_kat));
         BIND(override_md, SYM(hds_test_selfcheck_override));
         BIND(last_md, SYM(hds_test_selfcheck_last));
+        BIND(last_md16, SYM(hds_test_selfcheck_last16));
         BIND(kat_out, SYM(hds_test_selfcheck_kat_out));
     }
     return 0;
@@ -320,10 +338,11 @@ static int classify(const lib_api *a, const gcm_case *c, const uint8_t *env, siz
     HDS_KeyRef ref = 0;
     HDS_Result rp, r1, r2;
     int working = 0, odd = 0;
-    if (a->init(&e) != HDS_OK || e == NULL) return ODD;
-    /* Provision the domain over the root. A flip that breaks the root/KW makes the ICV fail
-     * (INVALID_BLOB): no key is recovered — silent, like any other tamper outcome. A flip that only
-     * corrupts the self-check digest still provisions, but with a garbage E, so the ops below fail. */
+    if (a->init(&e, a->bundle, a->bundle_len) != HDS_OK || e == NULL) return ODD;
+    /* Provision the domain over the root. A flip that breaks the root/KW (or a wrong M, which
+     * unmasks a garbage root) makes the ICV fail (INVALID_BLOB): no key is recovered — silent, like
+     * any other tamper outcome. A flip that only corrupts D_full or W still provisions, but with a
+     * garbage E, so the ops below fail. */
     rp = a->provision(e, prov_env, prov_env_len);
     if (rp == HDS_ERR_INVALID_BLOB) {
         a->free_engine(e);
@@ -445,7 +464,10 @@ static size_t nth_offset(const elf_file *ef, size_t u) {
 static const gcm_case *sweep_case;
 static uint8_t sweep_env[48], sweep_hds1[64];
 static size_t sweep_env_len, sweep_hds1_len;
-static const uint8_t *sweep_override = NULL; /* --override-control */
+static const uint8_t *sweep_override = NULL; /* --override-control: M ‖ D_16 ‖ M ‖ D_full (128 B) */
+static uint8_t *sweep_bundle = NULL;          /* the bundle given to every swept library (child copies) */
+static size_t sweep_bundle_len = 0;
+static const char *sweep_lib = NULL;          /* bundle sweep: the untouched library */
 static char sweep_dir[1024] = ".";            /* tampered copies go next to the library (not /tmp: noexec) */
 static int quiet_children = 1;                /* --flip: keep the child's output for diagnosis */
 
@@ -483,8 +505,10 @@ static long child_rss_kb(pid_t pid) {
 }
 
 /*
- * One flip in a bounded child. *rss_kb (if not NULL) receives the child's peak RSS in KiB, negated
- * when the RSS watchdog killed it.
+ * One flip in a bounded child. ef != NULL: byte `off` of the library file is flipped (tampered copy
+ * loaded with sweep_bundle). ef == NULL: byte `off` of the bundle is flipped (the child's copy) and
+ * the untouched sweep_lib is loaded. *rss_kb (if not NULL) receives the child's peak RSS in KiB,
+ * negated when the RSS watchdog killed it.
  */
 static int run_flip(const elf_file *ef, size_t off, uint8_t x, long *rss_kb) {
     pid_t pid;
@@ -508,15 +532,22 @@ static int run_flip(const elf_file *ef, size_t off, uint8_t x, long *rss_kb) {
         }
         alarm(20);
         limit_child();
-        snprintf(path, sizeof path, "%s/hds_sweep_%ld", sweep_dir, (long)getpid());
-        fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0700);
-        if (fd < 0) _exit(100 + LOADFAIL);
-        ef->bytes[off] ^= x; /* the child's copy only */
-        if (write(fd, ef->bytes, ef->len) != (ssize_t)ef->len) _exit(100 + LOADFAIL);
-        close(fd);
-        out = lib_open(&a, path, sweep_override != NULL);
-        unlink(path);
-        if (out != 0) _exit(100 + LOADFAIL);
+        if (ef == NULL) {
+            sweep_bundle[off] ^= x; /* the child's copy only */
+            if (lib_open(&a, sweep_lib, sweep_override != NULL, sweep_bundle, sweep_bundle_len) != 0) {
+                _exit(100 + LOADFAIL);
+            }
+        } else {
+            snprintf(path, sizeof path, "%s/hds_sweep_%ld", sweep_dir, (long)getpid());
+            fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0700);
+            if (fd < 0) _exit(100 + LOADFAIL);
+            ef->bytes[off] ^= x; /* the child's copy only */
+            if (write(fd, ef->bytes, ef->len) != (ssize_t)ef->len) _exit(100 + LOADFAIL);
+            close(fd);
+            out = lib_open(&a, path, sweep_override != NULL, sweep_bundle, sweep_bundle_len);
+            unlink(path);
+            if (out != 0) _exit(100 + LOADFAIL);
+        }
         if (sweep_override != NULL) a.override_md(sweep_override);
         out = classify(&a, sweep_case, sweep_env, sweep_env_len, sweep_hds1, sweep_hds1_len);
         _exit(100 + out);
@@ -625,6 +656,57 @@ static unsigned sweep(const char *label, const char *path, unsigned flips) {
     return working;
 }
 
+/* T5 (b): flips in the bundle BODY (offset >= HDS_BUNDLE_HEADER_LEN), the library untouched: `n`
+ * uniform flips, then every y byte and 16 spread W bytes. Every flip must be SILENT. */
+static void sweep_bundle_body(const char *label, const char *lib, unsigned n) {
+    long ncpu = sysconf(_SC_NPROCESSORS_ONLN);
+    unsigned workers = ncpu < 1 ? 1u : ncpu > 8 ? 8u : (unsigned)ncpu, w, i, total = n + 32u;
+    size_t *offs = (size_t *)malloc(total * sizeof *offs);
+    uint8_t *xs = (uint8_t *)malloc(total);
+    unsigned char *res = (unsigned char *)mmap(NULL, total, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+    unsigned hist[N_OUTCOMES], region_silent[3] = {0, 0, 0}, region_n[3] = {0, 0, 0}, bad = 0;
+    uint64_t st = sweep_seed ^ 0xB0DDull;
+    if (offs == NULL || xs == NULL || res == MAP_FAILED) exit(2);
+    for (i = 0; i < n; i++) offs[i] = HDS_BUNDLE_HEADER_LEN + (size_t)(splitmix64(&st) % HDS_BUNDLE_BODY_LEN);
+    for (i = 0; i < 16; i++) offs[n + i] = HDS_BUNDLE_HEADER_LEN + HDS_BUNDLE_OFF_Y + i;
+    for (i = 0; i < 16; i++) offs[n + 16 + i] = HDS_BUNDLE_HEADER_LEN + HDS_BUNDLE_OFF_W + 11u * i;
+    for (i = 0; i < total; i++) xs[i] = (uint8_t)(1u + splitmix64(&st) % 255u);
+    sweep_lib = lib;
+    fflush(stdout);
+    for (w = 0; w < workers; w++) {
+        pid_t pid = fork();
+        if (pid < 0) exit(2);
+        if (pid == 0) {
+            for (i = w; i < total; i += workers) res[i] = (unsigned char)run_flip(NULL, offs[i], xs[i], NULL);
+            _exit(0);
+        }
+    }
+    for (w = 0; w < workers; w++) wait(NULL);
+    memset(hist, 0, sizeof hist);
+    for (i = 0; i < total; i++) {
+        size_t b = offs[i] - HDS_BUNDLE_HEADER_LEN;
+        unsigned o = res[i] < N_OUTCOMES ? res[i] : CRASH;
+        unsigned reg = b < HDS_BUNDLE_OFF_Y ? 0u : b < HDS_BUNDLE_OFF_W ? 1u : 2u;
+        hist[o]++;
+        region_n[reg]++;
+        if (o == SILENT) {
+            region_silent[reg]++;
+        } else {
+            bad++;
+            printf("  bundle flip %u at body+0x%zx ^%02x: %s\n", i, b, xs[i], OUTCOME[o]);
+        }
+    }
+    printf("%s: %u flips over the %u-byte bundle body (root %u/%u, y %u/%u, W %u/%u silent):", label, total,
+           (unsigned)HDS_BUNDLE_BODY_LEN, region_silent[0], region_n[0], region_silent[1], region_n[1],
+           region_silent[2], region_n[2]);
+    for (i = 0; i < N_OUTCOMES; i++) printf(" %s %u%s", OUTCOME[i], hist[i], i + 1 < N_OUTCOMES ? "," : "\n");
+    if (hist[WORKING] != 0) fail("T5: a tampered bundle yielded a working key");
+    if (bad != 0) fail("T5: a bundle-body flip was not silent");
+    munmap(res, total);
+    free(offs);
+    free(xs);
+}
+
 /* ---- T3: exported symbols of the shipped library ------------------------------------------------ */
 
 static void check_exports(const char *path) {
@@ -685,16 +767,16 @@ static void check_exports(const char *path) {
 
 /* ---- main ------------------------------------------------------------------------------------ */
 
-static int parse_md_file(const char *path, uint8_t md[64]) {
+static int parse_md_file(const char *path, uint8_t md[96]) {
     size_t n;
     uint8_t *b = read_file(path, &n);
-    char hexs[129];
+    char hexs[193];
     size_t len;
-    if (n < 128) return -1;
-    memcpy(hexs, b, 128);
-    hexs[128] = '\0';
+    if (n < 192) return -1;
+    memcpy(hexs, b, 192);
+    hexs[192] = '\0';
     free(b);
-    return rsp_hex(hexs, md, 64, &len) == 0 && len == 64 ? 0 : -1;
+    return rsp_hex(hexs, md, 96, &len) == 0 && len == 96 ? 0 : -1;
 }
 
 /* Reads <blob-dir>/sealed/<name> into buf (<= cap). Returns its length; exits on a too-large file. */
@@ -711,6 +793,17 @@ static size_t read_fixture(const char *blob_dir, const char *name, uint8_t *buf,
     memcpy(buf, b, n);
     free(b);
     return n;
+}
+
+/* A whole bundle file; exits unless it is exactly HDS_BUNDLE_LEN bytes. */
+static uint8_t *read_bundle(const char *path) {
+    size_t n;
+    uint8_t *b = read_file(path, &n);
+    if (n != HDS_BUNDLE_LEN) {
+        printf("FATAL %s is %zu bytes, not an HDSB v1 bundle (%u)\n", path, n, (unsigned)HDS_BUNDLE_LEN);
+        exit(2);
+    }
+    return b;
 }
 
 static void hexline(const char *label, const uint8_t *b, size_t n) {
@@ -732,28 +825,31 @@ static const char *const PUBLISHED[6] = {
 };
 
 int main(int argc, char **argv) {
-    const char *blob_dir, *vec_dir, *shipped, *hooks, *hooks_md, *unsealed;
+    const char *blob_dir, *vec_dir, *shipped, *shipped_b, *hooks, *hooks_b, *hooks_md, *wrongpkg_b;
     char domain_dir[1024];
     unsigned flips = 1000, i;
     int override_control = 0;
     long single_flip = -1;
     lib_api th, sh;
-    uint8_t md_jvm[64], md_c[64];
+    uint8_t md_jvm[96], md_c[64], md_c16[64], md_override[128];
+    uint8_t *b_sh, *b_th, *b_wrong, *body_ref;
     HDS_Engine *e;
     int k;
 
-    if (argc < 7) {
-        printf("usage: sealed_test <blob-dir> <vectors-dir> <shipped.so> <hooks.so> <hooks.so.md> <unsealed.so> "
-               "[--flips N] [--seed S] [--override-control] [--flip OFFSET]\n");
+    if (argc < 9) {
+        printf("usage: sealed_test <blob-dir> <vectors-dir> <shipped.so> <shipped.hdsb> <hooks.so> <hooks.hdsb> "
+               "<hooks.md> <wrong-package.hdsb> [--flips N] [--seed S] [--override-control] [--flip OFFSET]\n");
         return 2;
     }
     blob_dir = argv[1];
     vec_dir = argv[2];
     shipped = argv[3];
-    hooks = argv[4];
-    hooks_md = argv[5];
-    unsealed = argv[6];
-    for (k = 7; k < argc; k++) {
+    shipped_b = argv[4];
+    hooks = argv[5];
+    hooks_b = argv[6];
+    hooks_md = argv[7];
+    wrongpkg_b = argv[8];
+    for (k = 9; k < argc; k++) {
         if (strcmp(argv[k], "--flips") == 0 && k + 1 < argc) flips = (unsigned)strtoul(argv[++k], NULL, 10);
         else if (strcmp(argv[k], "--seed") == 0 && k + 1 < argc) sweep_seed = strtoull(argv[++k], NULL, 10);
         else if (strcmp(argv[k], "--override-control") == 0) override_control = 1;
@@ -781,44 +877,89 @@ int main(int argc, char **argv) {
     sweep_case = &cases[i]; /* the first valid 128-bit case */
     sweep_env_len = make_envelope(sweep_case, sweep_env);
     sweep_hds1_len = make_hds1(sweep_case, sweep_hds1);
+    b_sh = read_bundle(shipped_b);
+    b_th = read_bundle(hooks_b);
+    b_wrong = read_bundle(wrongpkg_b);
 
-    if (lib_open(&th, hooks, 1) != 0) {
+    if (lib_open(&th, hooks, 1, b_th, HDS_BUNDLE_LEN) != 0) {
         printf("FATAL cannot load %s: %s\n", hooks, dlerror());
         return 2;
     }
-    if (lib_open(&sh, shipped, 0) != 0) {
+    if (lib_open(&sh, shipped, 0, b_sh, HDS_BUNDLE_LEN) != 0) {
         printf("FATAL cannot load %s: %s\n", shipped, dlerror());
         return 2;
     }
 
-    /* T1: C M ‖ D == JVM M_exp ‖ D_exp (hooks library). */
+    /* T1: C M ‖ D_16 and M ‖ D_full == the JVM's (hooks library, bundle --test-dump-md). */
     if (parse_md_file(hooks_md, md_jvm) != 0) {
         printf("FATAL cannot parse %s\n", hooks_md);
         return 2;
     }
-    if (th.init(&e) != HDS_OK || e == NULL) fail("T1: init");
-    /* The self-check (and the KAT outputs T2 reads) runs inside provision now, not at init. */
+    if (th.init(&e, th.bundle, th.bundle_len) != HDS_OK || e == NULL) {
+        fail("T1: init");
+        return 1;
+    }
     if (th.provision(e, prov_env, prov_env_len) != HDS_OK) fail("T1: provision");
+    th.last_md16(md_c16);
     th.last_md(md_c);
     th.free_engine(e);
-    if (memcmp(md_c, md_jvm, 32) != 0) {
+    if (memcmp(md_c16, md_jvm, 32) != 0 || memcmp(md_c, md_jvm, 32) != 0) {
         hexline("  C   M = ", md_c, 32);
         hexline("  JVM M = ", md_jvm, 32);
-        fail("T1: M differs from the sealer's M_exp");
+        fail("T1: M differs from the measure's M_exp");
     }
-    if (memcmp(md_c + 32, md_jvm + 32, 32) != 0) {
-        hexline("  C   D = ", md_c + 32, 32);
-        hexline("  JVM D = ", md_jvm + 32, 32);
-        fail("T1: D differs from the sealer's D_exp");
+    if (memcmp(md_c16 + 32, md_jvm + 32, 32) != 0) {
+        hexline("  C   D_16 = ", md_c16 + 32, 32);
+        hexline("  JVM D_16 = ", md_jvm + 32, 32);
+        fail("T1: D_16 differs from the JVM's");
     }
-    printf("T1 self-check: M %s, D %s the JVM sealer's values\n", memcmp(md_c, md_jvm, 32) ? "differs from" : "==",
-           memcmp(md_c + 32, md_jvm + 32, 32) ? "differs from" : "==");
+    if (memcmp(md_c + 32, md_jvm + 64, 32) != 0) {
+        hexline("  C   D_full = ", md_c + 32, 32);
+        hexline("  JVM D_full = ", md_jvm + 64, 32);
+        fail("T1: D_full differs from the JVM's");
+    }
+    printf("T1 self-check: M %s, D_16 %s, D_full %s the JVM's values\n", memcmp(md_c, md_jvm, 32) ? "differs from" : "==",
+           memcmp(md_c16 + 32, md_jvm + 32, 32) ? "differs from" : "==",
+           memcmp(md_c + 32, md_jvm + 64, 32) ? "differs from" : "==");
 
     if (override_control) {
         /* Negative control: tampering with the self-check bypassed must be caught by the sweep. */
-        sweep_override = md_c;
+        memcpy(md_override, md_c16, 64);
+        memcpy(md_override + 64, md_c, 64);
+        sweep_override = md_override;
+        sweep_bundle = b_th;
+        sweep_bundle_len = HDS_BUNDLE_LEN;
         sweep("override control", hooks, flips);
+        free(b_sh);
+        free(b_th);
+        free(b_wrong);
         return 0; /* the PASS regex judges this run */
+    }
+
+    /* The hooks bundle unmasked by the REFERENCE KDF with the JVM's M ‖ D_16 and the header's package
+     * ID (same code seed as the library): the root and y KAT 7 must have used. */
+    body_ref = (uint8_t *)malloc(HDS_BUNDLE_BODY_LEN);
+    if (body_ref == NULL) return 2;
+    {
+        /* product.md §4: h_W = SHA-256(stored W_s); root ‖ y under ctx = package ID ‖ h_W; W under its own mask. */
+        static const char lbl[] = "hades/bundle/v1", lbl_w[] = "hades/bundle-w/v1";
+        uint8_t *ks = (uint8_t *)malloc(HDS_BUNDLE_BODY_LEN);
+        uint8_t ctx[48];
+        size_t j;
+        const uint8_t *stored = b_th + HDS_BUNDLE_HEADER_LEN;
+        memcpy(ctx, b_th + 8, 16);
+        sha256_ref(stored + HDS_BUNDLE_OFF_W, HDS_SEAL_LEN, ctx + 16);
+        if (ks == NULL ||
+            kdf_hmac_sha256_ref(md_jvm, 64, (const uint8_t *)lbl, sizeof lbl - 1, ctx, sizeof ctx, ks,
+                                HDS_BUNDLE_ROOTY_LEN) != 0 ||
+            kdf_hmac_sha256_ref(md_jvm, 64, (const uint8_t *)lbl_w, sizeof lbl_w - 1, b_th + 8, 16,
+                                ks + HDS_BUNDLE_OFF_W, HDS_SEAL_LEN) != 0) {
+            printf("FATAL reference KDF over the bundle\n");
+            return 2;
+        }
+        for (j = 0; j < HDS_BUNDLE_BODY_LEN; j++) body_ref[j] = (uint8_t)(stored[j] ^ ks[j]);
+        free(ks);
+        if (memcmp(body_ref, "HDSR", 4) != 0) fail("T2: the reference unmask of the bundle is not an HDSR root");
     }
 
     /* T2: KAT outputs (hooks library, from the T1 run). */
@@ -833,11 +974,11 @@ int main(int argc, char **argv) {
                 aes_ref_ctx rk;
                 hds_root er;
                 uint8_t x[16];
-                if (hds_root_init(&er, hds_emb_root, HDS_ROOT_BLOB_LEN) != 0) {
-                    fail("T2: embedded root parse");
+                if (hds_root_init(&er, body_ref, HDS_ROOT_BLOB_LEN) != 0) {
+                    fail("T2: delivered root parse");
                     return 2;
                 }
-                memcpy(y, hds_emb_root_kat_in, 16);
+                memcpy(y, body_ref + HDS_BUNDLE_OFF_Y, 16);
                 maes_root_ginv(&er, y, x);               /* Ĝ⁻¹: G⁻¹ on bytes 0..7 (root v3 L) */
                 maes_test_decode(&d1, y + 8, 8, x + 8);   /* Ĝ⁻¹: Ê⁻¹ on bytes 8..15 (E_0..E_7) */
                 aes_ref_init(&rk, ROOT_KEY, 16);
@@ -854,7 +995,8 @@ int main(int argc, char **argv) {
                 ok++;
             }
         }
-        printf("T2 KATs: %u/7 equal their published answers (KAT 7 vs reference AES under test-only E)\n", ok);
+        printf("T2 KATs: %u/7 equal their published answers (KAT 7 vs reference AES under test-only E, on the "
+               "bundle's root and y)\n", ok);
     }
 
     /* T3: shipped library, reference-made inputs. */
@@ -864,7 +1006,7 @@ int main(int argc, char **argv) {
             0x64, 0x65, 0x76, 0x69, 0x63, 0x65, 0x2d, 0x65, 0x78, 0x61, 0x6d, 0x70, 0x6c, 0x65, 0x2d, 0x31,
             0x9a, 0x3c, 0x51, 0xe7, 0x08, 0xb4, 0x6d, 0x22, 0xf1, 0x5e, 0x93, 0x0c, 0x47, 0xa8, 0xd6, 0x3b};
         int dev_new_ok = 0;
-        if (sh.init(&e) != HDS_OK || e == NULL) {
+        if (sh.init(&e, sh.bundle, sh.bundle_len) != HDS_OK || e == NULL) {
             fail("T3: init");
         } else if (sh.provision(e, prov_env, prov_env_len) != HDS_OK) {
             fail("T3: provision with the env_dom fixture");
@@ -918,16 +1060,37 @@ int main(int argc, char **argv) {
         check_exports(shipped);
     }
 
-    /* T7: the provisioning gate and the env_dom negative controls (shipped library). */
+    /* T7: the bundle structure, the provisioning gate and the env_dom negative controls (shipped). */
     {
         HDS_Engine *pe = NULL;
         HDS_KeyRef ref = 0;
-        unsigned ok = 0;
+        unsigned ok = 0, sok = 0;
         uint8_t wrong[HDS_DOMAIN_ENVELOPE_LEN], flip[HDS_DOMAIN_ENVELOPE_LEN], khdr[HDS_DOMAIN_ENVELOPE_LEN];
         size_t wl = read_fixture(blob_dir, "env_dom_wrong_root.bin", wrong, sizeof wrong);
         size_t fl = read_fixture(blob_dir, "env_dom_bitflip.bin", flip, sizeof flip);
         size_t kl = read_fixture(blob_dir, "env_dom_keyhdr.bin", khdr, sizeof khdr);
-        if (sh.init(&pe) != HDS_OK || pe == NULL) {
+        /* Structurally bad bundles: refused at init with INVALID_BLOB (ARG for NULL), *engine NULL. */
+        {
+            static const size_t at[6] = {0, 3, 4, 6, 7, 26}; /* magic ×2, version, reserved ×2, body length */
+            uint8_t *cp = (uint8_t *)malloc(HDS_BUNDLE_LEN);
+            unsigned j;
+            if (cp == NULL) return 2;
+            pe = (HDS_Engine *)(uintptr_t)1;
+            if (sh.init(&pe, b_sh, HDS_BUNDLE_LEN - 1) == HDS_ERR_INVALID_BLOB && pe == NULL) sok++;
+            pe = (HDS_Engine *)(uintptr_t)1;
+            if (sh.init(&pe, NULL, HDS_BUNDLE_LEN) == HDS_ERR_ARG && pe == NULL) sok++;
+            for (j = 0; j < 6; j++) {
+                memcpy(cp, b_sh, HDS_BUNDLE_LEN);
+                cp[at[j]] ^= 0x01;
+                pe = (HDS_Engine *)(uintptr_t)1;
+                if (sh.init(&pe, cp, HDS_BUNDLE_LEN) == HDS_ERR_INVALID_BLOB && pe == NULL) sok++;
+            }
+            free(cp);
+            pe = NULL;
+            printf("T7 bundle structure: %u/8 malformed bundles refused at init\n", sok);
+            if (sok != 8) fail("T7: a structurally bad bundle was not refused");
+        }
+        if (sh.init(&pe, sh.bundle, sh.bundle_len) != HDS_OK || pe == NULL) {
             fail("T7: init");
         } else {
             /* Before provision every operation is a usage error, not a blob error. */
@@ -966,26 +1129,49 @@ int main(int argc, char **argv) {
             if (o == SILENT) silent++;
             else printf("  KAT %d corrupted: %s\n", k, OUTCOME[o]);
         }
-        printf("T4 corrupted KATs: %u/7 silent (init OK, unwrap and import INVALID_BLOB)\n", silent);
+        printf("T4 corrupted KATs: %u/7 silent (init OK, then no key)\n", silent);
         if (silent != 7) fail("T4: a corrupted KAT was not silent");
         if (classify(&th, sweep_case, sweep_env, sweep_env_len, sweep_hds1, sweep_hds1_len) != WORKING) {
             fail("T4: the hooks library does not work again with the corruption cleared");
         }
     }
 
-    /* T6: the unsealed image. */
+    /* T6: the wrong bundle (shipped library). Init succeeds; nothing works. The public header package
+     * ID is not a check: patching it in the good bundle changes nothing. */
     {
-        lib_api un;
-        if (lib_open(&un, unsealed, 0) != 0) {
-            fail("T6: cannot load the unsealed library");
-        } else {
-            int o = classify(&un, sweep_case, sweep_env, sweep_env_len, sweep_hds1, sweep_hds1_len);
-            printf("T6 unsealed library: %s\n", OUTCOME[o]);
-            if (o != SILENT) fail("T6: the unsealed library was not silent");
-        }
+        lib_api w;
+        int o_pkg, o_lib, o_hdr;
+        uint8_t *hdr = (uint8_t *)malloc(HDS_BUNDLE_LEN);
+        HDS_Engine *we = NULL;
+        unsigned init_ok = 0;
+        if (hdr == NULL) return 2;
+        memcpy(hdr, b_sh, HDS_BUNDLE_LEN);
+        hdr[8] ^= 0x5A;
+        hdr[23] ^= 0xA5;
+        w = sh;
+        w.bundle = b_wrong;
+        if (w.init(&we, w.bundle, w.bundle_len) == HDS_OK && we != NULL) init_ok++;
+        if (we != NULL) w.free_engine(we);
+        o_pkg = classify(&w, sweep_case, sweep_env, sweep_env_len, sweep_hds1, sweep_hds1_len);
+        w.bundle = b_th; /* the hooks library's bundle: same package ID, another M */
+        we = NULL;
+        if (w.init(&we, w.bundle, w.bundle_len) == HDS_OK && we != NULL) init_ok++;
+        if (we != NULL) w.free_engine(we);
+        o_lib = classify(&w, sweep_case, sweep_env, sweep_env_len, sweep_hds1, sweep_hds1_len);
+        w.bundle = hdr;
+        o_hdr = classify(&w, sweep_case, sweep_env, sweep_env_len, sweep_hds1, sweep_hds1_len);
+        free(hdr);
+        printf("T6 wrong bundle: init OK %u/2; another package ID: %s; another library's bundle: %s; "
+               "public header package ID patched: %s\n", init_ok, OUTCOME[o_pkg], OUTCOME[o_lib], OUTCOME[o_hdr]);
+        if (init_ok != 2) fail("T6: init refused a wrong (but well-formed) bundle");
+        if (o_pkg != SILENT) fail("T6: a bundle for another package ID was not silent");
+        if (o_lib != SILENT) fail("T6: another library's bundle was not silent");
+        if (o_hdr != WORKING) fail("T6: patching the public header package ID changed the result");
     }
 
-    /* T5: tamper sweep (shipped library). */
+    /* T5: tamper sweeps (shipped library). */
+    sweep_bundle = b_sh;
+    sweep_bundle_len = HDS_BUNDLE_LEN;
     if (single_flip >= 0) {
         elf_file ef;
         const char *sec;
@@ -996,9 +1182,14 @@ int main(int argc, char **argv) {
         printf("single flip at 0x%lx (%s, %s): %s\n", single_flip, CLASS[class_of(&ef, (size_t)single_flip, &sec)],
                sec, OUTCOME[o]);
     } else {
-        sweep("T5 tamper sweep", shipped, flips);
+        sweep("T5 tamper sweep (.so)", shipped, flips);
+        sweep_bundle_body("T5 tamper sweep (bundle)", shipped, flips / 2u);
     }
 
+    free(body_ref);
+    free(b_sh);
+    free(b_th);
+    free(b_wrong);
     if (failures == 0) {
         printf("SEALED OK\n");
         return 0;

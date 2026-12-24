@@ -9,17 +9,17 @@ import org.junit.Test
 import java.security.MessageDigest
 
 /**
- * Self-check material and D_exp (docs/android.md §5.2, §10 row 3.5), JVM side.
+ * Self-check material and the seal v3 digests (docs/android.md §5.2, docs/product.md §4), JVM side.
  *
- * Each KAT output must equal its PUBLISHED answer (FIPS 180-4, RFC 4231, FIPS-197 C.1/C.3, RFC 3394
- * §4.1, SP 800-38B D.1, the CAVP GCM case), so D_exp is pinned to the vectors and not to the JDK
- * alone. KAT 7 (Root'(y) by formula) must equal the generated white-box tables evaluated on y.
+ * Each KAT 1–6 output must equal its PUBLISHED answer (FIPS 180-4, RFC 4231, FIPS-197 C.1/C.3, RFC
+ * 3394 §4.1, SP 800-38B D.1, the CAVP GCM case), so D_16 is pinned to the vectors and not to the
+ * JDK alone. KAT 7 (Root''(y) by formula) must equal the generated white-box tables evaluated on y.
  * Example keys and seeds only (CLAUDE.md §2).
  */
 class SelfCheckTest {
     private val rootKey = hex(Fips197Vectors.C1_KEY)
 
-    /** Published expected outputs, KAT 1..7 order (7 is computed through the tables in the test). */
+    /** Published expected outputs, KAT 1..6 order. */
     private val published = listOf(
         "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad" + // SHA-256("abc")
             "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843", // RFC 4231 case 2
@@ -34,62 +34,65 @@ class SelfCheckTest {
     private fun firstMismatch(outs: List<ByteArray>, expected: List<String>): Int =
         expected.indices.firstOrNull { outs[it].toHex() != expected[it] } ?: -1
 
-    private fun tablesRoot(codeSeed: ByteArray, dataSeed: ByteArray, y: ByteArray): ByteArray {
-        val e = DomainEncoding.sample(dataSeed)
-        val blob = TableBlob.write(ChowGenerator.generate(rootKey, codeSeed, e, Stage.C))
-        return ChowEvaluator.fromBlob(blob).decrypt(y)
-    }
+    private fun y(tableSeed: ByteArray) = SelfCheckMaterial.draw(tableSeed, Bundle.ROOT_KAT_PERSONALIZATION, 16)
 
     @Test
-    fun katOutputsMatchThePublishedVectorsAndTheTables() {
-        for ((i, codeSeed) in ExampleSeeds.ALL.withIndex()) {
-            val dataSeed = ExampleDataSeeds.ALL[i]
-            val m = SelfCheckMaterial.fromCodeSeed(codeSeed)
-            val outs = SelfCheck.katOutputs(rootKey, DomainEncoding.sample(dataSeed), m)
-            assertEquals(SelfCheck.KAT_COUNT, outs.size)
-            assertEquals(listOf(64, 32, 32, 24, 16, 32, 16), outs.map { it.size })
-            assertEquals("seed pair #${i + 1}: first mismatching KAT", -1, firstMismatch(outs, published))
-            // KAT 7: formula (key-domain §4) == the tables the root ships with.
-            assertArrayEquals("seed pair #${i + 1}: Root'(y)", tablesRoot(codeSeed, dataSeed, m.rootKatInput()), outs[6])
-            val d = SelfCheck.dExp(rootKey, DomainEncoding.sample(dataSeed), m)
-            val md = MessageDigest.getInstance("SHA-256")
-            outs.forEach { md.update(it) }
-            assertArrayEquals(md.digest(), d)
+    fun kats1To6MatchThePublishedVectors() {
+        val outs = SelfCheck.katOutputs16()
+        assertEquals(listOf(64, 32, 32, 24, 16, 32), outs.map { it.size })
+        assertEquals("first mismatching KAT", -1, firstMismatch(outs, published))
+        val md = MessageDigest.getInstance("SHA-256")
+        outs.forEach { md.update(it) }
+        assertArrayEquals(md.digest(), SelfCheck.d16())
+        println("SelfCheck: KAT 1-6 == published vectors; D_16 = SHA-256 of them")
+    }
+
+    /** KAT 7 by formula (harden.md §2) == the tables of the same table seed; D_full's input layout. */
+    @Test
+    fun kat7FormulaMatchesTheTablesAndDFullHasItsLayout() {
+        for ((i, tableSeed) in ExampleSeeds.ALL.withIndex()) {
+            val e = DomainEncoding.sample(ExampleDataSeeds.ALL[i])
+            val blob = TableBlob.write(ChowGenerator.generate(rootKey, tableSeed, e, Stage.C))
+            val yy = y(tableSeed)
+            val formula = SelfCheck.rootPrime(rootKey, e, RootExt.fromCodeSeed(tableSeed), yy)
+            assertArrayEquals("seed #${i + 1}: Root''(y)", ChowEvaluator.fromBlob(blob).decrypt(yy), formula)
+            val input = SelfCheck.dFullInput(blob, yy, rootKey, e, RootExt.fromCodeSeed(tableSeed))
+            assertEquals(SelfCheck.D_FULL_INPUT_LEN, input.size)
+            assertArrayEquals(SelfCheck.katOutputs16().fold(ByteArray(0)) { a, b -> a + b }, input.copyOfRange(0, 200))
+            assertArrayEquals(formula, input.copyOfRange(200, 216))
+            assertArrayEquals(MessageDigest.getInstance("SHA-256").digest(blob), input.copyOfRange(216, 248))
+            // The root's hash is in D_full: one flipped table byte changes it.
+            val flipped = blob.copyOf().also { it[100_000] = (it[100_000].toInt() xor 1).toByte() }
+            assertFalse(SelfCheck.dFull(blob, yy, rootKey, e, RootExt.fromCodeSeed(tableSeed))
+                .contentEquals(SelfCheck.dFull(flipped, yy, rootKey, e, RootExt.fromCodeSeed(tableSeed))))
         }
-        println("SelfCheck: KAT 1-6 == published vectors, KAT 7 formula == tables, 3 seed pairs")
+        println("SelfCheck: KAT 7 formula == tables, D_full = KATs ‖ Root''(y) ‖ SHA-256(HDSR), 3 seeds")
     }
 
-    /**
-     * The stage A attack control (docs/attacks.md §4, `embed --test-stage A`): different tables, the
-     * same Root'(y) as the formula, so the control library's self-check and seal hold unchanged.
-     * The default embed path stays stage C and rejects a blob of another stage.
-     */
+    /** The stage A and G-off attack controls compute the same function as their formula. */
     @Test
-    fun stageAControlKeepsTheSelfCheckAndTheDefaultStaysC() {
-        for ((i, codeSeed) in ExampleSeeds.ALL.withIndex()) {
-            val dataSeed = ExampleDataSeeds.ALL[i]
-            val m = SelfCheckMaterial.fromCodeSeed(codeSeed)
-            val a = TableBlob.write(ChowGenerator.generate(rootKey, codeSeed, DomainEncoding.sample(dataSeed), Stage.A))
-            val c = TableBlob.write(ChowGenerator.generate(rootKey, codeSeed, DomainEncoding.sample(dataSeed), Stage.C))
+    fun attackControlsKeepKat7() {
+        for ((i, tableSeed) in ExampleSeeds.ALL.withIndex()) {
+            val e = DomainEncoding.sample(ExampleDataSeeds.ALL[i])
+            val yy = y(tableSeed)
+            val a = TableBlob.write(ChowGenerator.generate(rootKey, tableSeed, e, Stage.A))
+            val c = TableBlob.write(ChowGenerator.generate(rootKey, tableSeed, e, Stage.C))
             assertEquals(Stage.A.code, a[6].toInt())
-            assertFalse("seed pair #${i + 1}: stage A tables == stage C", a.contentEquals(c))
-            val kat7 = SelfCheck.katOutputs(rootKey, DomainEncoding.sample(dataSeed), m)[6]
-            assertArrayEquals("seed pair #${i + 1}: stage A Root'(y)", kat7, ChowEvaluator.fromBlob(a).decrypt(m.rootKatInput()))
-            assertTrue(runCatching { EmbedEmitter.emit(a, m) }.isFailure)
-            assertTrue(runCatching { EmbedEmitter.emit(c, m, Stage.A) }.isFailure)
-            assertTrue(EmbedEmitter.emit(a, m, Stage.A).contains("hds_emb_root"))
+            assertFalse(a.contentEquals(c))
+            assertArrayEquals(SelfCheck.rootPrime(rootKey, e, RootExt.fromCodeSeed(tableSeed), yy),
+                ChowEvaluator.fromBlob(a).decrypt(yy))
+            val gid = TableBlob.write(ChowGenerator.generate(rootKey, tableSeed, e, Stage.C, ext = ExtMode.G_IDENTITY))
+            assertArrayEquals(SelfCheck.rootPrime(rootKey, e, RootExt.identity(), yy), ChowEvaluator.fromBlob(gid).decrypt(yy))
         }
-        println("SelfCheck: stage A control == formula on y, 3 seed pairs; default embed refuses stage A")
+        println("SelfCheck: stage A and G-off controls == their formula on y, 3 seeds")
     }
 
     /** Negative control: the comparison above CAN fail (one expected byte flipped is reported). */
     @Test
     fun mismatchCheckerCatchesAFlippedVector() {
-        val m = SelfCheckMaterial.fromCodeSeed(ExampleSeeds.EXAMPLE_SEED_1)
-        val outs = SelfCheck.katOutputs(rootKey, DomainEncoding.sample(ExampleDataSeeds.EXAMPLE_DATA_SEED_1), m)
         val bad = published.toMutableList()
         bad[3] = "0" + bad[3].substring(1) // RFC 3394 §4.1: 1f.. -> 0f..
-        assertEquals(3, firstMismatch(outs, bad))
+        assertEquals(3, firstMismatch(SelfCheck.katOutputs16(), bad))
         println("SelfCheck negative control: flipped RFC 3394 vector reported at KAT 4")
     }
 
@@ -99,14 +102,12 @@ class SelfCheckTest {
         val b = SelfCheckMaterial.fromCodeSeed(ExampleSeeds.EXAMPLE_SEED_1)
         val c = SelfCheckMaterial.fromCodeSeed(ExampleSeeds.EXAMPLE_SEED_2)
         assertArrayEquals(a.kSc(), b.kSc())
-        assertArrayEquals(a.marker(), b.marker())
-        assertArrayEquals(a.rootKatInput(), b.rootKatInput())
+        assertArrayEquals(a.packageId(), b.packageId())
         assertFalse(a.kSc().contentEquals(c.kSc()))
-        assertFalse(a.marker().contentEquals(c.marker()))
-        assertFalse(a.rootKatInput().contentEquals(c.rootKatInput()))
-        // Independent streams: k_sc, marker and y are not prefixes of one another.
-        assertFalse(a.kSc().copyOf(16).contentEquals(a.marker().copyOf(16)))
-        assertFalse(a.kSc().copyOf(16).contentEquals(a.rootKatInput()))
+        assertFalse(a.packageId().contentEquals(c.packageId()))
+        assertEquals(16, a.packageId().size)
+        // Independent streams: k_sc and the package ID are not prefixes of one another.
+        assertFalse(a.kSc().copyOf(16).contentEquals(a.packageId()))
     }
 
     @Test
@@ -123,7 +124,6 @@ class SelfCheckTest {
                 if (!app.encode(hex(k)).contentEquals(enc[j])) differsFromApp++
             }
             assertEquals(SelfCheck.KAT_KEYS.size, differsFromApp)
-            // E_st itself differs from the app's E.
             val bs = java.nio.ByteBuffer.allocate(DomainEncoding.BODY_LEN).also { m.eSt.putBody(it) }.array()
             val ba = java.nio.ByteBuffer.allocate(DomainEncoding.BODY_LEN).also { app.putBody(it) }.array()
             assertFalse(bs.contentEquals(ba))
@@ -131,12 +131,19 @@ class SelfCheckTest {
     }
 
     @Test
-    fun sealMaskMatchesTheKdfContract() {
+    fun masksMatchTheKdfContract() {
         val m = ByteArray(32) { it.toByte() }
         val d = ByteArray(32) { (0x80 + it).toByte() }
-        val mask = SelfCheck.sealMask(m, d)
-        assertEquals(176, mask.size)
-        assertArrayEquals(Kdf.derive(m + d, "hades/seal/v2".toByteArray(), ByteArray(0), 176), mask)
-        assertTrue(mask.any { it != 0.toByte() })
+        val pid = ByteArray(16) { (0x40 + it).toByte() }
+        val w = SelfCheck.sealMask(m, d)
+        assertEquals(176, w.size)
+        assertArrayEquals(Kdf.derive(m + d, "hades/seal/v3".toByteArray(), ByteArray(0), 176), w)
+        val hW = ByteArray(32) { (0xC0 + it).toByte() }
+        val mask = SelfCheck.bundleMaskRoot(m, d, pid, hW, 1000)
+        assertArrayEquals(Kdf.derive(m + d, "hades/bundle/v1".toByteArray(), pid + hW, 1000), mask)
+        assertFalse(mask.contentEquals(SelfCheck.bundleMaskRoot(m, d, pid.copyOf().also { it[0] = 0 }, hW, 1000)))
+        assertFalse(mask.contentEquals(SelfCheck.bundleMaskRoot(m, d, pid, hW.copyOf().also { it[0] = 0 }, 1000)))
+        assertArrayEquals(Kdf.derive(m + d, "hades/bundle-w/v1".toByteArray(), pid, 176), SelfCheck.bundleMaskW(m, d, pid))
+        assertTrue(w.any { it != 0.toByte() })
     }
 }

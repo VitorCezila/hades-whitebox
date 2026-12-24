@@ -81,17 +81,23 @@ ctest --test-dir build/runtime --output-on-failure --verbose
 #   -DHADES_CODE_HEADERS_DIR=$PWD/generator/build/test-blobs/codeseed/s1 (CI runs s1..s3 in
 #   build/runtime-cs<n>); adds symbols_all_mapped (nm: no HDS_/hds_ global left; the plain build runs
 #   it as its control) and result_codes_detects_duplicate.
-#   Sealed host library (android.md §4, §5, §10 row 3.5; Linux only, mandatory there): the configure
-#   needs the generator launcher, which embeds and seals with exportTestBlobs' example inputs
-#   (sealed/, codeseed/s<n>/code_seed.bin). Builds hades_sealed (+ its unsealed copy) and the test-hooks
-#   hades_sealed_th; sealed_test (T1 C M‖D == JVM, T2 KATs, T3 Model A/HDS1 + CAVP GCM + exports, T4 KAT
-#   corruption, T5 tiered tamper sweep, T6 unsealed) + sealed_detects_override + seal_refuses_resealing:
+#   Sealed host library (android.md §4, §5, §10 row 3.5; product.md §4, seal v3; Linux only, mandatory
+#   there): the configure needs the generator launcher, which embeds, measures and builds each library's
+#   root bundle with exportTestBlobs' example inputs (sealed/, codeseed/s<n>/code_seed.bin; the code seed
+#   is also the table seed, so roots equal the test blobs). Builds hades_sealed (+ lib*.pkg, lib*.hdsb and
+#   the wrong-package control bundle) and the test-hooks hades_sealed_th; sealed_test (T1 C M‖D_16 /
+#   M‖D_full == JVM, T2 KATs, T3 Model A/HDS1 + CAVP GCM + exports, T7 bundle structure + provisioning gate,
+#   T4 KAT corruption, T6 wrong bundle, T5 tiered .so sweep + bundle-body sweep) + sealed_detects_override
+#   + measure_refuses_foreign_file:
 #   ./gradlew :generator:installDist
 #   add to the runtime configure: -DHADES_GENERATOR=$PWD/generator/build/install/generator/bin/generator
 #                                 [-DHADES_SWEEP_SEED=<u64>] [-DHADES_SWEEP_FLIPS=1000]
 #   CLI (stage C; seeds/keys never committed):
-#   generator embed --key-file <k.hex> --seed-file <code.bin> --data-seed-file <data.bin> --out hds_embedded_data.c
-#   generator seal  --key-file ... --seed-file ... --data-seed-file ... --so <lib.so> --out <lib.so> [--test-dump-md <f>]
+#   generator embed   --seed-file <code.bin> --out hds_embedded_data.c
+#   generator measure --seed-file <code.bin> --so <lib.so> --out <lib.pkg>
+#   generator bundle  --package <lib.pkg> --abi <abi|host> --key-file <k.hex> --data-seed-file <data.bin>
+#                     --out <lib.hdsb> [--table-seed-file <f>] [--test-dump-md <f>] [--test-package-id <hex>]
+#                     [--test-stage A|B] [--test-ext g-identity]
 #   One flip, child output visible: sealed_test <args> --flip <offset>
 #   BoringSSL differential (Phase 2 close, key-domain §10 row 2.9; bssl_diff_test + 2 negative
 #   controls): build BoringSSL at BORINGSSL_COMMIT from .github/workflows/ci.yml (crypto target
@@ -101,7 +107,7 @@ ctest --test-dir build/runtime --output-on-failure --verbose
 # Gradle plugin com.cezila.hades (android.md §2, §10 row 3.6): standalone build under plugin/, compiles
 # generator/src/main in and bundles runtime/ + jni/; needs the Android SDK (ANDROID_HOME or ../local.properties)
 # with the NDK + cmake;3.22.1. TestKit fixture app: exports == {JNI_OnLoad}, symbol check on the unstripped
-# twin, seal recomputed over the shipped .so, no secret in the APK, release diversification / pinned-seed
+# twin, the root bundle per ABI opened with the shipped .so's measure (another M must not open it), no secret in the APK, release diversification / pinned-seed
 # reproducibility, refusals, symbol-map-disabled control. Runs locally (JVM + NDK tools, no test binary).
 ./gradlew -p plugin test
 #   consumer DSL: hades { rootKeyFile = file(...); dataSeedFile = file(...) [codeSeedFile, abis, cmakeVersion] }
@@ -131,7 +137,7 @@ ctest --test-dir build/runtime --output-on-failure --verbose
 
 # attack suite (security; docs/attacks.md, report in docs/attack-report.md). Linux only; CI job `attacks`.
 # The measured build is Release (no sanitizer), sealed, example secrets; the controls (stage A tables,
-# G-off root = the 5.3 "before", hooks lib with the zero-mask RNG, pre-seal image) are built only with
+# G-off root = the 5.3 "before", hooks lib with the zero-mask RNG, wrong-package bundle) are built only with
 # HADES_ATTACK_CONTROLS=ON. The 5.6 "before" is hades_sealed_m52 (the 5.2 masked core + libc getrandom; _m52_th adds the hooks for the zero-mask gate); the
 # 5.7 "before" is hades_sealed_nodfa (both root paths run, the anti-DFA contamination is off); the
 # 5.8a/5.8b "before" are hades_sealed_nodecoy / hades_sealed_noobf; the 5.9 "before" is hades_sealed_noai

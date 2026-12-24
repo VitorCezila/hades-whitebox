@@ -1,8 +1,7 @@
 # Product delivery — plan v2 (factory package, backend keytool, root delivered at run time)
 
-_Status: Phase 6 plan, step 6.1. Last updated: 2026-12-23. Supersedes v1 (2026-12-09, written
-before Phase 5; it is in the git history). The formulas of §4 are a design to be pinned, with their
-oracles, in step 6.3; they are not built yet._
+_Status: Phase 6 plan, step 6.1; §4 pinned and built in step 6.3. Last updated: 2026-12-23.
+Supersedes v1 (2026-12-09, written before Phase 5; it is in the git history)._
 
 This plan changes **how Hades reaches a customer**. Today every consuming app applies the Gradle
 plugin, which compiles the runtime from source with the app's NDK and diversifies it per build
@@ -127,16 +126,27 @@ D_full   = SHA-256( out_1 ‖ … ‖ out_6 ‖ Root''(y) ‖ SHA-256(HDSR) )   
 W        = KDF(K_I = M_exp ‖ D_exp,full, label = "hades/seal/v3", context = ∅, L = 8·176)
 
 body     = HDSR v4 (the root, with L, G and P′ from the table seed)  ‖  y  ‖  W
+W_s      = W ⊕ KDF(K_I = M_exp ‖ D_exp,1..6, label = "hades/bundle-w/v1", context = package ID, L = 8·176)
 bundle   = header(magic "HDSB", version, package ID, ABI, |body|)
-           ‖ ( body ⊕ KDF(K_I = M_exp ‖ D_exp,1..6, label = "hades/bundle/v1", context = package ID, L = 8·|body|) )
+           ‖ ( (HDSR ‖ y) ⊕ KDF(K_I = M_exp ‖ D_exp,1..6, label = "hades/bundle/v1",
+                                context = package ID ‖ SHA-256(W_s), L = 8·758,304) )
+           ‖ W_s
 ```
+
+- **W is bound to the root** (amended in 6.3 after the bundle-body sweep): the root ‖ y mask is keyed
+  through its context by the hash of the stored W_s, so a flipped W_s byte garbles the whole root, as
+  a flipped root byte does. With a single XOR mask a W flip only flipped the same byte of the domain
+  file the engine loads, which nothing checks (its header is never read): 6 of 16 sampled W flips
+  still gave a working key.
 
 - y is 16 random bytes drawn by the keytool. The keytool computes `Root''(y)` with the JDK's AES, as
   `SelfCheck.kt` does today, never through the tables.
-- **At init** the app passes the bundle. The runtime unmasks it with its own `M ‖ D_1..6`, runs KAT 7
-  over the delivered root, hashes the root and reaches `D_full`. Then `provision(env_dom)` computes
-  `HDSE_used = unwrap(env_dom)[8..183] ⊕ W ⊕ KDF(M ‖ D_full, "hades/seal/v3", ∅, 8·176)`. As today,
-  there is no compare and no branch on any of these values.
+- **At init** the app passes the bundle. The runtime checks only its structure, unmasks the body
+  with its own `M ‖ D_1..6` and its own package ID, and binds the root without a check. **At
+  provision** it recomputes M and KATs 1–6, runs KAT 7 over the delivered root, hashes the root and
+  reaches `D_full`; then `HDSE_used = unwrap(env_dom)[8..183] ⊕ W ⊕ KDF(M ‖ D_full, "hades/seal/v3",
+  ∅, 8·176)`. As before, there is no compare and no branch on any of these values, and nothing is
+  cached between init and provision.
 - **What it removes.**
   - A self-test root in the image. The factory doesn't have the customer's root, and KAT 7 now runs
     on the delivered one.
@@ -154,8 +164,16 @@ bundle   = header(magic "HDSB", version, package ID, ABI, |body|)
   the bundle mask can be removed offline. The root's exposure then equals Phase 3's, where the
   tables sat in `.rodata`. Step 6.10 measures it.
 
-Step 6.3 pins the header layout, the byte order and the version rules, and amends `table-format.md`
-and `android.md` §5 accordingly.
+**Pinned in step 6.3.** The header layout, byte order and version rules are in `table-format.md`
+("Root bundle — HDSB v1"); `android.md` §5 points here for seal v3. In the internal builds (the
+plugin, CMake, CI) the generator plays the keytool's part: `generator measure` writes
+`package_id`, `m_exp` and `d_16` per library into `lib<t>.pkg` (the precursor of `package.json`) and
+`generator bundle` builds the bundle from it. Until the factory (6.5) the package ID is
+`DRBG(code_seed, "hades/package-id/v1")`, 16 B.
+
+Known and stated: `D_1..6` is a public constant across builds (KATs 1–6 run published vectors and
+are deterministic), so the bundle mask is keyed by M alone (k_sc and the code), as `android.md`
+§5.4 says of the seal.
 
 ## 5. Keytool (on the customer's backend)
 
